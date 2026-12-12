@@ -1,0 +1,41 @@
+# syntax=docker/dockerfile:1.7
+# =============================================================================
+# Arti Headless Inspector (@arti/inspector) — Playwright Chromium (UID 1001)
+# =============================================================================
+
+FROM node:22-slim AS base
+ENV PNPM_HOME="/pnpm"
+ENV PATH="$PNPM_HOME:$PATH"
+RUN corepack enable && corepack prepare pnpm@11.21.0 --activate
+WORKDIR /workspace
+
+FROM base AS builder
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig.base.json ./
+COPY packages ./packages
+COPY apps/inspector ./apps/inspector
+
+RUN pnpm install --frozen-lockfile \
+  && pnpm --filter @arti/inspector... build \
+  && pnpm --filter @arti/inspector deploy --prod --legacy /deploy/inspector
+
+FROM mcr.microsoft.com/playwright:v1.51.0-noble AS runtime
+
+RUN (getent group 1001 || groupadd --gid 1001 arti) \
+  && (id -u 1001 >/dev/null 2>&1 || useradd --uid 1001 --gid 1001 --create-home --shell /usr/sbin/nologin arti) \
+  && mkdir -p /app \
+  && chown -R 1001:1001 /app
+
+WORKDIR /app
+COPY --from=builder --chown=1001:1001 /deploy/inspector /app
+
+ENV NODE_ENV=production \
+    INSPECTOR_PORT=4003 \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+
+EXPOSE 4003
+USER 1001
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.INSPECTOR_PORT||4003)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+
+CMD ["node", "dist/server.js"]

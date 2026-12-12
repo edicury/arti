@@ -1,0 +1,38 @@
+{
+  "name": "@arti/api",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@arti/compiler": "workspace:*",
+    "@arti/db": "workspace:*",
+    "@arti/shared": "workspace:*",
+    "@arti/storage": "workspace:*",
+    "@hono/node-server": "^1.14.1",
+    "@hono/zod-openapi": "^0.19.6",
+    "@node-rs/argon2": "^2.0.2",
+    "diff": "^7.0.0",
+    "drizzle-orm": "^0.41.0",
+    "hono": "^4.7.6",
+    "jose": "^6.0.10",
+    "pino": "^9.6.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/diff": "^7.0.2"
+  }
+}

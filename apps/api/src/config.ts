@@ -1,0 +1,98 @@
+import { z } from "zod";
+
+const emptyToUndefined = (value: unknown): unknown => {
+  if (typeof value === "string" && value.trim().length === 0) {
+    return undefined;
+  }
+  return value;
+};
+
+const envInt = (defaultValue: number, max?: number) => {
+  let numSchema = z.coerce.number().int().positive();
+  if (max !== undefined) {
+    numSchema = numSchema.max(max);
+  }
+  return z.preprocess(emptyToUndefined, numSchema.default(defaultValue));
+};
+
+const envBoolean = (defaultValue: boolean) =>
+  z.preprocess((value: unknown) => {
+    if (value === undefined || value === null) {
+      return undefined;
+    }
+    if (typeof value === "boolean") {
+      return value;
+    }
+    if (typeof value === "string") {
+      const normalized = value.trim().toLowerCase();
+      if (normalized.length === 0) {
+        return undefined;
+      }
+      if (normalized === "true" || normalized === "1" || normalized === "yes") {
+        return true;
+      }
+      if (normalized === "false" || normalized === "0" || normalized === "no") {
+        return false;
+      }
+    }
+    return value;
+  }, z.boolean().default(defaultValue));
+
+const envString = (defaultValue: string) =>
+  z.preprocess(emptyToUndefined, z.string().min(1).default(defaultValue));
+
+const envOptionalString = () => z.preprocess(emptyToUndefined, z.string().min(1).optional());
+
+export const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"] as const;
+export type LogLevel = (typeof LOG_LEVELS)[number];
+
+export const AUTH_MODES = ["local", "multi-user"] as const;
+export type AuthMode = (typeof AUTH_MODES)[number];
+
+export const apiConfigSchema = z.object({
+  apiPort: envInt(4000, 65535),
+  databaseUrl: envString("pglite://./data/pgdata"),
+  storageDriver: z.preprocess(emptyToUndefined, z.enum(["local", "s3"]).default("local")),
+  storageLocalDir: envString("./data/blobs"),
+  maxArtifactBytes: envInt(5_242_880),
+  maxFilesPerVersion: envInt(100),
+  enableApiDocs: envBoolean(true),
+  corsOrigin: envString("*"),
+  authMode: z.preprocess(emptyToUndefined, z.enum(AUTH_MODES).default("local")),
+  artiApiKey: envOptionalString(),
+  allowRegistration: envBoolean(true),
+  jwtSecret: envString("arti-dev-jwt-secret-change-in-production-32bytes"),
+  apiOrigin: envString("http://localhost:4000"),
+  previewOrigin: envString("http://localhost:4001"),
+  webOrigin: envString("http://localhost:5173"),
+  inspectorUrl: envOptionalString(),
+  inspectorInternalToken: envString("arti-dev-inspector-token"),
+  nodeEnv: envString("development"),
+  logLevel: z.preprocess(emptyToUndefined, z.enum(LOG_LEVELS).default("info")),
+});
+
+export type ApiConfig = z.infer<typeof apiConfigSchema>;
+
+export function parseApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
+  return apiConfigSchema.parse({
+    apiPort: env.API_PORT,
+    databaseUrl: env.DATABASE_URL,
+    storageDriver: env.STORAGE_DRIVER,
+    storageLocalDir: env.STORAGE_LOCAL_DIR,
+    maxArtifactBytes: env.MAX_ARTIFACT_BYTES,
+    maxFilesPerVersion: env.MAX_FILES_PER_VERSION,
+    enableApiDocs: env.ENABLE_API_DOCS,
+    corsOrigin: env.CORS_ORIGIN,
+    authMode: env.AUTH_MODE,
+    artiApiKey: env.ARTI_API_KEY,
+    allowRegistration: env.ALLOW_REGISTRATION,
+    jwtSecret: env.JWT_SECRET,
+    apiOrigin: env.API_ORIGIN,
+    previewOrigin: env.PREVIEW_ORIGIN,
+    webOrigin: env.WEB_ORIGIN,
+    inspectorUrl: env.INSPECTOR_URL,
+    inspectorInternalToken: env.INSPECTOR_INTERNAL_TOKEN,
+    nodeEnv: env.NODE_ENV,
+    logLevel: env.LOG_LEVEL,
+  });
+}

@@ -1,0 +1,592 @@
+import {
+  type InspectArtifactResponse as ApiInspectArtifactResponse,
+  ARTIFACT_MIME_TYPES,
+  type Artifact,
+  type ArtifactDetailResponse,
+  type ArtifactListResponse,
+  type ArtifactMimeType,
+  type CreateArtifactRequestInput,
+  type CreateVersionRequest,
+  type InspectionReport,
+  type ListArtifactsQueryInput,
+  MIME_REGISTRY,
+  type PublishArtifactRequestInput,
+  type PublishArtifactResponse,
+  type RestoreVersionRequest,
+  type UpdateArtifactRequest,
+  type VersionDetailResponse,
+  type VersionRef,
+  type ViewportPreset,
+} from "@arti/shared";
+
+export type FetchFn = typeof globalThis.fetch;
+
+export interface ValidateDiagnostic {
+  readonly severity: "error" | "warning" | "info";
+  readonly message: string;
+  readonly file?: string | undefined;
+  readonly line?: number | undefined;
+  readonly column?: number | undefined;
+  readonly hint?: string | undefined;
+}
+
+export interface ValidateArtifactInput {
+  readonly mimeType: ArtifactMimeType;
+  readonly content?: string | undefined;
+  readonly files?: Readonly<Record<string, string>> | undefined;
+  readonly entrypoint?: string | undefined;
+}
+
+export interface ValidateArtifactResponse {
+  readonly valid: boolean;
+  readonly compileMs?: number | undefined;
+  readonly diagnostics: readonly ValidateDiagnostic[];
+  readonly resolvedImports?: readonly string[] | undefined;
+}
+
+export interface RuntimeCapabilityMimeEntry {
+  readonly mimeType: ArtifactMimeType;
+  readonly label: string;
+  readonly rendererFamily: string;
+  readonly defaultEntrypoint: string;
+  readonly allowedExtensions: readonly string[];
+  readonly maxPayloadBytes: number;
+}
+
+export interface RuntimeCapabilitiesResponse {
+  readonly supportedMimeTypes: readonly RuntimeCapabilityMimeEntry[];
+  readonly prebundledLibraries: Readonly<Record<string, string>>;
+  readonly limits: {
+    readonly maxArtifactBytes: number;
+    readonly maxFilesPerVersion: number;
+  };
+  readonly sandboxCsp: {
+    readonly defaultSrc: readonly string[];
+    readonly scriptSrc: readonly string[];
+    readonly connectSrc: readonly string[];
+    readonly frameSandbox: readonly string[];
+  };
+}
+
+export interface PreviewTokenResponse {
+  readonly token: string;
+  readonly previewUrl?: string | undefined;
+  readonly expiresAt: string;
+}
+
+export interface InspectArtifactInput {
+  readonly artifactId: string;
+  readonly version?: VersionRef | undefined;
+  readonly viewport?:
+    | ViewportPreset
+    | {
+        readonly width: number;
+        readonly height: number;
+      }
+    | undefined;
+  readonly waitMs?: number | undefined;
+  readonly includeScreenshot?: boolean | undefined;
+  readonly fullPage?: boolean | undefined;
+}
+
+export interface InspectArtifactResponse {
+  readonly status: "ok" | "passed" | "issues_detected" | "failed" | "inspector_unavailable";
+  readonly message?: string | undefined;
+  readonly inspectionId?: string | undefined;
+  readonly artifactId?: string | undefined;
+  readonly versionId?: string | undefined;
+  readonly version?: number | string | undefined;
+  readonly report?: InspectionReport | undefined;
+  readonly screenshotUrl?: string | null | undefined;
+  readonly consoleErrors?: readonly string[] | undefined;
+  readonly uncaughtExceptions?: readonly string[] | undefined;
+  readonly networkErrors?: readonly string[] | undefined;
+  readonly domBounds?: Readonly<Record<string, unknown>> | undefined;
+  readonly screenshotBase64?: string | undefined;
+  readonly durationMs?: number | undefined;
+}
+
+export interface McpApiErrorOptions {
+  readonly status: number;
+  readonly code: string;
+  readonly message: string;
+  readonly details?: unknown;
+  readonly requestId?: string | undefined;
+  readonly retryAfterSeconds?: number | undefined;
+  readonly wwwAuthenticate?: string | undefined;
+}
+
+export class McpApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details?: unknown;
+  readonly requestId?: string | undefined;
+  readonly retryAfterSeconds?: number | undefined;
+  readonly wwwAuthenticate?: string | undefined;
+
+  constructor(options: McpApiErrorOptions) {
+    super(options.message);
+    this.name = "McpApiError";
+    this.status = options.status;
+    this.code = options.code;
+    this.details = options.details;
+    this.requestId = options.requestId;
+    this.retryAfterSeconds = options.retryAfterSeconds;
+    this.wwwAuthenticate = options.wwwAuthenticate;
+  }
+}
+
+export function buildDefaultRuntimeCapabilities(): RuntimeCapabilitiesResponse {
+  return {
+    supportedMimeTypes: ARTIFACT_MIME_TYPES.map((mimeType) => {
+      const meta = MIME_REGISTRY[mimeType];
+      return {
+        mimeType,
+        label: meta.label,
+        rendererFamily: meta.rendererFamily,
+        defaultEntrypoint: meta.defaultEntrypoint,
+        allowedExtensions: [...meta.allowedExtensions],
+        maxPayloadBytes: meta.maxPayloadBytes,
+      };
+    }),
+    prebundledLibraries: {
+      react: "19.x",
+      "react-dom": "19.x",
+      "lucide-react": "latest",
+      recharts: "2.x",
+      tailwindcss: "4.x",
+    },
+    limits: {
+      maxArtifactBytes: 5_242_880,
+      maxFilesPerVersion: 100,
+    },
+    sandboxCsp: {
+      defaultSrc: ["'none'"],
+      scriptSrc: ["'self'", "'unsafe-inline'", "https://esm.sh"],
+      connectSrc: ["'none'"],
+      frameSandbox: ["allow-scripts", "allow-forms", "allow-downloads"],
+    },
+  };
+}
+
+export interface McpApiClientOptions {
+  readonly apiOrigin: string;
+  readonly inspectorUrl?: string | undefined;
+  readonly getAuthHeader?: (() => string | undefined) | undefined;
+  readonly defaultApiKey?: string | undefined;
+  readonly fetchFn?: FetchFn | undefined;
+}
+
+interface ApiErrorPayloadShape {
+  readonly error?: {
+    readonly code?: unknown;
+    readonly message?: unknown;
+    readonly details?: unknown;
+    readonly requestId?: unknown;
+  };
+  readonly code?: unknown;
+  readonly message?: unknown;
+  readonly details?: unknown;
+}
+
+function parseRetryAfter(headerValue: string | null): number | undefined {
+  if (headerValue === null) {
+    return undefined;
+  }
+  const parsed = Number.parseInt(headerValue, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+function extractApiError(status: number, body: unknown, headers: Headers): McpApiError {
+  const retryAfterSeconds = parseRetryAfter(headers.get("retry-after"));
+  const wwwAuthenticate = headers.get("www-authenticate") ?? undefined;
+  const headerRequestId = headers.get("x-request-id") ?? undefined;
+
+  if (body !== null && typeof body === "object") {
+    const payload = body as ApiErrorPayloadShape;
+    const nested = payload.error;
+    const code =
+      typeof nested?.code === "string"
+        ? nested.code
+        : typeof payload.code === "string"
+          ? payload.code
+          : `HTTP_${status}`;
+    const message =
+      typeof nested?.message === "string"
+        ? nested.message
+        : typeof payload.message === "string"
+          ? payload.message
+          : `Upstream API request failed with status ${status}`;
+    const details = nested?.details !== undefined ? nested.details : payload.details;
+    const requestId = typeof nested?.requestId === "string" ? nested.requestId : headerRequestId;
+
+    return new McpApiError({
+      status,
+      code,
+      message,
+      details,
+      requestId,
+      retryAfterSeconds,
+      wwwAuthenticate,
+    });
+  }
+
+  return new McpApiError({
+    status,
+    code: `HTTP_${status}`,
+    message:
+      typeof body === "string" && body.trim().length > 0
+        ? body.trim()
+        : `Upstream API request failed with status ${status}`,
+    requestId: headerRequestId,
+    retryAfterSeconds,
+    wwwAuthenticate,
+  });
+}
+
+export class McpApiClient {
+  private readonly apiOrigin: string;
+  private readonly inspectorUrl?: string | undefined;
+  private readonly getAuthHeader?: (() => string | undefined) | undefined;
+  private readonly defaultApiKey?: string | undefined;
+  private readonly fetchFn: FetchFn;
+
+  constructor(options: McpApiClientOptions) {
+    this.apiOrigin = options.apiOrigin.replace(/\/+$/, "");
+    this.inspectorUrl = options.inspectorUrl?.replace(/\/+$/, "");
+    this.getAuthHeader = options.getAuthHeader;
+    this.defaultApiKey = options.defaultApiKey;
+    this.fetchFn = options.fetchFn ?? globalThis.fetch;
+  }
+
+  private resolveAuthorizationHeader(): string | undefined {
+    const callerAuth = this.getAuthHeader?.();
+    if (callerAuth !== undefined && callerAuth.trim().length > 0) {
+      return callerAuth.trim();
+    }
+    if (this.defaultApiKey !== undefined && this.defaultApiKey.trim().length > 0) {
+      return `Bearer ${this.defaultApiKey.trim()}`;
+    }
+    return undefined;
+  }
+
+  private async requestJson<T>(
+    baseUrl: string,
+    path: string,
+    init: {
+      readonly method: "GET" | "POST" | "PATCH" | "DELETE";
+      readonly body?: unknown;
+      readonly headers?: Readonly<Record<string, string>>;
+      readonly expectNoContent?: boolean;
+    },
+  ): Promise<T> {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      ...init.headers,
+    };
+
+    const authorization = this.resolveAuthorizationHeader();
+    if (authorization !== undefined) {
+      headers.Authorization = authorization;
+    }
+
+    let serializedBody: string | undefined;
+    if (init.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      serializedBody = JSON.stringify(init.body);
+    }
+
+    const requestInit: RequestInit = {
+      method: init.method,
+      headers,
+    };
+    if (serializedBody !== undefined) {
+      requestInit.body = serializedBody;
+    }
+
+    const response = await this.fetchFn(`${baseUrl}${path}`, requestInit);
+
+    if (response.status === 204 || init.expectNoContent === true) {
+      if (response.ok) {
+        return undefined as T;
+      }
+    }
+
+    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+    let parsedBody: unknown = null;
+    if (contentType.includes("application/json")) {
+      try {
+        parsedBody = await response.json();
+      } catch {
+        parsedBody = null;
+      }
+    } else {
+      const text = await response.text();
+      parsedBody = text.length > 0 ? text : null;
+    }
+
+    if (!response.ok) {
+      throw extractApiError(response.status, parsedBody, response.headers);
+    }
+
+    return parsedBody as T;
+  }
+
+  async createArtifact(input: CreateArtifactRequestInput): Promise<ArtifactDetailResponse> {
+    return this.requestJson<ArtifactDetailResponse>(this.apiOrigin, "/v1/artifacts", {
+      method: "POST",
+      body: input,
+    });
+  }
+
+  async updateArtifactMetadata(
+    artifactId: string,
+    input: UpdateArtifactRequest,
+  ): Promise<Artifact> {
+    return this.requestJson<Artifact>(
+      this.apiOrigin,
+      `/v1/artifacts/${encodeURIComponent(artifactId)}`,
+      {
+        method: "PATCH",
+        body: input,
+      },
+    );
+  }
+
+  async createVersion(
+    artifactId: string,
+    input: CreateVersionRequest,
+  ): Promise<VersionDetailResponse> {
+    const headers: Record<string, string> = {};
+    if (input.baseVersion !== undefined) {
+      headers["If-Match"] = `v${input.baseVersion}`;
+    }
+
+    return this.requestJson<VersionDetailResponse>(
+      this.apiOrigin,
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/versions`,
+      {
+        method: "POST",
+        body: input,
+        headers,
+      },
+    );
+  }
+
+  async getArtifact(
+    artifactId: string,
+    options?: { readonly includeFiles?: boolean | undefined },
+  ): Promise<ArtifactDetailResponse> {
+    const query = options?.includeFiles === false ? "?includeFiles=false" : "?includeFiles=true";
+    return this.requestJson<ArtifactDetailResponse>(
+      this.apiOrigin,
+      `/v1/artifacts/${encodeURIComponent(artifactId)}${query}`,
+      { method: "GET" },
+    );
+  }
+
+  async getVersion(artifactId: string, version: VersionRef): Promise<VersionDetailResponse> {
+    return this.requestJson<VersionDetailResponse>(
+      this.apiOrigin,
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/versions/${encodeURIComponent(String(version))}`,
+      { method: "GET" },
+    );
+  }
+
+  async listArtifacts(params: ListArtifactsQueryInput = {}): Promise<ArtifactListResponse> {
+    const searchParams = new URLSearchParams();
+    if (params.q !== undefined) searchParams.set("q", params.q);
+    if (params.mimeType !== undefined) searchParams.set("mimeType", params.mimeType);
+    if (params.tag !== undefined) searchParams.set("tag", params.tag);
+    if (params.visibility !== undefined) searchParams.set("visibility", params.visibility);
+    if (params.sort !== undefined) searchParams.set("sort", params.sort);
+    if (params.order !== undefined) searchParams.set("order", params.order);
+    if (params.cursor !== undefined) searchParams.set("cursor", params.cursor);
+    if (params.limit !== undefined) searchParams.set("limit", String(params.limit));
+
+    const qs = searchParams.toString();
+    const path = qs.length > 0 ? `/v1/artifacts?${qs}` : "/v1/artifacts";
+    return this.requestJson<ArtifactListResponse>(this.apiOrigin, path, { method: "GET" });
+  }
+
+  async restoreVersion(
+    artifactId: string,
+    input: RestoreVersionRequest,
+  ): Promise<VersionDetailResponse> {
+    return this.requestJson<VersionDetailResponse>(
+      this.apiOrigin,
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/restore`,
+      {
+        method: "POST",
+        body: input,
+      },
+    );
+  }
+
+  async publishArtifact(
+    artifactId: string,
+    input: PublishArtifactRequestInput = {},
+  ): Promise<PublishArtifactResponse> {
+    return this.requestJson<PublishArtifactResponse>(
+      this.apiOrigin,
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/publish`,
+      {
+        method: "POST",
+        body: input,
+      },
+    );
+  }
+
+  async deleteArtifact(artifactId: string): Promise<void> {
+    await this.requestJson<void>(
+      this.apiOrigin,
+      `/v1/artifacts/${encodeURIComponent(artifactId)}`,
+      {
+        method: "DELETE",
+        expectNoContent: true,
+      },
+    );
+  }
+
+  async validateArtifact(input: ValidateArtifactInput): Promise<ValidateArtifactResponse> {
+    return this.requestJson<ValidateArtifactResponse>(this.apiOrigin, "/v1/artifacts/validate", {
+      method: "POST",
+      body: input,
+    });
+  }
+
+  async getRuntimeCapabilities(): Promise<RuntimeCapabilitiesResponse> {
+    try {
+      const raw = await this.requestJson<Record<string, unknown>>(
+        this.apiOrigin,
+        "/v1/runtime/capabilities",
+        { method: "GET" },
+      );
+      const fallback = buildDefaultRuntimeCapabilities();
+      const supportedMimeTypes = Array.isArray(raw.supportedMimeTypes)
+        ? (raw.supportedMimeTypes as RuntimeCapabilitiesResponse["supportedMimeTypes"])
+        : Array.isArray(raw.mimeTypes)
+          ? (raw.mimeTypes as RuntimeCapabilitiesResponse["supportedMimeTypes"])
+          : fallback.supportedMimeTypes;
+      const prebundledLibraries =
+        raw.prebundledLibraries !== undefined && typeof raw.prebundledLibraries === "object"
+          ? (raw.prebundledLibraries as Record<string, string>)
+          : raw.pinnedPackages !== undefined && typeof raw.pinnedPackages === "object"
+            ? (raw.pinnedPackages as Record<string, string>)
+            : fallback.prebundledLibraries;
+      const limits =
+        raw.limits !== undefined && typeof raw.limits === "object"
+          ? (raw.limits as RuntimeCapabilitiesResponse["limits"])
+          : fallback.limits;
+      const sandboxCsp =
+        raw.sandboxCsp !== undefined && typeof raw.sandboxCsp === "object"
+          ? (raw.sandboxCsp as RuntimeCapabilitiesResponse["sandboxCsp"])
+          : fallback.sandboxCsp;
+
+      return {
+        supportedMimeTypes,
+        prebundledLibraries,
+        limits,
+        sandboxCsp,
+      };
+    } catch (error) {
+      if (error instanceof McpApiError && error.status === 404) {
+        return buildDefaultRuntimeCapabilities();
+      }
+      throw error;
+    }
+  }
+
+  async mintPreviewToken(artifactId: string, version?: VersionRef): Promise<PreviewTokenResponse> {
+    const body = version !== undefined ? { version } : {};
+    return this.requestJson<PreviewTokenResponse>(
+      this.apiOrigin,
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/preview-token`,
+      {
+        method: "POST",
+        body,
+      },
+    );
+  }
+
+  async inspectArtifact(input: InspectArtifactInput): Promise<InspectArtifactResponse> {
+    if (this.inspectorUrl !== undefined) {
+      return this.requestJson<InspectArtifactResponse>(this.inspectorUrl, "/inspect", {
+        method: "POST",
+        body: input,
+      });
+    }
+
+    const viewportPreset: ViewportPreset =
+      typeof input.viewport === "string"
+        ? input.viewport
+        : input.viewport !== undefined && input.viewport.width <= 500
+          ? "mobile"
+          : "desktop";
+
+    try {
+      const apiRes = await this.requestJson<ApiInspectArtifactResponse>(
+        this.apiOrigin,
+        `/v1/artifacts/${encodeURIComponent(input.artifactId)}/inspect`,
+        {
+          method: "POST",
+          body: {
+            ...(input.version !== undefined ? { version: input.version } : {}),
+            viewport: viewportPreset,
+            ...(input.waitMs !== undefined ? { waitMs: Math.min(input.waitMs, 10_000) } : {}),
+            ...(input.includeScreenshot !== undefined
+              ? { includeScreenshot: input.includeScreenshot }
+              : {}),
+          },
+        },
+      );
+
+      const { report } = apiRes;
+      return {
+        status: report.status,
+        inspectionId: apiRes.inspectionId,
+        artifactId: apiRes.artifactId,
+        versionId: apiRes.versionId,
+        report,
+        screenshotUrl: apiRes.screenshotUrl,
+        consoleErrors: report.consoleEntries
+          .filter((entry) => entry.level === "error")
+          .map((entry) => entry.text),
+        uncaughtExceptions: report.pageErrors,
+        networkErrors: report.failedRequests.map(
+          (req) => `${req.url} (${req.status ?? "blocked"}: ${req.reason})`,
+        ),
+        domBounds: {
+          width: report.layout.rootWidth,
+          height: report.layout.rootHeight,
+          hasHorizontalOverflow: report.layout.hasHorizontalOverflow,
+          elementCount: report.layout.elementCount,
+          blankRender: report.layout.blankRender,
+        },
+        durationMs: report.durationMs,
+        ...(apiRes.screenshotBase64 !== undefined
+          ? { screenshotBase64: apiRes.screenshotBase64 }
+          : {}),
+      };
+    } catch (error) {
+      if (
+        error instanceof McpApiError &&
+        (error.status === 503 ||
+          error.status === 501 ||
+          error.message.includes("INSPECTOR_UNAVAILABLE") ||
+          (error.status === 404 && error.message.includes("Unhandled mock route")))
+      ) {
+        return {
+          status: "inspector_unavailable",
+          artifactId: input.artifactId,
+          ...(input.version !== undefined ? { version: input.version } : {}),
+          message:
+            error.status === 503
+              ? error.message
+              : "Headless browser inspector is not configured yet. Set INSPECTOR_URL to enable live Playwright inspection.",
+        };
+      }
+      throw error;
+    }
+  }
+}

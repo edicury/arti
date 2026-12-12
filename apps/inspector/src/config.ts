@@ -1,0 +1,46 @@
+import { z } from "zod";
+
+const emptyToUndefined = (value: unknown): unknown => {
+  if (typeof value === "string" && value.trim().length === 0) {
+    return undefined;
+  }
+  return value;
+};
+
+const envInt = (defaultValue: number, max?: number) => {
+  let numSchema = z.coerce.number().int().positive();
+  if (max !== undefined) {
+    numSchema = numSchema.max(max);
+  }
+  return z.preprocess(emptyToUndefined, numSchema.default(defaultValue));
+};
+
+const envString = (defaultValue: string) =>
+  z.preprocess(emptyToUndefined, z.string().min(1).default(defaultValue));
+
+const envUrl = (defaultValue: string) =>
+  z.preprocess(emptyToUndefined, z.string().url().default(defaultValue));
+
+export const inspectorConfigSchema = z.object({
+  inspectorPort: envInt(4003, 65535),
+  previewOrigin: envUrl("http://localhost:4001"),
+  concurrency: envInt(2, 32),
+  timeoutMs: envInt(15_000, 120_000),
+  internalToken: envString("arti-dev-inspector-token"),
+  maxConsoleEntries: envInt(100, 1_000),
+  maxScreenshotBytes: envInt(2_097_152, 10_485_760),
+});
+
+export type InspectorConfig = z.infer<typeof inspectorConfigSchema>;
+
+export function parseInspectorConfig(env: NodeJS.ProcessEnv = process.env): InspectorConfig {
+  return inspectorConfigSchema.parse({
+    inspectorPort: env.INSPECTOR_PORT,
+    previewOrigin: env.PREVIEW_ORIGIN,
+    concurrency: env.INSPECTOR_CONCURRENCY,
+    timeoutMs: env.INSPECTOR_TIMEOUT_MS,
+    internalToken: env.INSPECTOR_INTERNAL_TOKEN,
+    maxConsoleEntries: env.INSPECTOR_MAX_CONSOLE_ENTRIES,
+    maxScreenshotBytes: env.INSPECTOR_MAX_SCREENSHOT_BYTES,
+  });
+}

@@ -1,0 +1,366 @@
+export interface BridgeScriptOptions {
+  readonly targetOrigin: string;
+  readonly artifactId: string;
+  readonly versionNumber: number;
+}
+
+/**
+ * Safely serializes a value for embedding inside an inline `<script>` tag.
+ * Escapes closing script sequences and JS line separators.
+ */
+function serializeForInlineScript(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+/**
+ * Generates a self-contained vanilla JS bridge script intended to run inside
+ * a nonce-protected `<script nonce="...">` tag in the sandboxed preview iframe.
+ */
+export function buildBridgeScript(opts: BridgeScriptOptions): string {
+  const targetOriginLiteral = serializeForInlineScript(opts.targetOrigin);
+  const artifactIdLiteral = serializeForInlineScript(opts.artifactId);
+  const versionNumberLiteral = serializeForInlineScript(opts.versionNumber);
+
+  return `(function () {
+  "use strict";
+  if (window.__artiBridgeInitialized) {
+    return;
+  }
+  window.__artiBridgeInitialized = true;
+
+  var PROTOCOL = "arti.bridge.v1";
+  var TARGET_ORIGIN = ${targetOriginLiteral};
+  var ARTIFACT_ID = ${artifactIdLiteral};
+  var VERSION_NUMBER = ${versionNumberLiteral};
+  var MAX_ARG_LENGTH = 4096;
+  var customExporter = null;
+  var hotSwapHandlers = [];
+
+  function post(payload) {
+    if (!window.parent || window.parent === window) {
+      return;
+    }
+    try {
+      window.parent.postMessage(payload, TARGET_ORIGIN);
+    } catch (_err) {
+      // Ignore cross-origin postMessage errors if parent is unreachable.
+    }
+  }
+
+  function formatArg(arg) {
+    var text;
+    if (typeof arg === "string") {
+      text = arg;
+    } else if (arg instanceof Error) {
+      text = arg.stack || arg.message || String(arg);
+    } else if (arg === undefined) {
+      text = "undefined";
+    } else if (arg === null) {
+      text = "null";
+    } else if (typeof arg === "object") {
+      try {
+        text = JSON.stringify(arg);
+      } catch (_err) {
+        text = Object.prototype.toString.call(arg);
+      }
+    } else {
+      text = String(arg);
+    }
+    if (text.length > MAX_ARG_LENGTH) {
+      return text.slice(0, MAX_ARG_LENGTH) + "...";
+    }
+    return text;
+  }
+
+  function emitError(message, details) {
+    var payload = {
+      protocol: PROTOCOL,
+      type: "arti:error",
+      artifactId: ARTIFACT_ID,
+      versionNumber: VERSION_NUMBER,
+      message: String(message || "Unknown preview error")
+    };
+    if (details && typeof details === "object") {
+      if (typeof details.stack === "string") payload.stack = details.stack;
+      if (typeof details.source === "string") payload.source = details.source;
+      if (typeof details.line === "number") payload.line = details.line;
+      if (typeof details.column === "number") payload.column = details.column;
+    }
+    post(payload);
+  }
+
+  window.__artiBridge = {
+    protocol: PROTOCOL,
+    artifactId: ARTIFACT_ID,
+    versionNumber: VERSION_NUMBER,
+    post: post,
+    emitError: emitError,
+    setExporter: function (fn) {
+      customExporter = typeof fn === "function" ? fn : null;
+    },
+    onHotSwap: function (fn) {
+      if (typeof fn !== "function") {
+        return function () {};
+      }
+      hotSwapHandlers.push(fn);
+      return function () {
+        var idx = hotSwapHandlers.indexOf(fn);
+        if (idx !== -1) {
+          hotSwapHandlers.splice(idx, 1);
+        }
+      };
+    }
+  };
+
+  // Forward console methods to parent
+  var levels = ["log", "info", "warn", "error"];
+  for (var i = 0; i < levels.length; i++) {
+    (function (level) {
+      var orig = console[level];
+      if (typeof orig !== "function") {
+        return;
+      }
+      console[level] = function () {
+        var args = [];
+        for (var j = 0; j < arguments.length; j++) {
+          args.push(formatArg(arguments[j]));
+        }
+        post({
+          protocol: PROTOCOL,
+          type: "arti:console",
+          artifactId: ARTIFACT_ID,
+          versionNumber: VERSION_NUMBER,
+          level: level,
+          args: args,
+          timestamp: Date.now()
+        });
+        return orig.apply(console, arguments);
+      };
+    })(levels[i]);
+  }
+
+  // Capture synchronous runtime errors
+  var prevOnError = window.onerror;
+  window.onerror = function (message, source, lineno, colno, error) {
+    emitError(
+      error && error.message ? error.message : String(message || "Script error"),
+      {
+        stack: error && error.stack ? String(error.stack) : undefined,
+        source: typeof source === "string" ? source : undefined,
+        line: typeof lineno === "number" ? lineno : undefined,
+        column: typeof colno === "number" ? colno : undefined
+      }
+    );
+    if (typeof prevOnError === "function") {
+      return prevOnError.apply(this, arguments);
+    }
+    return false;
+  };
+
+  // Capture unhandled promise rejections
+  window.addEventListener("unhandledrejection", function (event) {
+    var reason = event ? event.reason : undefined;
+    var msg =
+      reason instanceof Error
+        ? reason.message
+        : typeof reason === "string"
+          ? reason
+          : formatArg(reason);
+    emitError(msg || "Unhandled promise rejection", {
+      stack: reason instanceof Error && reason.stack ? String(reason.stack) : undefined
+    });
+  });
+
+  // ResizeObserver reporting
+  var lastWidth = -1;
+  var lastHeight = -1;
+  var resizeRaf = 0;
+
+  function emitResize() {
+    resizeRaf = 0;
+    var root = document.documentElement;
+    if (!root) return;
+    var rect = root.getBoundingClientRect();
+    var width = Math.ceil(Math.max(rect.width, root.scrollWidth || 0));
+    var height = Math.ceil(Math.max(rect.height, root.scrollHeight || 0));
+    if (width !== lastWidth || height !== lastHeight) {
+      lastWidth = width;
+      lastHeight = height;
+      post({
+        protocol: PROTOCOL,
+        type: "arti:resize",
+        artifactId: ARTIFACT_ID,
+        versionNumber: VERSION_NUMBER,
+        width: width,
+        height: height
+      });
+    }
+  }
+
+  function scheduleResize() {
+    if (resizeRaf) return;
+    if (typeof window.requestAnimationFrame === "function") {
+      resizeRaf = window.requestAnimationFrame(emitResize);
+    } else {
+      emitResize();
+    }
+  }
+
+  if (typeof ResizeObserver === "function" && document.documentElement) {
+    try {
+      var observer = new ResizeObserver(scheduleResize);
+      observer.observe(document.documentElement);
+    } catch (_err) {
+      // Ignore ResizeObserver setup failures in restricted environments.
+    }
+  }
+
+  // Handle host -> iframe messages
+  window.addEventListener("message", function (event) {
+    if (TARGET_ORIGIN !== "*" && event.origin !== TARGET_ORIGIN) {
+      return;
+    }
+    var data = event.data;
+    if (!data || typeof data !== "object" || data.protocol !== PROTOCOL) {
+      return;
+    }
+
+    if (data.type === "arti:set-theme") {
+      var theme = data.theme === "dark" ? "dark" : data.theme === "light" ? "light" : null;
+      if (theme && document.documentElement) {
+        document.documentElement.setAttribute("data-theme", theme);
+        try {
+          window.dispatchEvent(new CustomEvent("arti:theme-change", { detail: { theme: theme } }));
+        } catch (_err) {
+          // Ignore CustomEvent failures.
+        }
+      }
+      return;
+    }
+
+    if (data.type === "arti:reload") {
+      window.location.reload();
+      return;
+    }
+
+    if (data.type === "arti:preview:hot-swap") {
+      var ephemeralBundleUrl =
+        typeof data.ephemeralBundleUrl === "string" ? data.ephemeralBundleUrl : "";
+      var compileSeq =
+        typeof data.compileSeq === "number" && isFinite(data.compileSeq) ? data.compileSeq : -1;
+      if (ephemeralBundleUrl.length > 0 && compileSeq >= 0) {
+        var hotSwapDetail = {
+          ephemeralBundleUrl: ephemeralBundleUrl,
+          compileSeq: compileSeq
+        };
+        try {
+          window.dispatchEvent(new CustomEvent("arti:hot-swap", { detail: hotSwapDetail }));
+        } catch (_err) {
+          // Ignore CustomEvent failures.
+        }
+        var handlersSnapshot = hotSwapHandlers.slice();
+        for (var h = 0; h < handlersSnapshot.length; h++) {
+          try {
+            handlersSnapshot[h](hotSwapDetail);
+          } catch (err) {
+            emitError(err instanceof Error ? err.message : String(err), {
+              stack: err instanceof Error && err.stack ? String(err.stack) : undefined
+            });
+          }
+        }
+      }
+      return;
+    }
+
+    if (data.type === "arti:request-export") {
+      var allowedFormats = { svg: true, png: true, html: true, csv: true, json: true };
+      var format = typeof data.format === "string" && allowedFormats[data.format] ? data.format : "html";
+      var requestId = typeof data.requestId === "string" ? data.requestId : undefined;
+      var mimeByFormat = {
+        svg: "image/svg+xml",
+        png: "image/png",
+        csv: "text/csv; charset=utf-8",
+        json: "application/json; charset=utf-8",
+        html: "text/html"
+      };
+      var exportMime = mimeByFormat[format] || "text/html";
+
+      function sendExportResult(resultValue, errMessage) {
+        if (typeof resultValue === "string") {
+          post({
+            protocol: PROTOCOL,
+            type: "arti:export-result",
+            artifactId: ARTIFACT_ID,
+            versionNumber: VERSION_NUMBER,
+            requestId: requestId,
+            format: format,
+            mimeType: exportMime,
+            data: resultValue
+          });
+        } else {
+          post({
+            protocol: PROTOCOL,
+            type: "arti:export-result",
+            artifactId: ARTIFACT_ID,
+            versionNumber: VERSION_NUMBER,
+            requestId: requestId,
+            format: format,
+            mimeType: exportMime,
+            data: "",
+            error: errMessage || ("No exportable content available for format: " + format)
+          });
+        }
+      }
+
+      try {
+        var exported = null;
+        if (customExporter) {
+          exported = customExporter(format);
+        }
+        if (exported && typeof exported.then === "function") {
+          exported.then(
+            function (resolved) { sendExportResult(resolved, null); },
+            function (err) { sendExportResult(null, err instanceof Error ? err.message : String(err)); }
+          );
+          return;
+        }
+        if (exported === null || exported === undefined) {
+          if (format === "svg") {
+            var svgEl = document.querySelector("svg");
+            if (svgEl) {
+              exported = new XMLSerializer().serializeToString(svgEl);
+            }
+          } else if (format === "html") {
+            exported = "<!DOCTYPE html>\\n" + document.documentElement.outerHTML;
+          }
+        }
+        sendExportResult(exported, null);
+      } catch (err) {
+        sendExportResult(null, err instanceof Error ? err.message : String(err));
+      }
+    }
+  });
+
+  // Notify host that preview runtime is ready
+  function notifyReady() {
+    post({
+      protocol: PROTOCOL,
+      type: "arti:ready",
+      artifactId: ARTIFACT_ID,
+      versionNumber: VERSION_NUMBER
+    });
+    scheduleResize();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", notifyReady, { once: true });
+  } else {
+    notifyReady();
+  }
+})();`;
+}

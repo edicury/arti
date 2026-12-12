@@ -1,0 +1,11 @@
+# Phase 11 — Completion Receipt
+
+- **Phase:** `11` — MCP Apps inline UI (`ui://arti/viewer`)
+- **Completed:** 2026-12-11
+- **Delegation:**
+  - Subagent A (`MCP Apps Contracts & Viewer Bundle Author`): `packages/shared/src/mcp-apps.ts`, `apps/mcp/src/ui/viewer-html.ts` (~6.2 KiB gzipped, zero external script/link URLs, full SEP-1865 JSON-RPC lifecycle + origin mismatch defense)
+  - Subagent B (`MCP Apps Resource & Tests Author`): `apps/mcp/src/tools.ts`, `apps/mcp/src/mcp-apps.test.ts` (5 tests), `packages/mcp-stdio/src/{viewer,server,mcp-stdio.test}.ts`
+  - Main thread: ran full monorepo verification gates.
+
+## Verification
+- `pnpm check:boundaries && pnpm typecheck && pnpm lint && pnpm test && pnpm build` — PASS (22 test files, 205 passed | 1 skipped, 11/11 built, 0 lint errors)

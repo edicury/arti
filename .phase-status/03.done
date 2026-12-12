@@ -1,0 +1,23 @@
+# Phase 03 — Completion Receipt
+
+- **Phase:** `03` — Auth, API keys, and OAuth 2.1 Resource Server
+- **Completed:** 2026-12-11
+- **Delegation:**
+  - Subagent A (`Auth Contracts & Schema Author`): `packages/shared/src/auth.ts`, `packages/shared/src/ids.ts`, `packages/db/src/schema/auth.ts` (6 tables)
+  - Subagent B (`Auth Engine & OAuth 2.1 Author`): `apps/api/src/auth/{password,jwt,rate-limiter,session-service,api-key-service,oauth-service}.ts`, `apps/api/src/middleware/auth.ts`
+  - Subagent C (`Auth Routes & Security Tests Author`): `apps/api/src/routes/{auth,api-keys,oauth}.ts`, scope enforcement across existing routes, `apps/api/src/auth.integration.test.ts` (8 security suites)
+  - Main thread: installed `@node-rs/argon2` + `jose`, generated Drizzle migration `0001_hesitant_blackheart.sql`, fixed `@node-rs/argon2` const-enum import under `verbatimModuleSyntax`, fixed test payload shape in `auth.integration.test.ts`, and ran all verification gates.
+
+## Built
+- Dual-mode auth (`AUTH_MODE=local` zero-login + optional static `ARTI_API_KEY`; `AUTH_MODE=multi-user` Argon2id + HS256 JWT + rotating `HttpOnly` refresh cookies with family reuse detection + login rate limiter)
+- Scoped Bearer API keys (`arti_live_...`, SHA-256 hashed, `artifacts:read|write|delete`, `shares:write`, `keys:manage`)
+- OAuth 2.1 Resource Server (`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, DCR RFC 7591, SSRF-guarded CIMD, mandatory PKCE S256, `WWW-Authenticate` on `401`)
+- Cross-user workspace isolation & scope checks across all artifact/version/share routes
+
+## Verification
+- `pnpm --filter @arti/api test` — PASS (2 files, 15/15 integration tests)
+- `pnpm check:boundaries` — PASS (11 packages verified)
+- `pnpm typecheck` — PASS (15/15 turbo tasks)
+- `pnpm lint` — PASS (0 errors)
+- `pnpm test` — PASS (9 files, 79 passed | 1 skipped)
+- `pnpm build` — PASS (11/11 packages built)

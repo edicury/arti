@@ -1,0 +1,244 @@
+import {
+  type Artifact,
+  type ArtifactDetailResponse,
+  type ArtifactListResponse,
+  apiErrorSchema,
+  type CreateArtifactRequestInput,
+  type CreateVersionRequest,
+  type ListArtifactsQueryInput,
+  type PublishArtifactRequestInput,
+  type PublishArtifactResponse,
+  type RestoreVersionRequest,
+  type UpdateArtifactRequest,
+  type VersionDetailResponse,
+} from "@arti/shared";
+
+export type FetchFn = typeof globalThis.fetch;
+
+export interface StdioApiClientOptions {
+  readonly apiUrl: string;
+  readonly apiKey?: string;
+  readonly fetchFn?: FetchFn;
+}
+
+export class StdioApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details?: Record<string, unknown>;
+  readonly requestId?: string;
+
+  constructor(params: {
+    readonly message: string;
+    readonly status: number;
+    readonly code: string;
+    readonly details?: Record<string, unknown>;
+    readonly requestId?: string;
+  }) {
+    super(params.message);
+    this.name = "StdioApiError";
+    this.status = params.status;
+    this.code = params.code;
+    if (params.details !== undefined) {
+      this.details = params.details;
+    }
+    if (params.requestId !== undefined) {
+      this.requestId = params.requestId;
+    }
+  }
+}
+
+function encodeVfsPath(vfsPath: string): string {
+  return vfsPath
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+}
+
+export class StdioApiClient {
+  readonly #baseUrl: string;
+  readonly #apiKey: string | undefined;
+  readonly #fetchFn: FetchFn;
+
+  constructor(options: StdioApiClientOptions) {
+    this.#baseUrl = options.apiUrl.replace(/\/+$/, "");
+    this.#apiKey = options.apiKey;
+    this.#fetchFn = options.fetchFn ?? globalThis.fetch;
+  }
+
+  #buildHeaders(extra?: Record<string, string>): Record<string, string> {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      ...extra,
+    };
+    if (this.#apiKey !== undefined && this.#apiKey.length > 0) {
+      headers.Authorization = `Bearer ${this.#apiKey}`;
+    }
+    return headers;
+  }
+
+  async #parseErrorResponse(response: Response): Promise<StdioApiError> {
+    let rawText = "";
+    try {
+      rawText = await response.text();
+    } catch {
+      rawText = "";
+    }
+
+    if (rawText.length > 0) {
+      try {
+        const parsedJson: unknown = JSON.parse(rawText);
+        const envelope = apiErrorSchema.safeParse(parsedJson);
+        if (envelope.success) {
+          const err = envelope.data.error;
+          return new StdioApiError({
+            message: err.message,
+            status: response.status,
+            code: err.code,
+            ...(err.details !== undefined ? { details: err.details } : {}),
+            ...(err.requestId !== undefined ? { requestId: err.requestId } : {}),
+          });
+        }
+      } catch {
+        // Fall back to plain text error message below.
+      }
+    }
+
+    const fallbackMessage =
+      rawText.length > 0
+        ? `Arti API request failed (${response.status}): ${rawText.slice(0, 300)}`
+        : `Arti API request failed with HTTP ${response.status} ${response.statusText}`;
+
+    return new StdioApiError({
+      message: fallbackMessage,
+      status: response.status,
+      code: "HTTP_ERROR",
+    });
+  }
+
+  async #requestJson<T>(
+    method: "GET" | "POST" | "PATCH" | "DELETE",
+    path: string,
+    body?: unknown,
+  ): Promise<T> {
+    const url = `${this.#baseUrl}${path}`;
+    const hasBody = body !== undefined;
+    const headers = this.#buildHeaders(
+      hasBody ? { "Content-Type": "application/json" } : undefined,
+    );
+
+    const init: RequestInit = {
+      method,
+      headers,
+      ...(hasBody ? { body: JSON.stringify(body) } : {}),
+    };
+
+    const response = await this.#fetchFn(url, init);
+    if (!response.ok) {
+      throw await this.#parseErrorResponse(response);
+    }
+
+    if (response.status === 204) {
+      return undefined as T;
+    }
+
+    return (await response.json()) as T;
+  }
+
+  async createArtifact(input: CreateArtifactRequestInput): Promise<ArtifactDetailResponse> {
+    return this.#requestJson<ArtifactDetailResponse>("POST", "/v1/artifacts", input);
+  }
+
+  async getArtifact(
+    artifactId: string,
+    options?: { readonly includeFiles?: boolean },
+  ): Promise<ArtifactDetailResponse> {
+    const query = options?.includeFiles === true ? "?includeFiles=true" : "";
+    return this.#requestJson<ArtifactDetailResponse>(
+      "GET",
+      `/v1/artifacts/${encodeURIComponent(artifactId)}${query}`,
+    );
+  }
+
+  async updateArtifactMetadata(
+    artifactId: string,
+    input: UpdateArtifactRequest,
+  ): Promise<Artifact> {
+    return this.#requestJson<Artifact>(
+      "PATCH",
+      `/v1/artifacts/${encodeURIComponent(artifactId)}`,
+      input,
+    );
+  }
+
+  async createVersion(
+    artifactId: string,
+    input: CreateVersionRequest,
+  ): Promise<VersionDetailResponse> {
+    return this.#requestJson<VersionDetailResponse>(
+      "POST",
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/versions`,
+      input,
+    );
+  }
+
+  async getVersion(artifactId: string, versionRef: string): Promise<VersionDetailResponse> {
+    return this.#requestJson<VersionDetailResponse>(
+      "GET",
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/versions/${encodeURIComponent(versionRef)}`,
+    );
+  }
+
+  async getVersionFile(artifactId: string, versionRef: string, vfsPath: string): Promise<string> {
+    const url = `${this.#baseUrl}/v1/artifacts/${encodeURIComponent(artifactId)}/versions/${encodeURIComponent(versionRef)}/files/${encodeVfsPath(vfsPath)}`;
+    const response = await this.#fetchFn(url, {
+      method: "GET",
+      headers: this.#buildHeaders({ Accept: "*/*" }),
+    });
+    if (!response.ok) {
+      throw await this.#parseErrorResponse(response);
+    }
+    return response.text();
+  }
+
+  async listArtifacts(query: Partial<ListArtifactsQueryInput> = {}): Promise<ArtifactListResponse> {
+    const params = new URLSearchParams();
+    if (query.q !== undefined) params.set("q", query.q);
+    if (query.mimeType !== undefined) params.set("mimeType", query.mimeType);
+    if (query.tag !== undefined) params.set("tag", query.tag);
+    if (query.visibility !== undefined) params.set("visibility", query.visibility);
+    if (query.sort !== undefined) params.set("sort", query.sort);
+    if (query.order !== undefined) params.set("order", query.order);
+    if (query.cursor !== undefined) params.set("cursor", query.cursor);
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+
+    const qs = params.toString();
+    const path = qs.length > 0 ? `/v1/artifacts?${qs}` : "/v1/artifacts";
+    return this.#requestJson<ArtifactListResponse>("GET", path);
+  }
+
+  async restoreVersion(
+    artifactId: string,
+    input: RestoreVersionRequest,
+  ): Promise<VersionDetailResponse> {
+    return this.#requestJson<VersionDetailResponse>(
+      "POST",
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/restore`,
+      input,
+    );
+  }
+
+  async publishArtifact(
+    artifactId: string,
+    input: PublishArtifactRequestInput = {},
+  ): Promise<PublishArtifactResponse> {
+    return this.#requestJson<PublishArtifactResponse>(
+      "POST",
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/publish`,
+      input,
+    );
+  }
+
+  async deleteArtifact(artifactId: string): Promise<void> {
+    await this.#requestJson<void>("DELETE", `/v1/artifacts/${encodeURIComponent(artifactId)}`);
+  }
+}

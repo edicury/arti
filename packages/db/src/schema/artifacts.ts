@@ -1,0 +1,40 @@
+import { index, integer, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { workspaces } from "./workspaces.js";
+
+export const artifacts = pgTable(
+  "artifacts",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id),
+    ownerId: text("owner_id"),
+    title: text("title").notNull(),
+    description: text("description"),
+    mimeType: text("mime_type").notNull(),
+    entrypoint: text("entrypoint").notNull(),
+    visibility: text("visibility").notNull().default("private"),
+    tags: jsonb("tags").$type<string[]>().notNull().default([]),
+    latestVersionNumber: integer("latest_version_number").notNull().default(0),
+    latestVersionId: text("latest_version_id"),
+    slug: text("slug").unique(),
+    publishedVersionId: text("published_version_id"),
+    forkCount: integer("fork_count").notNull().default(0),
+    forkedFromArtifactId: text("forked_from_artifact_id"),
+    forkedFromVersionId: text("forked_from_version_id"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("artifacts_workspace_deleted_updated_idx").on(
+      table.workspaceId,
+      table.deletedAt,
+      table.updatedAt,
+    ),
+    index("artifacts_visibility_idx").on(table.visibility),
+  ],
+);
+
+export type ArtifactRow = typeof artifacts.$inferSelect;
+export type NewArtifactRow = typeof artifacts.$inferInsert;

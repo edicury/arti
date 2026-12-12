@@ -1,0 +1,12 @@
+# Phase 13 — Completion Receipt
+
+- **Phase:** `13` — CLI and agent skills package
+- **Completed:** 2026-12-11
+- **Delegation:**
+  - Subagent A (`Manifest & CLI Package Author`): `packages/shared/src/manifest.ts`, `packages/cli/src/{config,client,mcp-config,commands,bin,index,cli.test}.ts` (6 test suites covering `0600` config, redaction, exit codes `0`/`1`/`2`/`3`, `--json`, `mcp-config --write` safe merge, and `SKILL.md` tool consistency)
+  - Subagent B (`Agent Skills Package Author`): `skills/arti/{SKILL.md,references/{mcp-tools,cli-reference,runtime-libs}.md,assets/starter-react.tsx,scripts/arti-cli.sh}`
+  - Main thread: updated lockfile and ran all verification gates + `pack --dry-run` on `@arti/cli` and `@arti/mcp-stdio`.
+
+## Verification
+- `pnpm build && pnpm check:boundaries && pnpm typecheck && pnpm lint && pnpm test` — PASS (26 test files, 229 passed | 1 skipped, 11/11 built, 0 lint errors)
+- `pnpm --filter @arti/cli pack --dry-run && pnpm --filter @arti/mcp-stdio pack --dry-run` — PASS

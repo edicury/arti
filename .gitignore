@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+.turbo/
+*.tsbuildinfo
+
+# Test & coverage
+coverage/
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Local runtime data (PGlite DB, Local FS blob store)
+data/
+.arti-data/
+*.tgz
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*.log

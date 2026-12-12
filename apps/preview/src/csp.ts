@@ -1,0 +1,70 @@
+import { randomBytes } from "node:crypto";
+import type { ArtifactMimeType } from "@arti/shared";
+import type { Context } from "hono";
+
+export interface BuildCspOptions {
+  readonly nonce: string;
+  readonly frameAncestors: string;
+  readonly cdnBaseUrl?: string | undefined;
+}
+
+function normalizeCspOrigin(rawUrl: string | undefined, fallback: string): string {
+  if (rawUrl === undefined || rawUrl.trim().length === 0) {
+    return fallback;
+  }
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return rawUrl.trim().replace(/\/+$/, "");
+  }
+}
+
+export function generateNonce(): string {
+  return randomBytes(16).toString("base64");
+}
+
+export function buildCspHeader(mimeType: ArtifactMimeType, opts: BuildCspOptions): string {
+  const scriptSources = [`'nonce-${opts.nonce}'`];
+  const isReactOrMdx = mimeType === "application/vnd.arti.react" || mimeType === "text/mdx";
+  const isVegaLite = mimeType === "application/vnd.arti.vega-lite";
+
+  if (isReactOrMdx) {
+    const cdnOrigin = normalizeCspOrigin(opts.cdnBaseUrl, "https://esm.sh");
+    scriptSources.push("'self'", cdnOrigin);
+    if (cdnOrigin !== "https://cdn.jsdelivr.net") {
+      scriptSources.push("https://cdn.jsdelivr.net");
+    }
+    scriptSources.push("blob:");
+  } else if (mimeType === "text/vnd.mermaid" || isVegaLite) {
+    scriptSources.push("https://cdn.jsdelivr.net");
+  } else if (mimeType === "text/html") {
+    scriptSources.push("'self'");
+  }
+
+  const directives = [
+    "default-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "object-src 'none'",
+    `frame-ancestors ${opts.frameAncestors}`,
+    `script-src ${scriptSources.join(" ")}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https:",
+    "font-src 'self' data: https:",
+  ];
+
+  if (isReactOrMdx || isVegaLite) {
+    directives.push("connect-src 'none'");
+  }
+
+  return directives.join("; ");
+}
+
+export function applySecurityHeaders(c: Context, csp: string): void {
+  c.header("Content-Security-Policy", csp);
+  c.header("X-Content-Type-Options", "nosniff");
+  c.header("Referrer-Policy", "no-referrer");
+  c.header("Cross-Origin-Resource-Policy", "cross-origin");
+  c.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  c.header("X-Robots-Tag", "noindex, nofollow");
+}

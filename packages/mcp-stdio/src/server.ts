@@ -1,0 +1,887 @@
+import {
+  ARTIFACT_MIME_TYPES,
+  type ArtifactMimeType,
+  artifactIdSchema,
+  artifactMimeTypeSchema,
+  artifactSortFieldSchema,
+  buildMcpAppResourceMeta,
+  buildMcpAppToolMeta,
+  customSlugSchema,
+  DEFAULT_ENTRYPOINTS,
+  MAX_VFS_PATH_LENGTH,
+  MCP_APP_MIME_TYPE,
+  MCP_APP_RESOURCE_URI,
+  MIME_REGISTRY,
+  RENDERER_FAMILIES,
+  sortOrderSchema,
+  VfsPathError,
+  validateVfsFileMap,
+  versionRefSchema,
+  vfsPathSchema,
+  visibilitySchema,
+} from "@arti/shared";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { type FetchFn, StdioApiClient, StdioApiError } from "./client.js";
+import { buildStdioMcpAppViewerHtml } from "./viewer.js";
+
+export const RUNTIME_CAPABILITIES_URI = "arti://runtime/capabilities" as const;
+
+export const MCP_TOOL_NAMES = [
+  "create_artifact",
+  "update_artifact",
+  "get_artifact",
+  "list_artifacts",
+  "revert_artifact",
+  "publish_artifact",
+  "delete_artifact",
+  "validate_artifact",
+  "inspect_artifact",
+  "list_runtime_capabilities",
+] as const;
+
+export type McpToolName = (typeof MCP_TOOL_NAMES)[number];
+
+export const DEFAULT_PREVIEW_URL = "http://localhost:4001" as const;
+
+export interface CreateStdioMcpServerOptions {
+  readonly apiUrl: string;
+  readonly webUrl: string;
+  readonly previewUrl?: string;
+  readonly apiKey?: string;
+  readonly fetchFn?: FetchFn;
+  readonly inspectorUrl?: string;
+}
+
+export interface RuntimeCapabilities {
+  readonly platform: "arti";
+  readonly protocol: "mcp";
+  readonly artifactTypes: ReadonlyArray<{
+    readonly mimeType: ArtifactMimeType;
+    readonly label: string;
+    readonly rendererFamily: string;
+    readonly defaultEntrypoint: string;
+    readonly allowedExtensions: readonly string[];
+    readonly maxPayloadBytes: number;
+  }>;
+  readonly rendererFamilies: readonly string[];
+  readonly pinnedLibraries: Readonly<Record<string, string>>;
+  readonly limits: {
+    readonly maxVfsPathLength: number;
+    readonly maxFilesPerVersion: number;
+  };
+  readonly sandbox: {
+    readonly iframeSandbox: string;
+    readonly cspSummary: string;
+  };
+}
+
+export function getRuntimeCapabilities(): RuntimeCapabilities {
+  return {
+    platform: "arti",
+    protocol: "mcp",
+    artifactTypes: ARTIFACT_MIME_TYPES.map((mimeType) => {
+      const meta = MIME_REGISTRY[mimeType];
+      return {
+        mimeType,
+        label: meta.label,
+        rendererFamily: meta.rendererFamily,
+        defaultEntrypoint: meta.defaultEntrypoint,
+        allowedExtensions: meta.allowedExtensions,
+        maxPayloadBytes: meta.maxPayloadBytes,
+      };
+    }),
+    rendererFamilies: [...RENDERER_FAMILIES],
+    pinnedLibraries: {
+      react: "19.0.0",
+      "react-dom": "19.0.0",
+      "lucide-react": "0.469.0",
+      recharts: "2.15.0",
+      "framer-motion": "11.15.0",
+      d3: "7.9.0",
+      three: "0.172.0",
+      mermaid: "11.4.1",
+      "vega-lite": "5.22.0",
+    },
+    limits: {
+      maxVfsPathLength: MAX_VFS_PATH_LENGTH,
+      maxFilesPerVersion: 200,
+    },
+    sandbox: {
+      iframeSandbox: "allow-scripts allow-forms allow-downloads",
+      cspSummary:
+        "Strict isolated preview origin; no allow-same-origin; pinned CDN ESM imports only; no arbitrary network exfiltration.",
+    },
+  };
+}
+
+interface TextToolResult {
+  readonly [key: string]: unknown;
+  readonly content: Array<{ readonly type: "text"; readonly text: string }>;
+  readonly structuredContent?: Record<string, unknown>;
+  readonly isError?: boolean;
+}
+
+function okResult(payload: unknown): TextToolResult {
+  return {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(payload, null, 2),
+      },
+    ],
+    ...(payload !== null && typeof payload === "object" && !Array.isArray(payload)
+      ? { structuredContent: payload as Record<string, unknown> }
+      : {}),
+  };
+}
+
+function errorResult(payload: unknown): TextToolResult {
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(payload, null, 2),
+      },
+    ],
+  };
+}
+
+function formatToolError(err: unknown): TextToolResult {
+  if (err instanceof StdioApiError) {
+    return errorResult({
+      error: {
+        code: err.code,
+        status: err.status,
+        message: err.message,
+        ...(err.details !== undefined ? { details: err.details } : {}),
+        ...(err.requestId !== undefined ? { requestId: err.requestId } : {}),
+      },
+    });
+  }
+
+  if (err instanceof Error) {
+    return errorResult({
+      error: {
+        code: "INTERNAL_ERROR",
+        message: err.message,
+      },
+    });
+  }
+
+  return errorResult({
+    error: {
+      code: "INTERNAL_ERROR",
+      message: String(err),
+    },
+  });
+}
+
+function buildArtifactUrls(
+  webUrl: string,
+  previewOrigin: string,
+  artifactId: string,
+  versionNumber: number,
+): { readonly workbenchUrl: string; readonly previewUrl: string } {
+  const base = webUrl.replace(/\/+$/, "");
+  const previewBase = previewOrigin.replace(/\/+$/, "");
+  return {
+    workbenchUrl: `${base}/a/${encodeURIComponent(artifactId)}?v=${versionNumber}`,
+    previewUrl: `${previewBase}/p/${encodeURIComponent(artifactId)}/v/${versionNumber}`,
+  };
+}
+
+interface ValidationDiagnostic {
+  readonly severity: "error" | "warning";
+  readonly code: string;
+  readonly message: string;
+  readonly path?: string;
+}
+
+function validateArtifactPayload(args: {
+  readonly mimeType: ArtifactMimeType;
+  readonly entrypoint?: string;
+  readonly content?: string;
+  readonly files?: Record<string, string>;
+}): {
+  readonly valid: boolean;
+  readonly mimeType: ArtifactMimeType;
+  readonly entrypoint: string;
+  readonly fileCount: number;
+  readonly totalBytes: number;
+  readonly errors: readonly ValidationDiagnostic[];
+  readonly warnings: readonly ValidationDiagnostic[];
+} {
+  const meta = MIME_REGISTRY[args.mimeType];
+  const entrypoint = args.entrypoint ?? DEFAULT_ENTRYPOINTS[args.mimeType];
+  const errors: ValidationDiagnostic[] = [];
+  const warnings: ValidationDiagnostic[] = [];
+
+  const hasContent = args.content !== undefined;
+  const hasFiles = args.files !== undefined;
+
+  if (hasContent && hasFiles) {
+    errors.push({
+      severity: "error",
+      code: "CONFLICTING_INPUT",
+      message: "Provide either 'content' or 'files', not both.",
+    });
+  } else if (!hasContent && !hasFiles) {
+    errors.push({
+      severity: "error",
+      code: "MISSING_CONTENT",
+      message: "Either 'content' or 'files' must be provided.",
+    });
+  }
+
+  const fileMap: Record<string, string> = hasFiles
+    ? { ...(args.files ?? {}) }
+    : hasContent
+      ? { [entrypoint]: args.content ?? "" }
+      : {};
+
+  let normalizedFiles: ReadonlyMap<string, string> = new Map();
+  if (Object.keys(fileMap).length > 0) {
+    try {
+      normalizedFiles = new Map(Object.entries(validateVfsFileMap(fileMap)));
+    } catch (err) {
+      errors.push({
+        severity: "error",
+        code: err instanceof VfsPathError ? "INVALID_VFS_PATH" : "INVALID_FILES",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  } else if (hasFiles) {
+    errors.push({
+      severity: "error",
+      code: "EMPTY_FILES",
+      message: "'files' must contain at least one file.",
+    });
+  }
+
+  let totalBytes = 0;
+  for (const [filePath, fileContent] of normalizedFiles.entries()) {
+    totalBytes += Buffer.byteLength(fileContent, "utf8");
+    const lowerPath = filePath.toLowerCase();
+    const extensionAllowed = meta.allowedExtensions.some((ext) => lowerPath.endsWith(ext));
+    if (!extensionAllowed) {
+      warnings.push({
+        severity: "warning",
+        code: "UNUSUAL_EXTENSION",
+        path: filePath,
+        message: `File "${filePath}" does not match typical extensions for ${args.mimeType} (${meta.allowedExtensions.join(", ")}).`,
+      });
+    }
+  }
+
+  if (totalBytes > meta.maxPayloadBytes) {
+    errors.push({
+      severity: "error",
+      code: "PAYLOAD_TOO_LARGE",
+      message: `Total payload size (${totalBytes} bytes) exceeds limit for ${args.mimeType} (${meta.maxPayloadBytes} bytes).`,
+    });
+  }
+
+  if (normalizedFiles.size > 0 && !normalizedFiles.has(entrypoint)) {
+    errors.push({
+      severity: "error",
+      code: "MISSING_ENTRYPOINT",
+      path: entrypoint,
+      message: `Entrypoint "${entrypoint}" was not found in the provided files.`,
+    });
+  }
+
+  const entrySource = normalizedFiles.get(entrypoint);
+  if (entrySource !== undefined) {
+    if (
+      args.mimeType === "application/json" ||
+      args.mimeType === "application/vnd.arti.vega-lite"
+    ) {
+      try {
+        JSON.parse(entrySource);
+      } catch (err) {
+        errors.push({
+          severity: "error",
+          code: "INVALID_JSON",
+          path: entrypoint,
+          message: err instanceof Error ? err.message : "Invalid JSON syntax.",
+        });
+      }
+    } else if (args.mimeType === "image/svg+xml") {
+      if (!/<svg[\s>]/i.test(entrySource)) {
+        errors.push({
+          severity: "error",
+          code: "INVALID_SVG",
+          path: entrypoint,
+          message: "SVG artifact must contain a root <svg> element.",
+        });
+      }
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    mimeType: args.mimeType,
+    entrypoint,
+    fileCount: normalizedFiles.size,
+    totalBytes,
+    errors,
+    warnings,
+  };
+}
+
+export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpServer {
+  const client = new StdioApiClient({
+    apiUrl: options.apiUrl,
+    ...(options.apiKey !== undefined ? { apiKey: options.apiKey } : {}),
+    ...(options.fetchFn !== undefined ? { fetchFn: options.fetchFn } : {}),
+  });
+  const fetchFn: FetchFn = options.fetchFn ?? globalThis.fetch;
+  const webUrl = options.webUrl.replace(/\/+$/, "");
+  const previewOrigin = new URL(options.previewUrl ?? DEFAULT_PREVIEW_URL).origin;
+  const apiOrigin = new URL(options.apiUrl).origin;
+  const mcpAppToolMeta = buildMcpAppToolMeta();
+  const mcpAppResourceMeta = buildMcpAppResourceMeta({
+    previewOrigin,
+    apiOrigin,
+  });
+
+  const server = new McpServer({
+    name: "arti-mcp",
+    version: "0.0.1",
+  });
+
+  // 1. create_artifact
+  server.registerTool(
+    "create_artifact",
+    {
+      title: "Create Artifact",
+      description: "Create a new artifact and its initial immutable version in Arti.",
+      inputSchema: {
+        title: z.string().min(1).max(200),
+        description: z.string().max(2000).optional(),
+        mimeType: artifactMimeTypeSchema,
+        entrypoint: vfsPathSchema.optional(),
+        visibility: visibilitySchema.optional(),
+        tags: z.array(z.string().min(1).max(48)).max(20).optional(),
+        changeSummary: z.string().max(500).optional(),
+        content: z.string().optional(),
+        files: z.record(z.string(), z.string()).optional(),
+      },
+      annotations: {
+        title: "Create Artifact",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: mcpAppToolMeta,
+    },
+    async (args) => {
+      try {
+        const result = await client.createArtifact({
+          title: args.title,
+          mimeType: args.mimeType,
+          ...(args.description !== undefined ? { description: args.description } : {}),
+          ...(args.entrypoint !== undefined ? { entrypoint: args.entrypoint } : {}),
+          ...(args.visibility !== undefined ? { visibility: args.visibility } : {}),
+          ...(args.tags !== undefined ? { tags: args.tags } : {}),
+          ...(args.changeSummary !== undefined ? { changeSummary: args.changeSummary } : {}),
+          ...(args.content !== undefined ? { content: args.content } : {}),
+          ...(args.files !== undefined ? { files: args.files } : {}),
+        });
+
+        const urls = buildArtifactUrls(
+          webUrl,
+          previewOrigin,
+          result.artifact.id,
+          result.latestVersion.versionNumber,
+        );
+        return okResult({
+          artifactId: result.artifact.id,
+          versionId: result.latestVersion.id,
+          versionNumber: result.latestVersion.versionNumber,
+          title: result.artifact.title,
+          mimeType: result.artifact.mimeType,
+          entrypoint: result.artifact.entrypoint,
+          visibility: result.artifact.visibility,
+          fileCount: result.latestVersion.fileCount,
+          totalBytes: result.latestVersion.totalBytes,
+          ...urls,
+        });
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 2. update_artifact
+  server.registerTool(
+    "update_artifact",
+    {
+      title: "Update Artifact",
+      description:
+        "Update an artifact's metadata and/or commit a new immutable version (full snapshot or VFS file patch).",
+      inputSchema: {
+        artifactId: artifactIdSchema,
+        title: z.string().min(1).max(200).optional(),
+        description: z.string().max(2000).nullable().optional(),
+        tags: z.array(z.string().min(1).max(48)).max(20).optional(),
+        visibility: visibilitySchema.optional(),
+        baseVersion: z.number().int().min(1).optional(),
+        changeSummary: z.string().max(500).optional(),
+        entrypoint: vfsPathSchema.optional(),
+        content: z.string().optional(),
+        files: z.record(z.string(), z.string()).optional(),
+        upsertFiles: z.record(z.string(), z.string()).optional(),
+        deleteFiles: z.array(z.string().min(1)).optional(),
+      },
+      annotations: {
+        title: "Update Artifact",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: mcpAppToolMeta,
+    },
+    async (args) => {
+      try {
+        const hasMetadataUpdate =
+          args.title !== undefined ||
+          args.description !== undefined ||
+          args.tags !== undefined ||
+          args.visibility !== undefined;
+        const hasVersionUpdate =
+          args.content !== undefined ||
+          args.files !== undefined ||
+          args.upsertFiles !== undefined ||
+          args.deleteFiles !== undefined;
+
+        if (!hasMetadataUpdate && !hasVersionUpdate) {
+          return errorResult({
+            error: {
+              code: "VALIDATION_ERROR",
+              message:
+                "Provide at least one metadata field (title, description, tags, visibility) or version payload (content, files, upsertFiles, deleteFiles).",
+            },
+          });
+        }
+
+        const updatedArtifact = hasMetadataUpdate
+          ? await client.updateArtifactMetadata(args.artifactId, {
+              ...(args.title !== undefined ? { title: args.title } : {}),
+              ...(args.description !== undefined ? { description: args.description } : {}),
+              ...(args.tags !== undefined ? { tags: args.tags } : {}),
+              ...(args.visibility !== undefined ? { visibility: args.visibility } : {}),
+            })
+          : undefined;
+
+        const createdVersion = hasVersionUpdate
+          ? await client.createVersion(args.artifactId, {
+              ...(args.baseVersion !== undefined ? { baseVersion: args.baseVersion } : {}),
+              ...(args.changeSummary !== undefined ? { changeSummary: args.changeSummary } : {}),
+              ...(args.entrypoint !== undefined ? { entrypoint: args.entrypoint } : {}),
+              ...(args.content !== undefined ? { content: args.content } : {}),
+              ...(args.files !== undefined ? { files: args.files } : {}),
+              ...(args.upsertFiles !== undefined ? { upsertFiles: args.upsertFiles } : {}),
+              ...(args.deleteFiles !== undefined ? { deleteFiles: args.deleteFiles } : {}),
+            })
+          : undefined;
+
+        const versionNumber =
+          createdVersion?.version.versionNumber ?? updatedArtifact?.latestVersionNumber ?? 1;
+        const urls = buildArtifactUrls(webUrl, previewOrigin, args.artifactId, versionNumber);
+
+        return okResult({
+          artifactId: args.artifactId,
+          ...(createdVersion !== undefined
+            ? {
+                versionId: createdVersion.version.id,
+                versionNumber: createdVersion.version.versionNumber,
+                version: createdVersion.version,
+                files: createdVersion.files,
+              }
+            : {}),
+          ...(updatedArtifact !== undefined ? { artifact: updatedArtifact } : {}),
+          ...urls,
+        });
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 3. get_artifact
+  server.registerTool(
+    "get_artifact",
+    {
+      title: "Get Artifact",
+      description:
+        "Fetch artifact metadata, version manifest, source files, and canonical preview/workbench URLs.",
+      inputSchema: {
+        artifactId: artifactIdSchema,
+        version: versionRefSchema.optional(),
+        includeContent: z.boolean().optional(),
+      },
+      annotations: {
+        title: "Get Artifact",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: mcpAppToolMeta,
+    },
+    async (args) => {
+      try {
+        const detail = await client.getArtifact(args.artifactId, { includeFiles: true });
+        const targetVersionDetail =
+          args.version !== undefined
+            ? await client.getVersion(args.artifactId, String(args.version))
+            : { version: detail.latestVersion, files: detail.files ?? [] };
+
+        const includeContent = args.includeContent !== false;
+        const contents: Record<string, string> = {};
+        if (includeContent) {
+          const versionRef = String(targetVersionDetail.version.versionNumber);
+          for (const file of targetVersionDetail.files) {
+            contents[file.path] = await client.getVersionFile(
+              args.artifactId,
+              versionRef,
+              file.path,
+            );
+          }
+        }
+
+        const urls = buildArtifactUrls(
+          webUrl,
+          previewOrigin,
+          detail.artifact.id,
+          targetVersionDetail.version.versionNumber,
+        );
+
+        return okResult({
+          artifact: detail.artifact,
+          version: targetVersionDetail.version,
+          files: targetVersionDetail.files,
+          ...(includeContent ? { contents } : {}),
+          ...urls,
+        });
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 4. list_artifacts
+  server.tool(
+    "list_artifacts",
+    "List and filter artifacts in the current workspace with cursor pagination.",
+    {
+      q: z.string().min(1).max(200).optional(),
+      mimeType: artifactMimeTypeSchema.optional(),
+      tag: z.string().min(1).max(48).optional(),
+      visibility: visibilitySchema.optional(),
+      sort: artifactSortFieldSchema.optional(),
+      order: sortOrderSchema.optional(),
+      cursor: z.string().min(1).optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+    },
+    {
+      title: "List Artifacts",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    async (args) => {
+      try {
+        const page = await client.listArtifacts({
+          ...(args.q !== undefined ? { q: args.q } : {}),
+          ...(args.mimeType !== undefined ? { mimeType: args.mimeType } : {}),
+          ...(args.tag !== undefined ? { tag: args.tag } : {}),
+          ...(args.visibility !== undefined ? { visibility: args.visibility } : {}),
+          ...(args.sort !== undefined ? { sort: args.sort } : {}),
+          ...(args.order !== undefined ? { order: args.order } : {}),
+          ...(args.cursor !== undefined ? { cursor: args.cursor } : {}),
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+        });
+        return okResult(page);
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 5. revert_artifact
+  server.registerTool(
+    "revert_artifact",
+    {
+      title: "Revert Artifact",
+      description: "Restore a prior immutable version of an artifact as a new head version.",
+      inputSchema: {
+        artifactId: artifactIdSchema,
+        targetVersion: versionRefSchema,
+        changeSummary: z.string().max(500).optional(),
+      },
+      annotations: {
+        title: "Revert Artifact",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: mcpAppToolMeta,
+    },
+    async (args) => {
+      try {
+        const restored = await client.restoreVersion(args.artifactId, {
+          targetVersion: args.targetVersion,
+          ...(args.changeSummary !== undefined ? { changeSummary: args.changeSummary } : {}),
+        });
+        const urls = buildArtifactUrls(
+          webUrl,
+          previewOrigin,
+          args.artifactId,
+          restored.version.versionNumber,
+        );
+        return okResult({
+          artifactId: args.artifactId,
+          version: restored.version,
+          files: restored.files,
+          ...urls,
+        });
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 6. publish_artifact
+  server.registerTool(
+    "publish_artifact",
+    {
+      title: "Publish Artifact",
+      description:
+        "Publish an artifact with public or unlisted visibility and return canonical share/embed URLs.",
+      inputSchema: {
+        artifactId: artifactIdSchema,
+        visibility: z.enum(["public", "unlisted"]).optional(),
+        version: versionRefSchema.optional(),
+        slug: customSlugSchema.optional(),
+      },
+      annotations: {
+        title: "Publish Artifact",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: mcpAppToolMeta,
+    },
+    async (args) => {
+      try {
+        const published = await client.publishArtifact(args.artifactId, {
+          ...(args.visibility !== undefined ? { visibility: args.visibility } : {}),
+          ...(args.version !== undefined ? { version: args.version } : {}),
+          ...(args.slug !== undefined ? { slug: args.slug } : {}),
+        });
+        return okResult(published);
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 7. delete_artifact
+  server.tool(
+    "delete_artifact",
+    "Soft-delete an owned artifact from the workspace.",
+    {
+      artifactId: artifactIdSchema,
+    },
+    {
+      title: "Delete Artifact",
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    async (args) => {
+      try {
+        await client.deleteArtifact(args.artifactId);
+        return okResult({
+          deleted: true,
+          artifactId: args.artifactId,
+        });
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 8. validate_artifact
+  server.tool(
+    "validate_artifact",
+    "Dry-run validate artifact structure, VFS paths, entrypoint, size limits, and syntax without persisting.",
+    {
+      mimeType: artifactMimeTypeSchema,
+      entrypoint: vfsPathSchema.optional(),
+      content: z.string().optional(),
+      files: z.record(z.string(), z.string()).optional(),
+    },
+    {
+      title: "Validate Artifact",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    async (args) => {
+      const report = validateArtifactPayload({
+        mimeType: args.mimeType,
+        ...(args.entrypoint !== undefined ? { entrypoint: args.entrypoint } : {}),
+        ...(args.content !== undefined ? { content: args.content } : {}),
+        ...(args.files !== undefined ? { files: args.files } : {}),
+      });
+      return report.valid ? okResult(report) : errorResult(report);
+    },
+  );
+
+  // 9. inspect_artifact
+  server.tool(
+    "inspect_artifact",
+    "Run headless browser inspection on a rendered artifact (delegates to INSPECTOR_URL when configured).",
+    {
+      artifactId: artifactIdSchema,
+      version: versionRefSchema.optional(),
+      viewport: z
+        .object({
+          width: z.number().int().min(320).max(3840),
+          height: z.number().int().min(240).max(2160),
+        })
+        .optional(),
+    },
+    {
+      title: "Inspect Artifact",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    async (args) => {
+      if (options.inspectorUrl === undefined || options.inspectorUrl.trim().length === 0) {
+        return okResult({
+          status: "inspector_unavailable",
+          artifactId: args.artifactId,
+          version: args.version ?? "latest",
+          message:
+            "Headless browser inspector is not configured. Set INSPECTOR_URL to enable live inspection.",
+        });
+      }
+
+      try {
+        const inspectorBase = options.inspectorUrl.replace(/\/+$/, "");
+        const response = await fetchFn(`${inspectorBase}/inspect`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({
+            artifactId: args.artifactId,
+            ...(args.version !== undefined ? { version: args.version } : {}),
+            ...(args.viewport !== undefined ? { viewport: args.viewport } : {}),
+          }),
+        });
+
+        if (!response.ok) {
+          const text = await response.text();
+          return errorResult({
+            error: {
+              code: "INSPECTOR_ERROR",
+              status: response.status,
+              message: text.length > 0 ? text.slice(0, 300) : `Inspector HTTP ${response.status}`,
+            },
+          });
+        }
+
+        const data: unknown = await response.json();
+        return okResult(data);
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 10. list_runtime_capabilities
+  server.tool(
+    "list_runtime_capabilities",
+    "Return supported artifact MIME types, pinned libraries, compiler limits, and sandbox CSP rules.",
+    {},
+    {
+      title: "List Runtime Capabilities",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    async () => {
+      return okResult(getRuntimeCapabilities());
+    },
+  );
+
+  // Resource: arti://runtime/capabilities
+  server.registerResource(
+    "runtime-capabilities",
+    RUNTIME_CAPABILITIES_URI,
+    {
+      description:
+        "Supported Arti artifact MIME types, pinned library versions, compiler limits, and sandbox CSP summary.",
+      mimeType: "application/json",
+    },
+    async (uri) => {
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: "application/json",
+            text: JSON.stringify(getRuntimeCapabilities(), null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  // MCP App Resource: ui://arti/viewer
+  server.registerResource(
+    "arti-viewer",
+    MCP_APP_RESOURCE_URI,
+    {
+      title: "Arti Inline Artifact Viewer",
+      description:
+        "Self-contained MCP Apps inline viewer for rendering Arti artifacts inside MCP Apps-capable hosts.",
+      mimeType: MCP_APP_MIME_TYPE,
+      _meta: mcpAppResourceMeta,
+    },
+    async (uri) => {
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: MCP_APP_MIME_TYPE,
+            text: buildStdioMcpAppViewerHtml({
+              previewOrigin,
+              apiOrigin,
+            }),
+            _meta: mcpAppResourceMeta,
+          },
+        ],
+      };
+    },
+  );
+
+  return server;
+}

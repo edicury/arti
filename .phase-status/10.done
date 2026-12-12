@@ -1,0 +1,12 @@
+# Phase 10 — Completion Receipt
+
+- **Phase:** `10` — MCP server (Streamable HTTP and stdio)
+- **Completed:** 2026-12-11
+- **Delegation:**
+  - Subagent A (`Shared MCP Schemas & Runtime API Author`): `packages/shared/src/mcp.ts`, `apps/api/src/routes/runtime.ts` (`GET /v1/runtime/capabilities`, `POST /v1/artifacts/validate`)
+  - Subagent B (`MCP Streamable HTTP Server Author`): `apps/mcp/src/{config,api-client,tools,app,server,index,mcp.test}.ts` (Streamable HTTP `/mcp` on `:4002`, all 10 tools, `arti://runtime/capabilities`, DNS-rebinding Origin guard, OAuth 2.1 `401` challenge)
+  - Subagent C (`MCP Stdio Bridge Author`): `packages/mcp-stdio/src/{args,client,server,bin,index,mcp-stdio.test}.ts` (`arti-mcp` bin, stderr-only diagnostics, spawned child-process stdio JSON-RPC round-trip)
+  - Main thread: installed `@modelcontextprotocol/sdk`, fixed `exactOptionalPropertyTypes` on `WebStandardStreamableHTTPServerTransport` in `apps/mcp/src/app.ts`, and ran all verification gates.
+
+## Verification
+- `pnpm build && pnpm check:boundaries && pnpm typecheck && pnpm lint && pnpm test` — PASS (21 test files, 200 passed | 1 skipped, 11/11 built, 0 lint errors across 187 files)

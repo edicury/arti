@@ -1,0 +1,524 @@
+import {
+  type ApiErrorCode,
+  type Artifact,
+  type ArtifactDetailResponse,
+  type ArtifactLineageResponse,
+  type ArtifactListResponse,
+  type AuthMeResponse,
+  type AuthSessionResponse,
+  apiErrorSchema,
+  type CreateApiKeyRequest,
+  type CreateApiKeyResponse,
+  type CreateArtifactRequestInput,
+  type CreateShareRequest,
+  type CreateVersionRequest,
+  type ForkArtifactRequest,
+  type ListApiKeysResponse,
+  type ListArtifactsQueryInput,
+  type ListSharesResponse,
+  type ListVersionsResponse,
+  type LoginRequest,
+  type PreviewTokenRequest,
+  type PreviewTokenResponse,
+  type PublicArtifactResponse,
+  type PublicConfigResponse,
+  type PublicShareResponse,
+  type PublishArtifactRequestInput,
+  type PublishArtifactResponse,
+  type RegisterRequest,
+  type RestoreVersionRequest,
+  type ShareLink,
+  type UpdateArtifactRequest,
+  type UpdateVisibilityRequest,
+  type VersionDetailResponse,
+  type VersionDiffResponse,
+} from "@arti/shared";
+
+export type ApiClientErrorCode = ApiErrorCode | "NETWORK_ERROR" | "UNKNOWN_ERROR";
+
+export interface ApiClientErrorOptions {
+  readonly status: number;
+  readonly code: ApiClientErrorCode;
+  readonly message: string;
+  readonly details?: Record<string, unknown> | undefined;
+  readonly requestId?: string | undefined;
+}
+
+export class ApiClientError extends Error {
+  readonly status: number;
+  readonly code: ApiClientErrorCode;
+  readonly details: Record<string, unknown> | undefined;
+  readonly requestId: string | undefined;
+
+  constructor(options: ApiClientErrorOptions) {
+    super(options.message);
+    this.name = "ApiClientError";
+    this.status = options.status;
+    this.code = options.code;
+    this.details = options.details;
+    this.requestId = options.requestId;
+  }
+}
+
+export interface ApiClientOptions {
+  readonly baseUrl?: string | undefined;
+  readonly fetch?: typeof globalThis.fetch | undefined;
+  readonly accessToken?: string | null | undefined;
+  readonly onUnauthorized?: (() => void) | undefined;
+}
+
+interface RequestOptions {
+  readonly method?: string;
+  readonly body?: unknown;
+  readonly headers?: Record<string, string>;
+  readonly skipAuth?: boolean;
+  readonly skipAuthRefresh?: boolean;
+  readonly responseType?: "json" | "text" | "void";
+}
+
+function normalizeBaseUrl(raw: string | undefined): string {
+  if (raw === undefined || raw.trim().length === 0) {
+    return "";
+  }
+  return raw.trim().replace(/\/+$/, "");
+}
+
+function encodeVfsPath(path: string): string {
+  return path
+    .split("/")
+    .filter((segment) => segment.length > 0)
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+}
+
+async function parseErrorResponse(response: Response): Promise<ApiClientError> {
+  let rawText = "";
+  try {
+    rawText = await response.text();
+  } catch {
+    return new ApiClientError({
+      status: response.status,
+      code: "UNKNOWN_ERROR",
+      message: response.statusText || `Request failed with status ${response.status}`,
+    });
+  }
+
+  if (rawText.length > 0) {
+    try {
+      const parsedJson: unknown = JSON.parse(rawText);
+      const parsedError = apiErrorSchema.safeParse(parsedJson);
+      if (parsedError.success) {
+        return new ApiClientError({
+          status: response.status,
+          code: parsedError.data.error.code,
+          message: parsedError.data.error.message,
+          details: parsedError.data.error.details,
+          requestId: parsedError.data.error.requestId,
+        });
+      }
+    } catch {
+      // Fall through to plain text / status fallback
+    }
+  }
+
+  return new ApiClientError({
+    status: response.status,
+    code: response.status === 401 ? "UNAUTHORIZED" : "UNKNOWN_ERROR",
+    message:
+      rawText.trim() || response.statusText || `Request failed with status ${response.status}`,
+  });
+}
+
+export class ArtiApiClient {
+  private readonly baseUrl: string;
+  private readonly fetchImpl: typeof globalThis.fetch;
+  private readonly onUnauthorized: (() => void) | undefined;
+  private accessToken: string | null;
+  private refreshPromise: Promise<AuthSessionResponse> | null = null;
+
+  constructor(options: ApiClientOptions = {}) {
+    this.baseUrl = normalizeBaseUrl(options.baseUrl);
+    this.fetchImpl = options.fetch ?? ((...args) => globalThis.fetch(...args));
+    this.accessToken = options.accessToken ?? null;
+    this.onUnauthorized = options.onUnauthorized;
+  }
+
+  setAccessToken(token: string | null): void {
+    this.accessToken = token;
+  }
+
+  getAccessToken(): string | null {
+    return this.accessToken;
+  }
+
+  private async request<T>(
+    path: string,
+    options: RequestOptions = {},
+    isRetry = false,
+  ): Promise<T> {
+    const url = `${this.baseUrl}${path}`;
+    const headers = new Headers(options.headers);
+
+    if (options.body !== undefined && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+
+    if (!options.skipAuth && this.accessToken !== null && this.accessToken.length > 0) {
+      headers.set("Authorization", `Bearer ${this.accessToken}`);
+    }
+
+    const init: RequestInit = {
+      method: options.method ?? "GET",
+      headers,
+      credentials: "include",
+    };
+
+    if (options.body !== undefined) {
+      init.body = JSON.stringify(options.body);
+    }
+
+    let response: Response;
+    try {
+      response = await this.fetchImpl(url, init);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Network request failed";
+      throw new ApiClientError({
+        status: 0,
+        code: "NETWORK_ERROR",
+        message,
+      });
+    }
+
+    if (response.status === 401 && !isRetry && !options.skipAuthRefresh) {
+      try {
+        await this.refresh();
+      } catch {
+        this.accessToken = null;
+        this.onUnauthorized?.();
+        throw await parseErrorResponse(response);
+      }
+
+      return this.request<T>(path, options, true);
+    }
+
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+
+    if (options.responseType === "void" || response.status === 204) {
+      return undefined as T;
+    }
+
+    if (options.responseType === "text") {
+      return (await response.text()) as T;
+    }
+
+    return (await response.json()) as T;
+  }
+
+  private async doRefresh(): Promise<AuthSessionResponse> {
+    const session = await this.request<AuthSessionResponse>("/v1/auth/refresh", {
+      method: "POST",
+      skipAuth: true,
+      skipAuthRefresh: true,
+    });
+    this.accessToken = session.accessToken;
+    return session;
+  }
+
+  async getConfig(): Promise<PublicConfigResponse> {
+    return this.request<PublicConfigResponse>("/v1/config", {
+      skipAuth: true,
+      skipAuthRefresh: true,
+    });
+  }
+
+  async getMe(): Promise<AuthMeResponse> {
+    return this.request<AuthMeResponse>("/v1/auth/me");
+  }
+
+  async login(input: LoginRequest): Promise<AuthSessionResponse> {
+    const session = await this.request<AuthSessionResponse>("/v1/auth/login", {
+      method: "POST",
+      body: input,
+      skipAuth: true,
+      skipAuthRefresh: true,
+    });
+    this.accessToken = session.accessToken;
+    return session;
+  }
+
+  async register(input: RegisterRequest): Promise<AuthSessionResponse> {
+    const session = await this.request<AuthSessionResponse>("/v1/auth/register", {
+      method: "POST",
+      body: input,
+      skipAuth: true,
+      skipAuthRefresh: true,
+    });
+    this.accessToken = session.accessToken;
+    return session;
+  }
+
+  async logout(): Promise<void> {
+    try {
+      await this.request<void>("/v1/auth/logout", {
+        method: "POST",
+        skipAuthRefresh: true,
+        responseType: "void",
+      });
+    } finally {
+      this.accessToken = null;
+    }
+  }
+
+  async refresh(): Promise<AuthSessionResponse> {
+    if (this.refreshPromise === null) {
+      this.refreshPromise = this.doRefresh().finally(() => {
+        this.refreshPromise = null;
+      });
+    }
+    return this.refreshPromise;
+  }
+
+  async listApiKeys(): Promise<ListApiKeysResponse> {
+    return this.request<ListApiKeysResponse>("/v1/api-keys");
+  }
+
+  async createApiKey(input: CreateApiKeyRequest): Promise<CreateApiKeyResponse> {
+    return this.request<CreateApiKeyResponse>("/v1/api-keys", {
+      method: "POST",
+      body: input,
+    });
+  }
+
+  async revokeApiKey(id: string): Promise<void> {
+    return this.request<void>(`/v1/api-keys/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      responseType: "void",
+    });
+  }
+
+  async listArtifacts(query?: ListArtifactsQueryInput): Promise<ArtifactListResponse> {
+    const params = new URLSearchParams();
+    if (query !== undefined) {
+      if (query.q !== undefined && query.q.length > 0) params.set("q", query.q);
+      if (query.mimeType !== undefined) params.set("mimeType", query.mimeType);
+      if (query.tag !== undefined && query.tag.length > 0) params.set("tag", query.tag);
+      if (query.visibility !== undefined) params.set("visibility", query.visibility);
+      if (query.sort !== undefined) params.set("sort", query.sort);
+      if (query.order !== undefined) params.set("order", query.order);
+      if (query.cursor !== undefined && query.cursor.length > 0) params.set("cursor", query.cursor);
+      if (query.limit !== undefined) params.set("limit", String(query.limit));
+    }
+    const qs = params.toString();
+    return this.request<ArtifactListResponse>(
+      qs.length > 0 ? `/v1/artifacts?${qs}` : "/v1/artifacts",
+    );
+  }
+
+  async createArtifact(input: CreateArtifactRequestInput): Promise<ArtifactDetailResponse> {
+    return this.request<ArtifactDetailResponse>("/v1/artifacts", {
+      method: "POST",
+      body: input,
+    });
+  }
+
+  async getArtifact(
+    id: string,
+    opts?: { readonly includeFiles?: boolean },
+  ): Promise<ArtifactDetailResponse> {
+    const qs = opts?.includeFiles ? "?includeFiles=true" : "";
+    return this.request<ArtifactDetailResponse>(`/v1/artifacts/${encodeURIComponent(id)}${qs}`);
+  }
+
+  async updateArtifact(id: string, input: UpdateArtifactRequest): Promise<Artifact> {
+    return this.request<Artifact>(`/v1/artifacts/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: input,
+    });
+  }
+
+  async deleteArtifact(id: string): Promise<void> {
+    return this.request<void>(`/v1/artifacts/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      responseType: "void",
+    });
+  }
+
+  async listVersions(artifactId: string): Promise<ListVersionsResponse> {
+    return this.request<ListVersionsResponse>(
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/versions`,
+    );
+  }
+
+  async getVersion(artifactId: string, version: string | number): Promise<VersionDetailResponse> {
+    return this.request<VersionDetailResponse>(
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/versions/${encodeURIComponent(String(version))}`,
+    );
+  }
+
+  async getVersionFileText(
+    artifactId: string,
+    version: string | number,
+    path: string,
+  ): Promise<string> {
+    return this.request<string>(
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/versions/${encodeURIComponent(String(version))}/files/${encodeVfsPath(path)}`,
+      { responseType: "text" },
+    );
+  }
+
+  async createVersion(
+    artifactId: string,
+    input: CreateVersionRequest,
+    opts?: { readonly ifMatch?: string | number },
+  ): Promise<VersionDetailResponse> {
+    const headers: Record<string, string> = {};
+    if (opts?.ifMatch !== undefined) {
+      headers["If-Match"] = String(opts.ifMatch);
+    }
+    return this.request<VersionDetailResponse>(
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/versions`,
+      {
+        method: "POST",
+        body: input,
+        headers,
+      },
+    );
+  }
+
+  async mintPreviewToken(
+    artifactId: string,
+    input?: PreviewTokenRequest,
+  ): Promise<PreviewTokenResponse> {
+    return this.request<PreviewTokenResponse>(
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/preview-token`,
+      {
+        method: "POST",
+        body: input ?? {},
+      },
+    );
+  }
+
+  async getDiff(
+    artifactId: string,
+    from: string | number,
+    to: string | number,
+  ): Promise<VersionDiffResponse> {
+    const params = new URLSearchParams({
+      from: String(from),
+      to: String(to),
+    });
+    return this.request<VersionDiffResponse>(
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/diff?${params.toString()}`,
+    );
+  }
+
+  async restoreVersion(
+    artifactId: string,
+    input: RestoreVersionRequest,
+  ): Promise<VersionDetailResponse> {
+    return this.request<VersionDetailResponse>(
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/restore`,
+      {
+        method: "POST",
+        body: input,
+      },
+    );
+  }
+
+  async forkArtifact(
+    artifactId: string,
+    input?: ForkArtifactRequest,
+  ): Promise<ArtifactDetailResponse> {
+    return this.request<ArtifactDetailResponse>(
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/fork`,
+      {
+        method: "POST",
+        body: input ?? {},
+      },
+    );
+  }
+
+  async listShares(artifactId: string): Promise<ListSharesResponse> {
+    return this.request<ListSharesResponse>(
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/shares`,
+    );
+  }
+
+  async createShare(artifactId: string, input?: CreateShareRequest): Promise<ShareLink> {
+    return this.request<ShareLink>(`/v1/artifacts/${encodeURIComponent(artifactId)}/shares`, {
+      method: "POST",
+      body: input ?? {},
+    });
+  }
+
+  async revokeShare(shareId: string): Promise<ShareLink> {
+    return this.request<ShareLink>(`/v1/shares/${encodeURIComponent(shareId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async getPublicShare(slug: string): Promise<PublicShareResponse> {
+    return this.request<PublicShareResponse>(`/v1/public/shares/${encodeURIComponent(slug)}`, {
+      skipAuth: true,
+      skipAuthRefresh: true,
+    });
+  }
+
+  async getPublicShareFileText(slug: string, path: string): Promise<string> {
+    return this.request<string>(
+      `/v1/public/shares/${encodeURIComponent(slug)}/files/${encodeVfsPath(path)}`,
+      {
+        skipAuth: true,
+        skipAuthRefresh: true,
+        responseType: "text",
+      },
+    );
+  }
+
+  async publishArtifact(
+    artifactId: string,
+    input?: PublishArtifactRequestInput,
+  ): Promise<PublishArtifactResponse> {
+    return this.request<PublishArtifactResponse>(
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/publish`,
+      {
+        method: "POST",
+        body: input ?? {},
+      },
+    );
+  }
+
+  async setArtifactVisibility(
+    artifactId: string,
+    input: UpdateVisibilityRequest,
+  ): Promise<Artifact> {
+    return this.request<Artifact>(`/v1/artifacts/${encodeURIComponent(artifactId)}/visibility`, {
+      method: "PATCH",
+      body: input,
+    });
+  }
+
+  async getArtifactLineage(artifactId: string): Promise<ArtifactLineageResponse> {
+    return this.request<ArtifactLineageResponse>(
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/lineage`,
+    );
+  }
+
+  async getPublicArtifact(slugOrToken: string): Promise<PublicArtifactResponse> {
+    return this.request<PublicArtifactResponse>(
+      `/v1/public/artifacts/${encodeURIComponent(slugOrToken)}`,
+      {
+        skipAuth: true,
+        skipAuthRefresh: true,
+      },
+    );
+  }
+}
+
+export function createApiClient(opts?: ApiClientOptions): ArtiApiClient {
+  return new ArtiApiClient(opts);
+}
+
+export const apiClient = createApiClient();

@@ -1,0 +1,29 @@
+# Phase 00 — Completion Receipt
+
+- **Phase:** `00` — ADRs and monorepo scaffold
+- **Completed:** 2026-12-11
+- **Delegation:**
+  - Subagent A (`ADRs Author`): `docs/adr/0001-*.md` through `0008-*.md`
+  - Subagent B (`Root Tooling & Shared Package Author`): root `package.json`, `pnpm-workspace.yaml`, `turbo.json`, `tsconfig.base.json`, `biome.json`, `vitest.config.ts`, `.gitignore`, `.env.example`, `docker-compose.yml`, `.github/workflows/ci.yml`, `scripts/check-boundaries.ts` + tests, `packages/shared`
+  - Subagent C (`Workspace Stubs Author`): `packages/{db,storage,compiler,mcp-stdio,cli}` and `apps/{api,preview,web,mcp,inspector}`
+  - Main thread: wired `pnpm dev` root concurrency (`turbo run dev --concurrency=15`) + `dev` scripts in all 5 apps, `pnpm-workspace.yaml` `allowBuilds.esbuild: true`, Biome 2.6.10 formatting/config alignment, and ran all verification gates.
+
+## Built
+- 8 Architecture Decision Records (`docs/adr/0001`–`0008`)
+- Monorepo root configuration (`pnpm@11.21.0`, `turbo@2.11.14`, `typescript@5.9.3`, `@biomejs/biome@2.6.10`, `vitest@3.2.7`)
+- Architecture boundary checker (`scripts/check-boundaries.ts`) with 4 unit tests
+- `@arti/shared` package with canonical 11 `ARTIFACT_MIME_TYPES`, `DEFAULT_ENTRYPOINTS`, `apiErrorSchema`, and 6 unit tests
+- Compilable ESM/strict-TS stubs for all 5 remaining packages and all 5 apps (each app with `dev` script for root `pnpm dev`)
+- GitHub Actions CI workflow (`.github/workflows/ci.yml`)
+
+## Verification
+- `pnpm install --frozen-lockfile` — PASS (563ms, 12 workspace projects)
+- `pnpm check:boundaries` — PASS (11 workspace packages verified)
+- `pnpm lint` — PASS (46 files checked, 0 errors)
+- `pnpm typecheck` — PASS (15/15 turbo tasks)
+- `pnpm test` — PASS (2 test files, 10/10 tests)
+- `pnpm build` — PASS (11/11 packages built)
+
+## Deviations / Unverified
+- Added `dev` scripts (`tsx watch src/index.ts`) to all 5 `apps/*` stubs and `--concurrency=15` to root `pnpm dev` per owner requirement that root `pnpm dev` boots full local capabilities.
+- `biome.json` ignores `**/*.md` so Biome 2.6 does not reformat spec/ADR markdown files; `biome.json` emits 1 non-blocking deprecation info (`recommended` -> `preset`).

@@ -1,0 +1,57 @@
+# =============================================================================
+# Arti Production Reverse Proxy (Caddy 2)
+# Demonstrates strict origin isolation between the control plane (Web/API/MCP)
+# and untrusted artifact execution (Preview).
+#
+# Required env:
+#   ARTI_DOMAIN=arti.example.com
+#
+# Note on wildcard TLS:
+#   Caddy automatically provisions HTTPS certificates for {$ARTI_DOMAIN} and
+#   preview.{$ARTI_DOMAIN} via HTTP-01/TLS-ALPN-01. For wildcard certificates
+#   on *.preview.{$ARTI_DOMAIN}, build Caddy with your DNS provider module
+#   (e.g. cloudflare, route53) and add a `tls { dns <provider> ... }` block.
+# =============================================================================
+
+{$ARTI_DOMAIN:localhost} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# API & OAuth / OpenAPI endpoints
+	@api path /v1/* /oauth/* /.well-known/* /openapi.json
+	handle @api {
+		reverse_proxy api:4000 {
+			flush_interval -1
+		}
+	}
+
+	# MCP Streamable HTTP endpoint
+	@mcp path /mcp /mcp/*
+	handle @mcp {
+		reverse_proxy mcp:4002 {
+			flush_interval -1
+		}
+	}
+
+	# Web SPA
+	handle {
+		reverse_proxy web:80
+	}
+}
+
+# Isolated artifact preview origin (never shares origin with Web/API/MCP)
+preview.{$ARTI_DOMAIN:localhost}, *.preview.{$ARTI_DOMAIN:localhost} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+
+	reverse_proxy preview:4001
+}

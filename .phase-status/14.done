@@ -1,0 +1,20 @@
+# Phase 14 — Completion Receipt
+
+- **Phase:** `14` — Self-hosting, Docker, and cloud readiness
+- **Completed:** 2026-12-11
+- **Delegation:**
+  - Subagent A (`Observability & Hardening Author`): `packages/shared/src/{env,observability,observability.test}.ts` (9 tests), `apps/api/src/middleware/rate-limit.ts`, Pino secret redaction, fail-fast `validateProductionEnv`, `/healthz` + `/readyz` + `/metrics` across `api`, `preview`, `mcp`, `inspector`
+  - Subagent B (`Docker, Compose & Backup Author`): `docker/Dockerfile.{all-in-one,api,preview,web,mcp,inspector}`, `docker/entrypoint-all-in-one.sh`, `docker/Caddyfile`, `docker-compose.yml`, `docker-compose.dev.yml`, `.env.example`, `scripts/{backup,restore-verify}.sh`
+  - Subagent C (`Self-Hosting & Security Docs Author`): `README.md`, `docs/{self-hosting,deployment-cloud,security-model}.md`
+  - Main thread: formatted `docker-compose.yml` and ran the full monorepo verification suite.
+
+## Verification
+- `pnpm check:boundaries` — PASS (11 workspace packages verified)
+- `pnpm typecheck` — PASS (15/15 turbo tasks)
+- `pnpm lint` — PASS (216 files checked, 0 errors)
+- `pnpm test` — PASS (27 test files, 238 passed | 1 skipped)
+- `pnpm build` — PASS (11/11 packages & apps built, including `apps/web` Vite bundle)
+- `bash -n` — PASS on `scripts/backup.sh`, `scripts/restore-verify.sh`, `docker/entrypoint-all-in-one.sh`
+
+## Deviations / Unverified
+- No cloud resources deployed and no Docker images pushed/built against host daemon (left for manual local testing as requested).

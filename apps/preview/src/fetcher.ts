@@ -1,0 +1,348 @@
+import {
+  type ArtifactMimeType,
+  artifactMimeTypeSchema,
+  publicShareResponseSchema,
+} from "@arti/shared";
+import { z } from "zod";
+
+export interface PreviewArtifactPayload {
+  readonly artifactId: string;
+  readonly versionNumber: number;
+  readonly title: string;
+  readonly mimeType: ArtifactMimeType;
+  readonly entrypoint: string;
+  readonly content: string;
+  readonly files?: Record<string, string> | undefined;
+  readonly treeHash?: string | undefined;
+}
+
+export interface PreviewAssetPayload {
+  readonly bytes: Uint8Array;
+  readonly mimeType: string;
+  readonly sha256: string;
+}
+
+export interface PreviewFetcher {
+  fetchByToken(params: {
+    readonly artifactId: string;
+    readonly versionNumber: number;
+    readonly token: string;
+  }): Promise<PreviewArtifactPayload | null>;
+
+  fetchAssetByToken(params: {
+    readonly artifactId: string;
+    readonly versionNumber: number;
+    readonly path: string;
+    readonly token: string;
+  }): Promise<PreviewAssetPayload | null>;
+
+  fetchByShareSlug(slug: string): Promise<PreviewArtifactPayload | null>;
+
+  fetchAssetByShareSlug(params: {
+    readonly slug: string;
+    readonly path: string;
+  }): Promise<PreviewAssetPayload | null>;
+}
+
+export class PreviewFetchError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "PreviewFetchError";
+    this.status = status;
+  }
+}
+
+const previewArtifactPayloadSchema = z.object({
+  artifactId: z.string().min(1),
+  versionNumber: z.number().int().positive(),
+  title: z.string(),
+  mimeType: artifactMimeTypeSchema,
+  entrypoint: z.string().min(1),
+  content: z.string(),
+  files: z.record(z.string(), z.string()).optional(),
+  treeHash: z.string().min(1).optional(),
+});
+
+function encodeVfsPathSegments(vfsPath: string): string {
+  return vfsPath
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+}
+
+function extractEtagSha256(etag: string | null): string {
+  if (etag === null) {
+    return "";
+  }
+  return etag.replace(/^W\//, "").replace(/^"|"$/g, "");
+}
+
+export interface HttpPreviewFetcherOptions {
+  readonly apiOrigin: string;
+  readonly fetchFn?: typeof fetch;
+}
+
+export class HttpPreviewFetcher implements PreviewFetcher {
+  private readonly apiOrigin: string;
+  private readonly fetchFn: typeof fetch;
+
+  constructor(options: HttpPreviewFetcherOptions) {
+    this.apiOrigin = options.apiOrigin.replace(/\/+$/, "");
+    this.fetchFn = options.fetchFn ?? fetch;
+  }
+
+  async fetchByToken(params: {
+    readonly artifactId: string;
+    readonly versionNumber: number;
+    readonly token: string;
+  }): Promise<PreviewArtifactPayload | null> {
+    const url = `${this.apiOrigin}/v1/internal/preview/artifacts/${encodeURIComponent(params.artifactId)}/versions/${params.versionNumber}?token=${encodeURIComponent(params.token)}`;
+    const response = await this.fetchFn(url, {
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${params.token}`,
+      },
+    });
+
+    if (response.status === 404) {
+      return null;
+    }
+
+    if (!response.ok) {
+      throw new PreviewFetchError(
+        `Failed to fetch preview artifact (${response.status})`,
+        response.status,
+      );
+    }
+
+    const raw: unknown = await response.json();
+    const directParsed = previewArtifactPayloadSchema.safeParse(raw);
+    if (directParsed.success) {
+      return directParsed.data;
+    }
+
+    const manifest = z
+      .object({
+        artifact: z.object({
+          id: z.string(),
+          title: z.string(),
+          mimeType: artifactMimeTypeSchema,
+          entrypoint: z.string().min(1),
+        }),
+        version: z.object({
+          versionNumber: z.number().int(),
+          treeHash: z.string().min(1),
+        }),
+        files: z.array(z.object({ path: z.string().min(1) })),
+      })
+      .parse(raw);
+
+    const decoder = new TextDecoder("utf-8");
+    const mimeType = manifest.artifact.mimeType;
+
+    if (mimeType === "application/vnd.arti.react" || mimeType === "text/mdx") {
+      const filePaths = new Set(manifest.files.map((file) => file.path));
+      filePaths.add(manifest.artifact.entrypoint);
+
+      const fetchedEntries = await Promise.all(
+        Array.from(filePaths).map(async (filePath) => {
+          const asset = await this.fetchAssetByToken({
+            artifactId: params.artifactId,
+            versionNumber: params.versionNumber,
+            path: filePath,
+            token: params.token,
+          });
+          if (asset === null) {
+            return null;
+          }
+          return [filePath, decoder.decode(asset.bytes)] as const;
+        }),
+      );
+
+      const files: Record<string, string> = {};
+      for (const entry of fetchedEntries) {
+        if (entry !== null) {
+          files[entry[0]] = entry[1];
+        }
+      }
+
+      const content = files[manifest.artifact.entrypoint];
+      if (content === undefined) {
+        return null;
+      }
+
+      return {
+        artifactId: manifest.artifact.id,
+        versionNumber: manifest.version.versionNumber,
+        title: manifest.artifact.title,
+        mimeType,
+        entrypoint: manifest.artifact.entrypoint,
+        content,
+        files,
+        treeHash: manifest.version.treeHash,
+      };
+    }
+
+    const asset = await this.fetchAssetByToken({
+      artifactId: params.artifactId,
+      versionNumber: params.versionNumber,
+      path: manifest.artifact.entrypoint,
+      token: params.token,
+    });
+    if (asset === null) {
+      return null;
+    }
+
+    return {
+      artifactId: manifest.artifact.id,
+      versionNumber: manifest.version.versionNumber,
+      title: manifest.artifact.title,
+      mimeType,
+      entrypoint: manifest.artifact.entrypoint,
+      content: decoder.decode(asset.bytes),
+      treeHash: manifest.version.treeHash,
+    };
+  }
+
+  async fetchAssetByToken(params: {
+    readonly artifactId: string;
+    readonly versionNumber: number;
+    readonly path: string;
+    readonly token: string;
+  }): Promise<PreviewAssetPayload | null> {
+    const encodedPath = encodeVfsPathSegments(params.path);
+    const url = `${this.apiOrigin}/v1/internal/preview/artifacts/${encodeURIComponent(params.artifactId)}/versions/${params.versionNumber}/files/${encodedPath}?token=${encodeURIComponent(params.token)}`;
+    const response = await this.fetchFn(url, {
+      headers: {
+        Authorization: `Bearer ${params.token}`,
+      },
+    });
+
+    if (response.status === 404) {
+      return null;
+    }
+
+    if (!response.ok) {
+      throw new PreviewFetchError(
+        `Failed to fetch preview asset (${response.status})`,
+        response.status,
+      );
+    }
+
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const mimeType = response.headers.get("content-type") ?? "application/octet-stream";
+    const sha256 = extractEtagSha256(response.headers.get("etag"));
+
+    return { bytes, mimeType, sha256 };
+  }
+
+  async fetchByShareSlug(slug: string): Promise<PreviewArtifactPayload | null> {
+    const metaUrl = `${this.apiOrigin}/v1/public/shares/${encodeURIComponent(slug)}`;
+    const metaResponse = await this.fetchFn(metaUrl, {
+      headers: { Accept: "application/json" },
+    });
+
+    if (metaResponse.status === 404) {
+      return null;
+    }
+
+    if (!metaResponse.ok) {
+      throw new PreviewFetchError(
+        `Failed to resolve public share (${metaResponse.status})`,
+        metaResponse.status,
+      );
+    }
+
+    const rawMeta: unknown = await metaResponse.json();
+    const parsed = publicShareResponseSchema.parse(rawMeta);
+    const decoder = new TextDecoder("utf-8");
+    const mimeType = parsed.artifact.mimeType;
+
+    if (mimeType === "application/vnd.arti.react" || mimeType === "text/mdx") {
+      const filePaths = new Set(parsed.files.map((file) => file.path));
+      filePaths.add(parsed.artifact.entrypoint);
+
+      const fetchedEntries = await Promise.all(
+        Array.from(filePaths).map(async (filePath) => {
+          const asset = await this.fetchAssetByShareSlug({ slug, path: filePath });
+          if (asset === null) {
+            return null;
+          }
+          return [filePath, decoder.decode(asset.bytes)] as const;
+        }),
+      );
+
+      const files: Record<string, string> = {};
+      for (const entry of fetchedEntries) {
+        if (entry !== null) {
+          files[entry[0]] = entry[1];
+        }
+      }
+
+      const content = files[parsed.artifact.entrypoint];
+      if (content === undefined) {
+        return null;
+      }
+
+      return {
+        artifactId: parsed.artifact.id,
+        versionNumber: parsed.version.versionNumber,
+        title: parsed.artifact.title,
+        mimeType,
+        entrypoint: parsed.artifact.entrypoint,
+        content,
+        files,
+        treeHash: parsed.version.treeHash,
+      };
+    }
+
+    const asset = await this.fetchAssetByShareSlug({
+      slug,
+      path: parsed.artifact.entrypoint,
+    });
+
+    if (asset === null) {
+      return null;
+    }
+
+    const content = decoder.decode(asset.bytes);
+
+    return {
+      artifactId: parsed.artifact.id,
+      versionNumber: parsed.version.versionNumber,
+      title: parsed.artifact.title,
+      mimeType,
+      entrypoint: parsed.artifact.entrypoint,
+      content,
+      treeHash: parsed.version.treeHash,
+    };
+  }
+
+  async fetchAssetByShareSlug(params: {
+    readonly slug: string;
+    readonly path: string;
+  }): Promise<PreviewAssetPayload | null> {
+    const encodedPath = encodeVfsPathSegments(params.path);
+    const url = `${this.apiOrigin}/v1/public/shares/${encodeURIComponent(params.slug)}/files/${encodedPath}`;
+    const response = await this.fetchFn(url);
+
+    if (response.status === 404) {
+      return null;
+    }
+
+    if (!response.ok) {
+      throw new PreviewFetchError(
+        `Failed to fetch public share asset (${response.status})`,
+        response.status,
+      );
+    }
+
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const mimeType = response.headers.get("content-type") ?? "application/octet-stream";
+    const sha256 = extractEtagSha256(response.headers.get("etag"));
+
+    return { bytes, mimeType, sha256 };
+  }
+}

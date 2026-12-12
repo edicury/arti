@@ -1,0 +1,13 @@
+# Phase 05 — Completion Receipt
+
+- **Phase:** `05` — React/TSX compiler, VFS bundler, and shadcn/ui runtime
+- **Completed:** 2026-12-11
+- **Delegation:**
+  - Subagent A (`Compiler & VFS Bundler Author`): `packages/compiler` (`types.ts`, `import-map.ts`, `shadcn-kit.ts`, `cache.ts`, `compile.ts`, `index.ts`, `compiler.test.ts` — 13 unit tests)
+  - Subagent B (`Preview React/MDX Integration Author`): `apps/preview/src/{fetcher,csp,app,index,preview.test}.ts`, `apps/preview/src/renderers/react.ts` (+ 6 new preview tests)
+  - Main thread: installed `sucrase`, `esbuild-wasm`, `@mdx-js/mdx` and ran all verification gates.
+
+## Verification
+- `pnpm --filter @arti/compiler test` — PASS (13/13 tests)
+- `pnpm --filter @arti/preview test` — PASS (22/22 tests)
+- `pnpm build && pnpm check:boundaries && pnpm typecheck && pnpm lint && pnpm test` — PASS (12 test files, 123 passed | 1 skipped, 0 lint errors)

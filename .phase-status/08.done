@@ -1,0 +1,12 @@
+# Phase 08 — Completion Receipt
+
+- **Phase:** `08` — Live streaming SSE and partial compile
+- **Completed:** 2026-12-11
+- **Delegation:**
+  - Subagent A (`Streaming Core & Partial Compiler Author`): `packages/shared/src/streaming.ts`, `packages/shared/src/bridge.ts` (`arti:preview:hot-swap`), `packages/db/src/schema/streaming.ts`, `packages/compiler/src/partial.ts` + `partial.test.ts` (6 tests)
+  - Subagent B (`API Streaming & SSE Author`): `apps/api/src/modules/streaming/{broker,service,routes,streaming.test}.ts` (10 unit/integration tests)
+  - Subagent C (`Preview Hot-Swap & Web Stream UI Author`): `apps/preview/src/renderers/bridge-script.ts`, `apps/web/src/features/streaming/{useArtifactStream,LiveStreamBanner,stream.test}.ts` (6 tests), `StudioPage.tsx` wiring
+  - Main thread: allowed `@arti/api` -> `@arti/compiler` in `scripts/check-boundaries.ts`, generated Drizzle migration `0002_colossal_nocturne.sql`, and ran all verification gates.
+
+## Verification
+- `pnpm check:boundaries && pnpm typecheck && pnpm lint && pnpm test && pnpm build` — PASS (17 test files, 171 passed | 1 skipped, 11/11 built, 0 lint errors)

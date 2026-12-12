@@ -1,0 +1,11 @@
+# Phase 09 — Completion Receipt
+
+- **Phase:** `09` — Sharing, visibility, and fork/remix
+- **Completed:** 2026-12-11
+- **Delegation:**
+  - Subagent A (`Sharing & Lineage Backend Author`): `packages/shared/src/sharing.ts`, `packages/db/src/schema/artifacts.ts` (`slug`, `published_version_id`, `fork_count`), `apps/api/src/modules/sharing/{service,routes,sharing.test}.ts` (6 security/integration tests), `forkCount` increment in `VersionService`
+  - Subagent B (`Embed Mode & Web Sharing UI Author`): `apps/preview` `GET /embed/:slug` + `EMBED_FRAME_ANCESTORS`, `apps/web` `/embed/$slugOrId`, `LineageBadge`, `embed-helpers`, `share.test.ts` (7 unit tests)
+  - Main thread: generated Drizzle migration `0003_giant_cardiac.sql` and ran all verification gates.
+
+## Verification
+- `pnpm check:boundaries && pnpm typecheck && pnpm lint && pnpm test && pnpm build` — PASS (19 test files, 186 passed | 1 skipped, 11/11 built, 0 lint errors)

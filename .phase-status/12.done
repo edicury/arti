@@ -1,0 +1,12 @@
+# Phase 12 — Completion Receipt
+
+- **Phase:** `12` — Headless inspector and OG thumbnails
+- **Completed:** 2026-12-11
+- **Delegation:**
+  - Subagent A (`Inspector Contracts & Schema Author`): `packages/shared/src/inspector.ts`, `packages/db/src/schema/{artifact-versions,inspector}.ts`
+  - Subagent B (`Headless Inspector Service Author`): `apps/inspector/src/{config,ssrf,semaphore,runner,app,server,index,inspector.test}.ts`
+  - Subagent C (`Inspector API, MCP & OG Wiring Author`): `apps/api/src/modules/inspector/{routes,inspector.test}.ts`, `apps/mcp` `inspect_artifact` MCP `image` block wiring, `apps/web/src/features/inspector/{og-helpers,og.test}.ts` + `ShareViewerPage.tsx` OG tags
+  - Main thread: installed `playwright-core`, generated Drizzle migration `0004_same_ted_forrester.sql`, and ran all verification gates.
+
+## Verification
+- `pnpm build && pnpm check:boundaries && pnpm typecheck && pnpm lint && pnpm test` — PASS (25 test files, 223 passed | 1 skipped, 11/11 built, 0 lint errors)

@@ -1,0 +1,27 @@
+# Phase 01 — Completion Receipt
+
+- **Phase:** `01` — Database, storage, and domain core
+- **Completed:** 2026-12-11
+- **Delegation:**
+  - Subagent A (`Shared Domain Core Author`): `packages/shared` (`MIME_REGISTRY`, VFS path normalization, sortable IDs, pure-TS FIPS 180-4 SHA-256 + `computeVersionTreeHash`, domain Zod schemas, 26 unit tests)
+  - Subagent B (`Database & Drizzle Author`): `packages/db` (8-table PostgreSQL Drizzle schema, `createDbClient` for PGlite + PostgreSQL, `migrateDb`, `seedLocalWorkspace`, PGlite integration tests + conditional PostgreSQL parity test)
+  - Subagent C (`Storage Adapter Author`): `packages/storage` (`StorageAdapter`, `LocalFsStorageAdapter` atomic sharded writes + containment checks, `S3StorageAdapter`, `createStorageAdapter` factory, 13 unit tests)
+  - Main thread: installed workspace deps, fixed `drizzle.config.ts` to read compiled `./dist/schema/index.js` for NodeNext ESM compatibility, generated initial SQL migration (`packages/db/drizzle/0000_moaning_shatterstar.sql`), updated `vitest.config.ts` and `biome.json` (`!**/drizzle`), and ran all verification gates.
+
+## Built
+- `@arti/shared`: `MIME_REGISTRY` (11 MIME types), `normalizeVfsPath` / `validateVfsFileMap`, sortable prefixed IDs (`art_`, `ver_`, `wks_`, `shr_`, `aud_`), browser+Node `sha256Hex` + `computeVersionTreeHash`, and domain Zod schemas (`Workspace`, `Artifact`, `ArtifactVersion`, `ArtifactFile`, `ShareLink`, `BlobMeta`, `CursorPage<T>`)
+- `@arti/db`: 8 Drizzle `pg-core` tables (`workspaces`, `blobs`, `artifacts`, `artifact_versions`, `artifact_files`, `share_links`, `idempotency_keys`, `audit_events`), initial SQL migration `drizzle/0000_moaning_shatterstar.sql`, dual PGlite/Postgres `createDbClient`, `migrateDb`, `seedLocalWorkspace`
+- `@arti/storage`: `StorageAdapter`, `LocalFsStorageAdapter` (atomic temp+rename, `blobs/<sha[0..2]>/<sha[2..4]>/<sha>`, root containment, verify-on-read), `S3StorageAdapter` (custom endpoint, path-style, prefix, injectable test client), `createStorageAdapter`
+
+## Verification
+- `pnpm --filter @arti/shared test` — PASS (3 files, 26/26 tests)
+- `pnpm --filter @arti/storage test` — PASS (1 file, 13/13 tests)
+- `pnpm --filter @arti/db test` — PASS (1 file, 4/4 PGlite tests passed, 1 PostgreSQL parity test skipped — `TEST_POSTGRES_URL` unset)
+- `pnpm check:boundaries` — PASS (11 workspace packages verified)
+- `pnpm typecheck` — PASS (15/15 turbo tasks)
+- `pnpm lint` — PASS (71 files checked, 0 errors)
+- `pnpm test` — PASS (6 files, 47 passed | 1 skipped)
+- `pnpm build` — PASS (11/11 packages built)
+
+## Deviations / Unverified
+- Conditional PostgreSQL 16 parity test (`TEST_POSTGRES_URL`) was skipped locally because Docker Postgres was not started; all 8 tables, FKs, unique indexes, and migrations were verified live against embedded PGlite (`memory://`).

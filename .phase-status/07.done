@@ -1,0 +1,14 @@
+# Phase 07 — Completion Receipt
+
+- **Phase:** `07` — Web Studio, viewer, diff, and export
+- **Completed:** 2026-12-11
+- **Delegation:**
+  - Subagent A (`Web Foundation & Client Libs Author`): `apps/web` Vite 6 + React 19 + Tailwind v4 + TanStack Router/Query setup, `api-client.ts`, `preview-bridge.ts`, `exporter.ts`, `starter-templates.ts`, `theme.tsx`, `auth.tsx`, `ui.tsx`
+  - Subagent B (`Web Studio Pages & Tests Author`): `AppShell.tsx`, `LibraryPage.tsx`, `StudioPage.tsx`, `DiffPage.tsx`, `ShareViewerPage.tsx`, `SettingsPage.tsx`, `AuthPages.tsx`, `router.tsx`, `main.tsx`, `web.test.ts` (7 unit tests)
+  - Main thread: installed deps, fixed TS narrowing on `detail.files` in `StudioPage.tsx`, enabled `css.parser.tailwindDirectives: true` in `biome.json`, and ran all verification gates.
+
+## Verification
+- `pnpm --filter @arti/web typecheck` — PASS
+- `pnpm --filter @arti/web test` — PASS (7/7 tests)
+- `pnpm --filter @arti/web build` — PASS (Vite production bundle built in 912ms)
+- `pnpm check:boundaries && pnpm typecheck && pnpm lint && pnpm test` — PASS (14 test files, 149 passed | 1 skipped, 0 lint errors)

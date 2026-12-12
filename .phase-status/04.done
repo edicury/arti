@@ -1,0 +1,13 @@
+# Phase 04 — Completion Receipt
+
+- **Phase:** `04` — Sandboxed preview origin and core renderers
+- **Completed:** 2026-12-11
+- **Delegation:**
+  - Subagent A (`Bridge & Preview Token Author`): `packages/shared/src/bridge.ts` (+ 8 tests), `apps/api/src/auth/preview-token.ts`, `apps/api/src/routes/preview-token.ts` (`POST /v1/artifacts/:id/preview-token` + `/v1/internal/preview/...`), preview-token scoping test in `auth.integration.test.ts`
+  - Subagent B (`Core Renderers & Bridge Author`): `apps/preview/src/renderers/{bridge-script,sanitize,core}.ts` (6 core renderers + XSS sanitizer + `arti.bridge.v1` script)
+  - Subagent C (`Preview Server & CSP Author`): `apps/preview/src/{config,csp,token,fetcher,app,server,index,preview.test}.ts` (16 unit/HTTP tests)
+  - Main thread: installed `marked`, fixed `parsed.artifact.entrypoint` in `fetcher.ts`, updated traversal test for Node 24 WHATWG URL `%2e%2e` normalization + double-encoded/backslash assertions, and ran all verification gates.
+
+## Verification
+- `pnpm --filter @arti/preview test` — PASS (16/16 tests)
+- `pnpm check:boundaries && pnpm typecheck && pnpm lint && pnpm test && pnpm build` — PASS (11 test files, 104 passed | 1 skipped, 0 lint errors)

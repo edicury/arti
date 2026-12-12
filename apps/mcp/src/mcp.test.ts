@@ -1,0 +1,841 @@
+import { describe, expect, it } from "vitest";
+import { buildDefaultRuntimeCapabilities, type FetchFn } from "./api-client.js";
+import { createMcpApp } from "./app.js";
+import { type McpConfig, parseMcpConfig } from "./config.js";
+import { ARTI_TOOL_NAMES, RUNTIME_CAPABILITIES_URI } from "./tools.js";
+
+const NOW = "2026-01-15T12:00:00.000Z";
+const SHA = "a".repeat(64);
+const ARTIFACT_ID = "art_01HZX8K3J5M7N9P2Q4R6S8T0VW";
+const VERSION_1_ID = "ver_01HZX8K3J5M7N9P2Q4R6S8T0V1";
+const VERSION_2_ID = "ver_01HZX8K3J5M7N9P2Q4R6S8T0V2";
+const VERSION_3_ID = "ver_01HZX8K3J5M7N9P2Q4R6S8T0V3";
+const WORKSPACE_ID = "ws_01HZX8K3J5M7N9P2Q4R6S8T0WS";
+
+const SAMPLE_ARTIFACT = {
+  id: ARTIFACT_ID,
+  workspaceId: WORKSPACE_ID,
+  ownerId: "usr_01HZX8K3J5M7N9P2Q4R6S8T0US",
+  title: "Sales Dashboard",
+  description: "Interactive sales dashboard",
+  mimeType: "application/vnd.arti.react",
+  entrypoint: "App.tsx",
+  visibility: "private",
+  tags: ["sales", "dashboard"],
+  latestVersionNumber: 1,
+  latestVersionId: VERSION_1_ID,
+  slug: null,
+  publishedVersionId: null,
+  forkCount: 0,
+  forkedFromArtifactId: null,
+  forkedFromVersionId: null,
+  deletedAt: null,
+  createdAt: NOW,
+  updatedAt: NOW,
+} as const;
+
+const SAMPLE_VERSION_1 = {
+  id: VERSION_1_ID,
+  artifactId: ARTIFACT_ID,
+  versionNumber: 1,
+  parentVersionId: null,
+  treeHash: SHA,
+  changeSummary: "Initial commit",
+  totalBytes: 128,
+  fileCount: 1,
+  createdBy: "usr_01HZX8K3J5M7N9P2Q4R6S8T0US",
+  createdAt: NOW,
+} as const;
+
+const SAMPLE_VERSION_2 = {
+  ...SAMPLE_VERSION_1,
+  id: VERSION_2_ID,
+  versionNumber: 2,
+  parentVersionId: VERSION_1_ID,
+  changeSummary: "Updated heading",
+} as const;
+
+const SAMPLE_VERSION_3 = {
+  ...SAMPLE_VERSION_1,
+  id: VERSION_3_ID,
+  versionNumber: 3,
+  parentVersionId: VERSION_2_ID,
+  changeSummary: "Reverted to v1",
+} as const;
+
+const SAMPLE_FILE = {
+  versionId: VERSION_1_ID,
+  path: "App.tsx",
+  blobSha256: SHA,
+  sizeBytes: 128,
+  mimeType: "text/typescript",
+} as const;
+
+interface RecordedCall {
+  readonly url: string;
+  readonly method: string;
+  readonly authorization: string | null;
+  readonly body: unknown;
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function createMockFetch(options?: {
+  readonly validateFails?: boolean;
+  readonly inspectorScreenshotBase64?: string;
+}): {
+  readonly fetchFn: FetchFn;
+  readonly calls: RecordedCall[];
+} {
+  const calls: RecordedCall[] = [];
+
+  const fetchFn: FetchFn = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const method = (init?.method ?? "GET").toUpperCase();
+    const headers = new Headers(init?.headers);
+    const authorization = headers.get("authorization");
+    let body: unknown;
+    if (typeof init?.body === "string" && init.body.length > 0) {
+      try {
+        body = JSON.parse(init.body);
+      } catch {
+        body = init.body;
+      }
+    }
+
+    calls.push({ url, method, authorization, body });
+
+    const parsedUrl = new URL(url);
+    const pathname = parsedUrl.pathname;
+
+    if (method === "POST" && pathname === "/v1/artifacts") {
+      return jsonResponse(
+        {
+          artifact: SAMPLE_ARTIFACT,
+          latestVersion: SAMPLE_VERSION_1,
+          files: [SAMPLE_FILE],
+        },
+        201,
+      );
+    }
+
+    if (method === "GET" && pathname === "/v1/artifacts") {
+      return jsonResponse({
+        items: [SAMPLE_ARTIFACT],
+        nextCursor: null,
+        hasMore: false,
+      });
+    }
+
+    if (method === "GET" && pathname === `/v1/artifacts/${ARTIFACT_ID}`) {
+      return jsonResponse({
+        artifact: SAMPLE_ARTIFACT,
+        latestVersion: SAMPLE_VERSION_1,
+        files: [SAMPLE_FILE],
+      });
+    }
+
+    if (method === "PATCH" && pathname === `/v1/artifacts/${ARTIFACT_ID}`) {
+      const patch = (body ?? {}) as { readonly title?: string };
+      return jsonResponse({
+        ...SAMPLE_ARTIFACT,
+        title: patch.title ?? SAMPLE_ARTIFACT.title,
+        latestVersionNumber: 2,
+        latestVersionId: VERSION_2_ID,
+      });
+    }
+
+    if (method === "POST" && pathname === `/v1/artifacts/${ARTIFACT_ID}/versions`) {
+      return jsonResponse(
+        {
+          version: SAMPLE_VERSION_2,
+          files: [{ ...SAMPLE_FILE, versionId: VERSION_2_ID }],
+        },
+        201,
+      );
+    }
+
+    if (method === "POST" && pathname === `/v1/artifacts/${ARTIFACT_ID}/restore`) {
+      return jsonResponse(
+        {
+          version: SAMPLE_VERSION_3,
+          files: [{ ...SAMPLE_FILE, versionId: VERSION_3_ID }],
+        },
+        201,
+      );
+    }
+
+    if (method === "POST" && pathname === `/v1/artifacts/${ARTIFACT_ID}/publish`) {
+      return jsonResponse({
+        artifact: {
+          ...SAMPLE_ARTIFACT,
+          visibility: "public",
+          slug: "sales-dashboard",
+          publishedVersionId: VERSION_1_ID,
+        },
+        publishedVersionId: VERSION_1_ID,
+        slug: "sales-dashboard",
+        publicUrl: "http://localhost:5173/s/sales-dashboard",
+        embedUrl: "http://localhost:5173/embed/sales-dashboard",
+      });
+    }
+
+    if (method === "DELETE" && pathname === `/v1/artifacts/${ARTIFACT_ID}`) {
+      return new Response(null, { status: 204 });
+    }
+
+    if (method === "POST" && pathname === "/v1/artifacts/validate") {
+      if (options?.validateFails === true) {
+        return jsonResponse(
+          {
+            error: {
+              code: "UNPROCESSABLE_ENTITY",
+              message: "Compilation failed: Unexpected token at App.tsx:3:12",
+              details: {
+                diagnostics: [
+                  {
+                    severity: "error",
+                    file: "App.tsx",
+                    line: 3,
+                    column: 12,
+                    message: "Unexpected token",
+                  },
+                ],
+              },
+            },
+          },
+          422,
+        );
+      }
+      return jsonResponse({
+        valid: true,
+        compileMs: 14,
+        diagnostics: [],
+        resolvedImports: ["react", "lucide-react"],
+      });
+    }
+
+    if (method === "GET" && pathname === "/v1/runtime/capabilities") {
+      return jsonResponse(buildDefaultRuntimeCapabilities());
+    }
+
+    if (method === "POST" && pathname === "/inspect") {
+      return jsonResponse({
+        status: "ok",
+        artifactId: ARTIFACT_ID,
+        version: 1,
+        consoleErrors: [],
+        uncaughtExceptions: [],
+        networkErrors: [],
+        domBounds: { width: 1280, height: 720 },
+        durationMs: 240,
+        ...(options?.inspectorScreenshotBase64 !== undefined
+          ? { screenshotBase64: options.inspectorScreenshotBase64 }
+          : {}),
+      });
+    }
+
+    return jsonResponse(
+      { error: { code: "NOT_FOUND", message: `Unhandled mock route: ${method} ${pathname}` } },
+      404,
+    );
+  };
+
+  return { fetchFn, calls };
+}
+
+function makeConfig(overrides?: Partial<McpConfig>): McpConfig {
+  const base = parseMcpConfig({});
+  return {
+    ...base,
+    ...overrides,
+  };
+}
+
+interface JsonRpcResponse {
+  readonly jsonrpc: "2.0";
+  readonly id?: number | string | null;
+  readonly result?: Record<string, unknown>;
+  readonly error?: { readonly code: number; readonly message: string };
+}
+
+async function mcpPost(
+  app: ReturnType<typeof createMcpApp>,
+  payload: Record<string, unknown>,
+  headers?: Readonly<Record<string, string>>,
+): Promise<{ readonly response: Response; readonly json: JsonRpcResponse | null }> {
+  const response = await app.request("/mcp", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      ...headers,
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+  if (contentType.includes("application/json")) {
+    const json = (await response.json()) as JsonRpcResponse;
+    return { response, json };
+  }
+
+  return { response, json: null };
+}
+
+async function initializeSession(
+  app: ReturnType<typeof createMcpApp>,
+  headers?: Readonly<Record<string, string>>,
+): Promise<string> {
+  const { response, json } = await mcpPost(
+    app,
+    {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "arti-test-client", version: "1.0.0" },
+      },
+    },
+    headers,
+  );
+
+  expect(response.status).toBe(200);
+  expect(json?.result).toBeDefined();
+
+  const sessionId = response.headers.get("mcp-session-id");
+  expect(sessionId).toBeTruthy();
+
+  const notify = await mcpPost(
+    app,
+    {
+      jsonrpc: "2.0",
+      method: "notifications/initialized",
+    },
+    {
+      ...headers,
+      "Mcp-Session-Id": sessionId ?? "",
+    },
+  );
+  expect(notify.response.status).toBe(202);
+
+  return sessionId ?? "";
+}
+
+describe("@arti/mcp Streamable HTTP server", () => {
+  it("serves GET /health and RFC 9728 /.well-known/oauth-protected-resource", async () => {
+    const { fetchFn } = createMockFetch();
+    const config = makeConfig();
+    const app = createMcpApp({ config, fetchFn });
+
+    const healthRes = await app.request("/health");
+    expect(healthRes.status).toBe(200);
+    expect(await healthRes.json()).toEqual({ status: "ok", service: "mcp" });
+
+    const metaRes = await app.request("/.well-known/oauth-protected-resource");
+    expect(metaRes.status).toBe(200);
+    const meta = (await metaRes.json()) as {
+      readonly resource: string;
+      readonly authorization_servers: readonly string[];
+      readonly bearer_methods_supported: readonly string[];
+      readonly scopes_supported: readonly string[];
+    };
+    expect(meta.resource).toBe("http://localhost:4002/mcp");
+    expect(meta.authorization_servers).toEqual(["http://localhost:4000"]);
+    expect(meta.bearer_methods_supported).toEqual(["header"]);
+    expect(meta.scopes_supported).toContain("artifacts:read");
+    expect(meta.scopes_supported).toContain("artifacts:write");
+  });
+
+  it("blocks DNS-rebinding Origin headers with 403 and allows localhost/configured origins", async () => {
+    const { fetchFn } = createMockFetch();
+    const config = makeConfig({
+      allowedOrigins: ["https://studio.arti.example"],
+    });
+    const app = createMcpApp({ config, fetchFn });
+
+    const blocked = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "evil", version: "1.0.0" },
+        },
+      },
+      { Origin: "https://evil.example" },
+    );
+    expect(blocked.response.status).toBe(403);
+
+    const allowedLocal = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "local", version: "1.0.0" },
+        },
+      },
+      { Origin: "http://localhost:5173" },
+    );
+    expect(allowedLocal.response.status).toBe(200);
+
+    const allowedConfigured = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "studio", version: "1.0.0" },
+        },
+      },
+      { Origin: "https://studio.arti.example" },
+    );
+    expect(allowedConfigured.response.status).toBe(200);
+  });
+
+  it("enforces OAuth 2.1 Bearer auth with RFC 9728 WWW-Authenticate challenge in multi-user mode", async () => {
+    const { fetchFn, calls } = createMockFetch();
+    const config = makeConfig({ authMode: "multi-user" });
+    const app = createMcpApp({ config, fetchFn });
+
+    const unauth = await mcpPost(app, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "client", version: "1.0.0" },
+      },
+    });
+    expect(unauth.response.status).toBe(401);
+    const wwwAuth = unauth.response.headers.get("www-authenticate");
+    expect(wwwAuth).toContain(
+      'Bearer resource_metadata="http://localhost:4000/.well-known/oauth-protected-resource"',
+    );
+
+    const authHeaders = { Authorization: "Bearer arti_sk_test_token_123" };
+    const sessionId = await initializeSession(app, authHeaders);
+
+    const listRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "list_artifacts", arguments: {} },
+      },
+      { ...authHeaders, "Mcp-Session-Id": sessionId },
+    );
+    expect(listRes.response.status).toBe(200);
+    expect(calls.some((c) => c.authorization === "Bearer arti_sk_test_token_123")).toBe(true);
+  });
+
+  it("lists all 10 canonical tools with annotations and reads arti://runtime/capabilities resource", async () => {
+    const { fetchFn } = createMockFetch();
+    const app = createMcpApp({ config: makeConfig(), fetchFn });
+    const sessionId = await initializeSession(app);
+
+    const toolsRes = await mcpPost(
+      app,
+      { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      { "Mcp-Session-Id": sessionId },
+    );
+    expect(toolsRes.response.status).toBe(200);
+    const tools = (toolsRes.json?.result?.tools ?? []) as Array<{
+      readonly name: string;
+      readonly annotations?: {
+        readonly readOnlyHint?: boolean;
+        readonly destructiveHint?: boolean;
+        readonly idempotentHint?: boolean;
+        readonly openWorldHint?: boolean;
+      };
+    }>;
+
+    const toolNames = tools.map((t) => t.name);
+    expect(toolNames).toHaveLength(10);
+    for (const expectedName of ARTI_TOOL_NAMES) {
+      expect(toolNames).toContain(expectedName);
+    }
+
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    expect(byName.get("delete_artifact")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    expect(byName.get("publish_artifact")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    });
+    expect(byName.get("get_artifact")?.annotations).toMatchObject({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+
+    const resourcesRes = await mcpPost(
+      app,
+      { jsonrpc: "2.0", id: 3, method: "resources/list", params: {} },
+      { "Mcp-Session-Id": sessionId },
+    );
+    expect(resourcesRes.response.status).toBe(200);
+    const resources = (resourcesRes.json?.result?.resources ?? []) as Array<{
+      readonly uri: string;
+      readonly mimeType?: string;
+    }>;
+    expect(resources.some((r) => r.uri === RUNTIME_CAPABILITIES_URI)).toBe(true);
+
+    const readRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "resources/read",
+        params: { uri: RUNTIME_CAPABILITIES_URI },
+      },
+      { "Mcp-Session-Id": sessionId },
+    );
+    expect(readRes.response.status).toBe(200);
+    const contents = (readRes.json?.result?.contents ?? []) as Array<{
+      readonly uri: string;
+      readonly mimeType?: string;
+      readonly text?: string;
+    }>;
+    expect(contents[0]?.uri).toBe(RUNTIME_CAPABILITIES_URI);
+    expect(contents[0]?.mimeType).toBe("application/json");
+    const parsedCaps = JSON.parse(contents[0]?.text ?? "{}") as {
+      readonly supportedMimeTypes?: unknown[];
+    };
+    expect(Array.isArray(parsedCaps.supportedMimeTypes)).toBe(true);
+    expect((parsedCaps.supportedMimeTypes ?? []).length).toBeGreaterThan(0);
+  });
+
+  it("executes create, update, get, list, revert, publish, delete, validate, inspect, and capabilities tools", async () => {
+    const { fetchFn } = createMockFetch();
+    const app = createMcpApp({ config: makeConfig(), fetchFn });
+    const sessionId = await initializeSession(app);
+    const sessionHeaders = { "Mcp-Session-Id": sessionId };
+
+    // 1. create_artifact
+    const createRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: {
+          name: "create_artifact",
+          arguments: {
+            title: "Sales Dashboard",
+            mimeType: "application/vnd.arti.react",
+            content: "export default function App() { return <h1>Sales</h1>; }",
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(createRes.response.status).toBe(200);
+    const createResult = createRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly type: string; readonly text?: string }>;
+      readonly structuredContent?: Record<string, unknown>;
+    };
+    expect(createResult.isError).toBeUndefined();
+    expect(createResult.content[0]?.text).toContain(`http://localhost:5173/a/${ARTIFACT_ID}`);
+    expect(createResult.structuredContent?.artifactId).toBe(ARTIFACT_ID);
+
+    // 2. update_artifact
+    const updateRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: {
+          name: "update_artifact",
+          arguments: {
+            artifactId: ARTIFACT_ID,
+            title: "Sales Dashboard v2",
+            content: "export default function App() { return <h1>Sales v2</h1>; }",
+            baseVersion: 1,
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(updateRes.response.status).toBe(200);
+    const updateResult = updateRes.json?.result as {
+      readonly structuredContent?: { readonly version?: { readonly versionNumber?: number } };
+    };
+    expect(updateResult.structuredContent?.version?.versionNumber).toBe(2);
+
+    // 3. get_artifact
+    const getRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 12,
+        method: "tools/call",
+        params: {
+          name: "get_artifact",
+          arguments: { artifactId: ARTIFACT_ID },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(getRes.response.status).toBe(200);
+    const getResult = getRes.json?.result as {
+      readonly structuredContent?: { readonly artifact?: { readonly id?: string } };
+    };
+    expect(getResult.structuredContent?.artifact?.id).toBe(ARTIFACT_ID);
+
+    // 4. list_artifacts
+    const listRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 13,
+        method: "tools/call",
+        params: { name: "list_artifacts", arguments: { limit: 10 } },
+      },
+      sessionHeaders,
+    );
+    expect(listRes.response.status).toBe(200);
+    const listResult = listRes.json?.result as {
+      readonly structuredContent?: { readonly items?: unknown[] };
+    };
+    expect(listResult.structuredContent?.items).toHaveLength(1);
+
+    // 5. revert_artifact
+    const revertRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 14,
+        method: "tools/call",
+        params: {
+          name: "revert_artifact",
+          arguments: { artifactId: ARTIFACT_ID, targetVersion: 1 },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(revertRes.response.status).toBe(200);
+    const revertResult = revertRes.json?.result as {
+      readonly structuredContent?: { readonly version?: { readonly versionNumber?: number } };
+    };
+    expect(revertResult.structuredContent?.version?.versionNumber).toBe(3);
+
+    // 6. publish_artifact
+    const publishRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 15,
+        method: "tools/call",
+        params: {
+          name: "publish_artifact",
+          arguments: { artifactId: ARTIFACT_ID, visibility: "public", slug: "sales-dashboard" },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(publishRes.response.status).toBe(200);
+    const publishResult = publishRes.json?.result as {
+      readonly content: Array<{ readonly text?: string }>;
+      readonly structuredContent?: { readonly shareUrl?: string; readonly embedUrl?: string };
+    };
+    expect(publishResult.structuredContent?.shareUrl).toBe(
+      "http://localhost:5173/s/sales-dashboard",
+    );
+    expect(publishResult.content[0]?.text).toContain("http://localhost:5173/s/sales-dashboard");
+
+    // 7. validate_artifact (happy path)
+    const validateRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 16,
+        method: "tools/call",
+        params: {
+          name: "validate_artifact",
+          arguments: {
+            mimeType: "application/vnd.arti.react",
+            content: "export default function App() { return <div />; }",
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(validateRes.response.status).toBe(200);
+    const validateResult = validateRes.json?.result as {
+      readonly isError?: boolean;
+      readonly structuredContent?: { readonly valid?: boolean };
+    };
+    expect(validateResult.isError).toBeUndefined();
+    expect(validateResult.structuredContent?.valid).toBe(true);
+
+    // 8. inspect_artifact (unconfigured INSPECTOR_URL -> inspector_unavailable)
+    const inspectRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 17,
+        method: "tools/call",
+        params: {
+          name: "inspect_artifact",
+          arguments: { artifactId: ARTIFACT_ID },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(inspectRes.response.status).toBe(200);
+    const inspectResult = inspectRes.json?.result as {
+      readonly isError?: boolean;
+      readonly structuredContent?: { readonly status?: string };
+    };
+    expect(inspectResult.isError).toBeUndefined();
+    expect(inspectResult.structuredContent?.status).toBe("inspector_unavailable");
+
+    // 9. list_runtime_capabilities
+    const capsRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 18,
+        method: "tools/call",
+        params: { name: "list_runtime_capabilities", arguments: {} },
+      },
+      sessionHeaders,
+    );
+    expect(capsRes.response.status).toBe(200);
+    const capsResult = capsRes.json?.result as {
+      readonly structuredContent?: { readonly supportedMimeTypes?: unknown[] };
+    };
+    expect((capsResult.structuredContent?.supportedMimeTypes ?? []).length).toBeGreaterThan(0);
+
+    // 10. delete_artifact
+    const deleteRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 19,
+        method: "tools/call",
+        params: { name: "delete_artifact", arguments: { artifactId: ARTIFACT_ID } },
+      },
+      sessionHeaders,
+    );
+    expect(deleteRes.response.status).toBe(200);
+    const deleteResult = deleteRes.json?.result as {
+      readonly structuredContent?: { readonly deleted?: boolean };
+    };
+    expect(deleteResult.structuredContent?.deleted).toBe(true);
+
+    // Session teardown: DELETE /mcp -> 204, subsequent call -> 404
+    const deleteSessionRes = await app.request("/mcp", {
+      method: "DELETE",
+      headers: sessionHeaders,
+    });
+    expect(deleteSessionRes.status).toBe(204);
+
+    const afterDeleteRes = await mcpPost(
+      app,
+      { jsonrpc: "2.0", id: 20, method: "tools/list", params: {} },
+      sessionHeaders,
+    );
+    expect(afterDeleteRes.response.status).toBe(404);
+  });
+
+  it("returns actionable isError: true on upstream validation error and delegates inspect_artifact when inspectorUrl is set", async () => {
+    const { fetchFn } = createMockFetch({
+      validateFails: true,
+      inspectorScreenshotBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk",
+    });
+    const app = createMcpApp({
+      config: makeConfig({ inspectorUrl: "http://localhost:4003" }),
+      fetchFn,
+    });
+    const sessionId = await initializeSession(app);
+    const sessionHeaders = { "Mcp-Session-Id": sessionId };
+
+    const validateErrRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 30,
+        method: "tools/call",
+        params: {
+          name: "validate_artifact",
+          arguments: {
+            mimeType: "application/vnd.arti.react",
+            content: "export default function Broken( {",
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(validateErrRes.response.status).toBe(200);
+    const validateErrResult = validateErrRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly text?: string }>;
+      readonly structuredContent?: { readonly error?: { readonly status?: number } };
+    };
+    expect(validateErrResult.isError).toBe(true);
+    expect(validateErrResult.content[0]?.text).toContain("422");
+    expect(validateErrResult.structuredContent?.error?.status).toBe(422);
+
+    const inspectLiveRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 31,
+        method: "tools/call",
+        params: {
+          name: "inspect_artifact",
+          arguments: {
+            artifactId: ARTIFACT_ID,
+            includeScreenshot: true,
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(inspectLiveRes.response.status).toBe(200);
+    const inspectLiveResult = inspectLiveRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly type: string; readonly mimeType?: string }>;
+      readonly structuredContent?: {
+        readonly status?: string;
+        readonly hasScreenshot?: boolean;
+        readonly screenshotBase64?: unknown;
+      };
+    };
+    expect(inspectLiveResult.isError).toBeUndefined();
+    expect(inspectLiveResult.structuredContent?.status).toBe("ok");
+    expect(inspectLiveResult.structuredContent?.hasScreenshot).toBe(true);
+    expect(inspectLiveResult.structuredContent?.screenshotBase64).toBeUndefined();
+    expect(inspectLiveResult.content.some((block) => block.type === "image")).toBe(true);
+  });
+});

@@ -1,0 +1,26 @@
+# Phase 02 — Completion Receipt
+
+- **Phase:** `02` — Core REST API and versioning
+- **Completed:** 2026-12-11
+- **Delegation:**
+  - Subagent A (`Shared API DTOs Author`): `packages/shared/src/api/` (`health.ts`, `artifacts.ts`, `versions.ts`, `shares.ts`, `index.ts`, `api.test.ts` — 17 unit tests)
+  - Subagent B (`API Services & Middleware Author`): `apps/api/src/` (`config.ts`, `errors.ts`, `middleware/{request-id,local-context,idempotency}.ts`, `services/{artifact,version,diff,share}-service.ts`)
+  - Subagent C (`Routes & Integration Tests Author`): `apps/api/src/` (`routes/{health,artifacts,versions,shares}.ts`, `app.ts`, `server.ts`, `index.ts`, `api.integration.test.ts` — 7 end-to-end HTTP integration suites)
+  - Main thread: installed workspace dependencies, fixed `migrateDb(dbClient)` call in `server.ts`/`api.integration.test.ts` and `if-match` OpenAPI header casing in `routes/versions.ts`, and ran all verification gates.
+
+## Built
+- `@arti/shared/api`: OpenAPI Zod DTOs for health/ready, artifact CRUD/list/detail, immutable versions/VFS patches/diffs/restore/fork, and share links.
+- `@arti/api`: Hono + `@hono/zod-openapi` REST server on `:4000` (`pnpm dev` launches via `tsx watch src/server.ts`), OpenAPI 3.1 at `GET /openapi.json`, Scalar docs at `GET /docs`, `Idempotency-Key` replay/conflict middleware, atomic blob-first version commits, optimistic concurrency (`baseVersion` + `If-Match`), unified diffs (`diff`), non-mutating restore, zero-copy forks, and share links with expiry/revocation.
+
+## Verification
+- `pnpm --filter @arti/api typecheck` — PASS
+- `pnpm --filter @arti/api test` — PASS (1 file, 7/7 integration tests over PGlite `memory://` + temp `LocalFsStorageAdapter`)
+- `pnpm check:boundaries` — PASS (11 workspace packages verified)
+- `pnpm typecheck` — PASS (15/15 turbo tasks)
+- `pnpm lint` — PASS (0 errors)
+- `pnpm test` — PASS (8 files, 71 passed | 1 skipped)
+- `pnpm build` — PASS (11/11 packages built)
+
+## Deviations / Unverified
+- Added `/healthz` and `/readyz` aliases alongside `/v1/health` and `/v1/ready` to match both `phase-02` and `contracts/rest-api.md`.
+- Routes currently run under `localContextMiddleware` (`wks_local`); multi-user auth/JWT/OAuth 2.1 swaps in cleanly in Phase 03.
