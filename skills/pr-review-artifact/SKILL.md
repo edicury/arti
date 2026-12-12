@@ -67,7 +67,8 @@ Read [references/analysis-rubric.md](references/analysis-rubric.md) and strictly
    - Scan `P0–P3` hunks against the 7 AI watch-out patterns and populate merged, checkable `path.watchouts` (`0–3` items, ≤ 18 words each: `{ severity, tag, finding, checkable }`) naming **symbol + concrete failure mode**. Never repeat the same risk across fields; `[]` is valid for clean low-risk steps.
    - Write `path.intent` in 1 sentence (≤ 20 words) without narrating props, state variables, or CSS already visible in the diff below.
    - Extract **10–28 line** diff hunks (expanded by default) with 2–4 lines of context and GitHub `#diff-<sha256(path)>` deep links (`sha256` of repo-relative POSIX path, no leading `/` or trailing newline). Omit `snippet.caption` unless needed (≤ 10 words).
-3. **Pass 3 — Low-Priority File Ledger:**
+3. **Pass 3 — PR Map (`visualMap`) & Low-Priority File Ledger:**
+   - Build `visualMap` strictly within the **PR Map Budget**: always include `mindMap` (goal + 3–5 branches linked to `CriticalPath.id`), and include `architecture` only when the PR swaps components, changes state/portal/API boundaries, or alters data/control flow.
    - Push tests, CSS/styling, docs, config tweaks, and everything from `filtered-files.txt` into `lowPriorityFiles` so nothing is hidden without cluttering the critical path.
 
 ---
@@ -78,6 +79,7 @@ Read [references/artifact-template.tsx](references/artifact-template.tsx) and bu
 
 - **`pr`**: real PR metadata (`owner`, `repo`, `number`, `title`, `url`, `state`, `author`, `baseBranch`, `headBranch`, `headSha`, `createdAt`, `stats`, optional `labels` and `ciStatus`).
 - **`overview`**: concise header summary (`tldr`, `blastRadius`, optional `verdictHint`).
+- **`visualMap`**: optional PR Map (`defaultView`, `mindMap`, and optional `architecture` delta when component/boundary/flow architecture changes).
 - **`criticalPaths`**: 3–6 ordered `CriticalPath[]` entries (`order`, `title` ≤ 34 chars, `risk: "high" | "medium" | "low"`, `category`, `intent`, `watchouts`, `files`, and focused `snippets` with GitHub `#diff-<sha256>` deep links).
 - **`lowPriorityFiles`**: collapsed ledger of tests, CSS/config, docs, mechanical, generated, and lockfile entries from `filtered-files.txt`.
 - **Sandbox invariant:** Arti preview iframes enforce `connect-src 'none'`. Embed all PR data directly inside `PR_REVIEW_DATA`; never `fetch()` GitHub or external APIs at runtime.

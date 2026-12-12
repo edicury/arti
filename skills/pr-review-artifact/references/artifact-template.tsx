@@ -18,7 +18,7 @@ import {
   Plus,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 // =============================================================================
 // Schema Types
@@ -30,6 +30,60 @@ export type DiffLineType = "context" | "add" | "del" | "hunk";
 export type NoteStance = "Note" | "Question" | "Blocker" | "Nit";
 export type ReviewVerdict = "Comment" | "Approve" | "Request Changes";
 export type FilterMode = "all" | "unreviewed" | "high";
+export type ChangeStatus = "added" | "modified" | "removed" | "unchanged";
+
+export interface MindMapLeaf {
+  label: string;
+  kind?: "change" | "risk";
+}
+
+export interface MindMapBranch {
+  id: string;
+  label: string;
+  risk?: RiskLevel;
+  pathId?: string;
+  leaves?: MindMapLeaf[];
+}
+
+export interface PrMindMap {
+  goal: string;
+  sublabel?: string;
+  branches: MindMapBranch[];
+}
+
+export interface ArchLayer {
+  id: string;
+  label: string;
+}
+
+export interface ArchNode {
+  id: string;
+  layerId: string;
+  label: string;
+  sublabel?: string;
+  status: ChangeStatus;
+  replaces?: string;
+  pathId?: string;
+}
+
+export interface ArchEdge {
+  from: string;
+  to: string;
+  label?: string;
+  kind?: "default" | "added" | "removed";
+}
+
+export interface PrArchitectureMap {
+  layers: ArchLayer[];
+  nodes: ArchNode[];
+  edges: ArchEdge[];
+}
+
+export interface PrVisualMap {
+  defaultView?: "mindmap" | "architecture";
+  mindMap?: PrMindMap;
+  architecture?: PrArchitectureMap;
+}
 
 export interface PrStats {
   filesChanged: number;
@@ -116,6 +170,7 @@ export interface LowPriorityFile {
 export interface PrReviewData {
   pr: PrMeta;
   overview: PrOverview;
+  visualMap?: PrVisualMap;
   criticalPaths: CriticalPath[];
   lowPriorityFiles?: LowPriorityFile[];
 }
@@ -160,6 +215,115 @@ const PR_REVIEW_DATA: PrReviewData = {
     tldr: "Replaces fire-and-forget webhook dispatch with a SKIP LOCKED Postgres claim loop, deterministic idempotency keys, and capped exponential backoff.",
     blastRadius: "Webhook claim loop, outbound HTTP signer, and deliveries table index.",
     verdictHint: "Verify 15s lease headroom in Path 01 and Retry-After cap in Path 02.",
+  },
+  visualMap: {
+    defaultView: "architecture",
+    mindMap: {
+      goal: "Idempotent Webhook Worker",
+      sublabel: "PR #482 · 11 files · 3 paths",
+      branches: [
+        {
+          id: "mm-claim",
+          label: "SKIP LOCKED Claim Loop",
+          risk: "high",
+          pathId: "path-claim-loop",
+          leaves: [
+            { label: "45s atomic row lease", kind: "change" },
+            { label: "15s lease race risk", kind: "risk" },
+          ],
+        },
+        {
+          id: "mm-backoff",
+          label: "Backoff & Fresh Signer",
+          risk: "medium",
+          pathId: "path-backoff-signer",
+          leaves: [
+            { label: "408/429/5xx jitter retry", kind: "change" },
+            { label: "Retry-After cap check", kind: "risk" },
+          ],
+        },
+        {
+          id: "mm-schema",
+          label: "Zero-Downtime Lease Index",
+          risk: "low",
+          pathId: "path-migration",
+          leaves: [
+            { label: "Concurrent partial index", kind: "change" },
+            { label: "no-transaction pragma", kind: "risk" },
+          ],
+        },
+        {
+          id: "mm-tests",
+          label: "Tests & Attempt Metrics",
+          risk: "low",
+          leaves: [{ label: "Backoff & SQL fixtures", kind: "change" }],
+        },
+      ],
+    },
+    architecture: {
+      layers: [
+        { id: "layer-storage", label: "Postgres Store" },
+        { id: "layer-worker", label: "Delivery Worker" },
+        { id: "layer-outbound", label: "Signing & Outbound" },
+      ],
+      nodes: [
+        {
+          id: "node-db",
+          layerId: "layer-storage",
+          label: "webhook_deliveries",
+          sublabel: "locked_until + partial idx",
+          status: "added",
+          pathId: "path-migration",
+        },
+        {
+          id: "node-claim",
+          layerId: "layer-storage",
+          label: "Claim Deliveries",
+          sublabel: "FOR UPDATE SKIP LOCKED",
+          status: "added",
+          pathId: "path-claim-loop",
+        },
+        {
+          id: "node-poll",
+          layerId: "layer-worker",
+          label: "Poll Loop",
+          sublabel: "worker/poll-loop.ts",
+          status: "modified",
+          replaces: "Fire-and-forget dispatch",
+          pathId: "path-claim-loop",
+        },
+        {
+          id: "node-http",
+          layerId: "layer-worker",
+          label: "HTTP Dispatcher",
+          sublabel: "408/429/5xx jitter backoff",
+          status: "modified",
+          pathId: "path-backoff-signer",
+        },
+        {
+          id: "node-signer",
+          layerId: "layer-outbound",
+          label: "Payload Signer",
+          sublabel: "Fresh ts per attempt",
+          status: "modified",
+          pathId: "path-backoff-signer",
+        },
+        {
+          id: "node-tenant",
+          layerId: "layer-outbound",
+          label: "Tenant Endpoint",
+          sublabel: "Outbound HTTPS POST",
+          status: "unchanged",
+        },
+      ],
+      edges: [
+        { from: "node-db", to: "node-claim", label: "pending", kind: "added" },
+        { from: "node-claim", to: "node-poll", label: "45s lease", kind: "added" },
+        { from: "node-poll", to: "node-http", label: "batch", kind: "default" },
+        { from: "node-http", to: "node-signer", label: "re-sign", kind: "added" },
+        { from: "node-http", to: "node-tenant", label: "POST", kind: "default" },
+      ],
+    },
   },
   criticalPaths: [
     {
@@ -1240,6 +1404,921 @@ function SidebarContent({
 }
 
 // =============================================================================
+// PR Visual Map (Goal Mind Map + Architecture / Flow Delta)
+// =============================================================================
+
+interface MeasuredMindMapLine {
+  id: string;
+  d: string;
+  isActive: boolean;
+  isReviewed: boolean;
+  isLeaf: boolean;
+}
+
+interface MeasuredArchEdge {
+  id: string;
+  from: string;
+  to: string;
+  d: string;
+  mx: number;
+  my: number;
+  label?: string;
+  kind: "default" | "added" | "removed";
+}
+
+function archStatusCardClasses(status: ChangeStatus): string {
+  switch (status) {
+    case "added":
+      return "border-emerald-500/35 bg-emerald-500/[0.06]";
+    case "modified":
+      return "border-amber-500/35 bg-amber-500/[0.05]";
+    case "removed":
+      return "border-dashed border-rose-500/35 bg-rose-500/[0.05]";
+    case "unchanged":
+      return "border-[#262626] bg-[#111111]";
+  }
+}
+
+function archStatusBadge(status: ChangeStatus): { symbol: string; classes: string } | null {
+  switch (status) {
+    case "added":
+      return {
+        symbol: "+",
+        classes: "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",
+      };
+    case "modified":
+      return {
+        symbol: "~",
+        classes: "border-amber-500/40 bg-amber-500/15 text-amber-300",
+      };
+    case "removed":
+      return {
+        symbol: "−",
+        classes: "border-rose-500/40 bg-rose-500/15 text-rose-300",
+      };
+    case "unchanged":
+      return null;
+  }
+}
+
+function MindMapCanvas({
+  mindMap,
+  pathById,
+  pathStates,
+  activePathId,
+  onJumpToPath,
+}: {
+  mindMap: PrMindMap;
+  pathById: Map<string, CriticalPath>;
+  pathStates: Record<string, PathReviewState>;
+  activePathId: string | null;
+  onJumpToPath: (pathId: string) => void;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const nodeRefs = useRef<Record<string, HTMLElement | null>>({});
+  const [lines, setLines] = useState<MeasuredMindMapLine[]>([]);
+
+  const recompute = useCallback(() => {
+    const container = containerRef.current;
+    if (!container) {
+      return;
+    }
+    const rootEl = nodeRefs.current.__root__;
+    if (!rootEl) {
+      setLines([]);
+      return;
+    }
+
+    const cRect = container.getBoundingClientRect();
+    if (cRect.width === 0 || cRect.height === 0) {
+      return;
+    }
+
+    const rRect = rootEl.getBoundingClientRect();
+    const rootX = rRect.right - cRect.left;
+    const rootY = rRect.top - cRect.top + rRect.height / 2;
+
+    const nextLines: MeasuredMindMapLine[] = [];
+
+    for (const branch of mindMap.branches) {
+      const branchEl = nodeRefs.current[branch.id];
+      if (!branchEl) {
+        continue;
+      }
+      const bRect = branchEl.getBoundingClientRect();
+      const bLeft = bRect.left - cRect.left;
+      const bRight = bRect.right - cRect.left;
+      const bMidY = bRect.top - cRect.top + bRect.height / 2;
+
+      const isReviewed = Boolean(branch.pathId && pathStates[branch.pathId]?.reviewed);
+      const isActive = Boolean(branch.pathId && activePathId === branch.pathId);
+
+      const dx = Math.max(20, (bLeft - rootX) * 0.5);
+      nextLines.push({
+        id: `root-${branch.id}`,
+        d: `M ${rootX} ${rootY} C ${rootX + dx} ${rootY}, ${bLeft - dx} ${bMidY}, ${bLeft} ${bMidY}`,
+        isActive,
+        isReviewed,
+        isLeaf: false,
+      });
+
+      const leavesEl = nodeRefs.current[`leaves-${branch.id}`];
+      if (leavesEl) {
+        const lRect = leavesEl.getBoundingClientRect();
+        const lLeft = lRect.left - cRect.left;
+        const lMidY = lRect.top - cRect.top + lRect.height / 2;
+        const ldx = Math.max(16, (lLeft - bRight) * 0.5);
+        nextLines.push({
+          id: `leaves-${branch.id}`,
+          d: `M ${bRight} ${bMidY} C ${bRight + ldx} ${bMidY}, ${lLeft - ldx} ${lMidY}, ${lLeft} ${lMidY}`,
+          isActive,
+          isReviewed,
+          isLeaf: true,
+        });
+      }
+    }
+
+    setLines(nextLines);
+  }, [mindMap.branches, pathStates, activePathId]);
+
+  useLayoutEffect(() => {
+    recompute();
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const ro = new ResizeObserver(() => {
+      recompute();
+    });
+    ro.observe(container);
+    return () => ro.disconnect();
+  }, [recompute]);
+
+  const renderBranchCard = (branch: MindMapBranch, registerRef: boolean) => {
+    const linkedPath = branch.pathId ? pathById.get(branch.pathId) : undefined;
+    const isReviewed = Boolean(branch.pathId && pathStates[branch.pathId]?.reviewed);
+    const isActive = Boolean(branch.pathId && activePathId === branch.pathId);
+    const isClickable = Boolean(branch.pathId);
+
+    const cardClasses = `relative z-10 flex w-full items-center justify-between gap-2 rounded-[6px] border px-3 py-2 text-left transition-colors ${
+      isReviewed
+        ? "border-emerald-500/25 bg-[#0E1411] text-[#A3A3A3]"
+        : "border-[#262626] bg-[#0A0A0A] text-[#F5F5F5]"
+    } ${isClickable ? "cursor-pointer hover:border-[#404040] hover:bg-[#141414]" : ""} ${
+      isActive ? "border-[#525252] ring-1 ring-[#F5F5F5]/60" : ""
+    }`;
+
+    const inner = (
+      <>
+        <div className="flex min-w-0 items-center gap-2">
+          {linkedPath ? (
+            <span
+              className={`shrink-0 rounded-[3px] border px-1 py-0.5 font-mono text-[10px] leading-none tabular-nums ${
+                isReviewed
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                  : "border-[#262626] bg-[#111111] text-[#A3A3A3]"
+              }`}
+            >
+              {formatOrder(linkedPath.order)}
+            </span>
+          ) : null}
+          <span className="truncate text-[12px] font-medium">{branch.label}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {isReviewed ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" /> : null}
+          {branch.risk ? (
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${riskDotClass(branch.risk)}`}
+              title={`${branch.risk} risk`}
+            />
+          ) : null}
+        </div>
+      </>
+    );
+
+    if (branch.pathId) {
+      const targetPathId = branch.pathId;
+      return (
+        <button
+          type="button"
+          ref={(el) => {
+            if (registerRef) {
+              nodeRefs.current[branch.id] = el;
+            }
+          }}
+          onClick={() => onJumpToPath(targetPathId)}
+          className={cardClasses}
+        >
+          {inner}
+        </button>
+      );
+    }
+
+    return (
+      <div
+        ref={(el) => {
+          if (registerRef) {
+            nodeRefs.current[branch.id] = el;
+          }
+        }}
+        className={cardClasses}
+      >
+        {inner}
+      </div>
+    );
+  };
+
+  return (
+    <div ref={containerRef} className="relative p-3.5 sm:p-4">
+      {/* Desktop SVG Connector Layer */}
+      <svg
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-0 hidden h-full w-full overflow-visible md:block"
+      >
+        {lines.map((line) => (
+          <path
+            key={line.id}
+            d={line.d}
+            fill="none"
+            stroke={
+              line.isActive
+                ? "#D4D4D4"
+                : line.isReviewed
+                  ? "rgba(52, 211, 153, 0.4)"
+                  : line.isLeaf
+                    ? "#2E2E2E"
+                    : "#383838"
+            }
+            strokeWidth={line.isActive ? 1.5 : 1.25}
+          />
+        ))}
+      </svg>
+
+      {/* Desktop 3-Column Horizontal LTR Tree */}
+      <div className="hidden items-center gap-10 md:flex">
+        {/* Root Goal Card */}
+        <div
+          ref={(el) => {
+            nodeRefs.current.__root__ = el;
+          }}
+          className="relative z-10 w-[205px] shrink-0 rounded-[6px] border border-[#404040] bg-[#111111] px-3.5 py-3"
+        >
+          <div className="font-mono text-[9.5px] uppercase tracking-[0.08em] text-[#737373]">
+            PR Goal
+          </div>
+          <div className="mt-1 text-[13.5px] font-semibold leading-snug text-[#F5F5F5]">
+            {mindMap.goal}
+          </div>
+          {mindMap.sublabel ? (
+            <div className="mt-1 font-mono text-[10.5px] text-[#A3A3A3]">{mindMap.sublabel}</div>
+          ) : null}
+        </div>
+
+        {/* Branches + Leaves */}
+        <div className="min-w-0 flex-1 space-y-2.5">
+          {mindMap.branches.map((branch) => {
+            const hasLeaves = Boolean(branch.leaves && branch.leaves.length > 0);
+            return (
+              <div
+                key={branch.id}
+                className="grid grid-cols-[minmax(200px,1.05fr)_minmax(180px,1fr)] items-center gap-x-9"
+              >
+                {renderBranchCard(branch, true)}
+
+                {hasLeaves ? (
+                  <div
+                    ref={(el) => {
+                      nodeRefs.current[`leaves-${branch.id}`] = el;
+                    }}
+                    className="relative z-10 flex flex-wrap items-center gap-1.5"
+                  >
+                    {branch.leaves?.map((leaf) => {
+                      const isRisk = leaf.kind === "risk";
+                      return (
+                        <span
+                          key={`${branch.id}-${leaf.label}`}
+                          className={`inline-flex items-center gap-1 rounded-[4px] border px-2 py-1 font-mono text-[10.5px] leading-none ${
+                            isRisk
+                              ? "border-amber-500/30 bg-amber-500/[0.08] text-amber-200/90"
+                              : "border-[#262626] bg-[#0A0A0A] text-[#A3A3A3]"
+                          }`}
+                        >
+                          {isRisk ? (
+                            <AlertTriangle className="h-2.5 w-2.5 shrink-0 text-amber-400" />
+                          ) : null}
+                          {leaf.label}
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Mobile Stacked Indented List */}
+      <div className="space-y-2.5 md:hidden">
+        <div className="rounded-[6px] border border-[#404040] bg-[#111111] px-3 py-2.5">
+          <div className="font-mono text-[9.5px] uppercase tracking-[0.08em] text-[#737373]">
+            PR Goal
+          </div>
+          <div className="mt-0.5 text-[13px] font-semibold text-[#F5F5F5]">{mindMap.goal}</div>
+          {mindMap.sublabel ? (
+            <div className="mt-0.5 font-mono text-[10.5px] text-[#A3A3A3]">{mindMap.sublabel}</div>
+          ) : null}
+        </div>
+        <div className="ml-2 space-y-2 border-l border-[#262626] pl-3">
+          {mindMap.branches.map((branch) => (
+            <div key={branch.id} className="space-y-1.5">
+              {renderBranchCard(branch, false)}
+              {branch.leaves && branch.leaves.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5 pl-1">
+                  {branch.leaves.map((leaf) => {
+                    const isRisk = leaf.kind === "risk";
+                    return (
+                      <span
+                        key={`${branch.id}-m-${leaf.label}`}
+                        className={`inline-flex items-center gap-1 rounded-[4px] border px-1.5 py-0.5 font-mono text-[10px] leading-none ${
+                          isRisk
+                            ? "border-amber-500/30 bg-amber-500/[0.08] text-amber-200/90"
+                            : "border-[#262626] bg-[#0A0A0A] text-[#A3A3A3]"
+                        }`}
+                      >
+                        {isRisk ? (
+                          <AlertTriangle className="h-2.5 w-2.5 shrink-0 text-amber-400" />
+                        ) : null}
+                        {leaf.label}
+                      </span>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ArchitectureCanvas({
+  architecture,
+  pathById,
+  pathStates,
+  activePathId,
+  onJumpToPath,
+}: {
+  architecture: PrArchitectureMap;
+  pathById: Map<string, CriticalPath>;
+  pathStates: Record<string, PathReviewState>;
+  activePathId: string | null;
+  onJumpToPath: (pathId: string) => void;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const nodeRefs = useRef<Record<string, HTMLElement | null>>({});
+  const [edges, setEdges] = useState<MeasuredArchEdge[]>([]);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+
+  const nodesByLayer = useMemo(() => {
+    const grouped = new Map<string, ArchNode[]>();
+    for (const layer of architecture.layers) {
+      grouped.set(layer.id, []);
+    }
+    for (const node of architecture.nodes) {
+      const bucket = grouped.get(node.layerId);
+      if (bucket) {
+        bucket.push(node);
+      }
+    }
+    return grouped;
+  }, [architecture.layers, architecture.nodes]);
+
+  const recompute = useCallback(() => {
+    const container = containerRef.current;
+    if (!container) {
+      return;
+    }
+    const cRect = container.getBoundingClientRect();
+    if (cRect.width === 0 || cRect.height === 0) {
+      return;
+    }
+
+    const nextEdges: MeasuredArchEdge[] = [];
+
+    for (let i = 0; i < architecture.edges.length; i += 1) {
+      const edge = architecture.edges[i];
+      if (!edge) {
+        continue;
+      }
+      const fromEl = nodeRefs.current[edge.from];
+      const toEl = nodeRefs.current[edge.to];
+      if (!fromEl || !toEl) {
+        continue;
+      }
+
+      const aRect = fromEl.getBoundingClientRect();
+      const bRect = toEl.getBoundingClientRect();
+
+      const aLeft = aRect.left - cRect.left;
+      const aRight = aRect.right - cRect.left;
+      const aTop = aRect.top - cRect.top;
+      const aBottom = aRect.bottom - cRect.top;
+      const aCenterX = (aLeft + aRight) / 2;
+      const aCenterY = (aTop + aBottom) / 2;
+
+      const bLeft = bRect.left - cRect.left;
+      const bRight = bRect.right - cRect.left;
+      const bTop = bRect.top - cRect.top;
+      const bBottom = bRect.bottom - cRect.top;
+      const bCenterX = (bLeft + bRight) / 2;
+      const bCenterY = (bTop + bBottom) / 2;
+
+      const sameColumn = Math.abs(aCenterX - bCenterX) < Math.max(aRect.width, bRect.width) * 0.45;
+
+      let d: string;
+      let mx: number;
+      let my: number;
+
+      if (sameColumn) {
+        if (bCenterY >= aCenterY) {
+          const x1 = aCenterX;
+          const y1 = aBottom;
+          const x2 = bCenterX;
+          const y2 = bTop - 2;
+          const dy = Math.max(10, (y2 - y1) * 0.45);
+          d = `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`;
+          mx = (x1 + x2) / 2;
+          my = (y1 + y2) / 2;
+        } else {
+          const x1 = aCenterX;
+          const y1 = aTop;
+          const x2 = bCenterX;
+          const y2 = bBottom + 2;
+          const dy = Math.max(10, (y1 - y2) * 0.45);
+          d = `M ${x1} ${y1} C ${x1} ${y1 - dy}, ${x2} ${y2 + dy}, ${x2} ${y2}`;
+          mx = (x1 + x2) / 2;
+          my = (y1 + y2) / 2;
+        }
+      } else if (bCenterX > aCenterX) {
+        const x1 = aRight;
+        const y1 = aCenterY;
+        const x2 = bLeft - 2;
+        const y2 = bCenterY;
+        const dx = Math.max(20, (x2 - x1) * 0.48);
+        d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+        mx = (x1 + x2) / 2;
+        my = (y1 + y2) / 2;
+      } else {
+        const x1 = aLeft;
+        const y1 = aCenterY;
+        const x2 = bRight + 2;
+        const y2 = bCenterY;
+        const dx = Math.max(20, (x1 - x2) * 0.45);
+        const arcOffset = 22;
+        d = `M ${x1} ${y1} C ${x1 - dx} ${y1 + arcOffset}, ${x2 + dx} ${y2 + arcOffset}, ${x2} ${y2}`;
+        mx = (x1 + x2) / 2;
+        my = (y1 + y2) / 2 + arcOffset * 0.75;
+      }
+
+      nextEdges.push({
+        id: `${edge.from}->${edge.to}-${i}`,
+        from: edge.from,
+        to: edge.to,
+        d,
+        mx,
+        my,
+        label: edge.label,
+        kind: edge.kind ?? "default",
+      });
+    }
+
+    setEdges(nextEdges);
+  }, [architecture.edges]);
+
+  useLayoutEffect(() => {
+    recompute();
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const ro = new ResizeObserver(() => {
+      recompute();
+    });
+    ro.observe(container);
+    return () => ro.disconnect();
+  }, [recompute, pathStates, activePathId]);
+
+  const gridColsClass =
+    architecture.layers.length <= 1
+      ? "grid-cols-1"
+      : architecture.layers.length === 2
+        ? "grid-cols-1 md:grid-cols-2"
+        : architecture.layers.length === 3
+          ? "grid-cols-1 md:grid-cols-3"
+          : "grid-cols-1 md:grid-cols-4";
+
+  return (
+    <div ref={containerRef} className="relative p-3.5 sm:p-4">
+      {/* SVG Edge & Arrowhead Layer */}
+      <svg
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-0 h-full w-full overflow-visible"
+      >
+        <defs>
+          <marker
+            id="arch-arrow-default"
+            markerWidth="7"
+            markerHeight="7"
+            refX="6"
+            refY="3.5"
+            orient="auto"
+            markerUnits="userSpaceOnUse"
+          >
+            <path d="M 0 0.75 L 6.5 3.5 L 0 6.25 Z" fill="#525252" />
+          </marker>
+          <marker
+            id="arch-arrow-default-hi"
+            markerWidth="7"
+            markerHeight="7"
+            refX="6"
+            refY="3.5"
+            orient="auto"
+            markerUnits="userSpaceOnUse"
+          >
+            <path d="M 0 0.75 L 6.5 3.5 L 0 6.25 Z" fill="#A3A3A3" />
+          </marker>
+          <marker
+            id="arch-arrow-added"
+            markerWidth="7"
+            markerHeight="7"
+            refX="6"
+            refY="3.5"
+            orient="auto"
+            markerUnits="userSpaceOnUse"
+          >
+            <path d="M 0 0.75 L 6.5 3.5 L 0 6.25 Z" fill="#34d399" />
+          </marker>
+          <marker
+            id="arch-arrow-removed"
+            markerWidth="7"
+            markerHeight="7"
+            refX="6"
+            refY="3.5"
+            orient="auto"
+            markerUnits="userSpaceOnUse"
+          >
+            <path d="M 0 0.75 L 6.5 3.5 L 0 6.25 Z" fill="#fb7185" />
+          </marker>
+        </defs>
+
+        {edges.map((edge) => {
+          const isIncident =
+            hoveredNodeId !== null && (edge.from === hoveredNodeId || edge.to === hoveredNodeId);
+          const isDimmed = hoveredNodeId !== null && !isIncident;
+
+          const stroke =
+            edge.kind === "added"
+              ? "#34d399"
+              : edge.kind === "removed"
+                ? "#fb7185"
+                : isIncident
+                  ? "#A3A3A3"
+                  : "#525252";
+
+          const markerEnd =
+            edge.kind === "added"
+              ? "url(#arch-arrow-added)"
+              : edge.kind === "removed"
+                ? "url(#arch-arrow-removed)"
+                : isIncident
+                  ? "url(#arch-arrow-default-hi)"
+                  : "url(#arch-arrow-default)";
+
+          return (
+            <path
+              key={edge.id}
+              d={edge.d}
+              fill="none"
+              stroke={stroke}
+              strokeWidth={isIncident ? 1.75 : 1.35}
+              strokeDasharray={edge.kind === "removed" ? "4 3" : undefined}
+              markerEnd={markerEnd}
+              className={`transition-opacity duration-150 ${
+                isDimmed ? "opacity-20" : "opacity-100"
+              }`}
+            />
+          );
+        })}
+      </svg>
+
+      {/* HTML Edge Midpoint Labels */}
+      {edges.map((edge) => {
+        if (!edge.label) {
+          return null;
+        }
+        const isIncident =
+          hoveredNodeId !== null && (edge.from === hoveredNodeId || edge.to === hoveredNodeId);
+        const isDimmed = hoveredNodeId !== null && !isIncident;
+        return (
+          <span
+            key={`lbl-${edge.id}`}
+            style={{ left: edge.mx, top: edge.my }}
+            className={`pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-[3px] border bg-[#0A0A0A]/95 px-1.5 py-0.5 font-mono text-[9.5px] leading-none transition-opacity duration-150 ${
+              isIncident
+                ? "border-[#525252] text-[#F5F5F5]"
+                : edge.kind === "added"
+                  ? "border-emerald-500/30 text-emerald-300/90"
+                  : edge.kind === "removed"
+                    ? "border-rose-500/30 text-rose-300/90"
+                    : "border-[#262626] text-[#A3A3A3]"
+            } ${isDimmed ? "opacity-20" : "opacity-100"}`}
+          >
+            {edge.label}
+          </span>
+        );
+      })}
+
+      {/* Swimlane Columns */}
+      <div className={`grid ${gridColsClass} gap-x-10 gap-y-3`}>
+        {architecture.layers.map((layer) => {
+          const layerNodes = nodesByLayer.get(layer.id) ?? [];
+          return (
+            <div
+              key={layer.id}
+              className="flex flex-col gap-2.5 rounded-[6px] border border-[#1F1F1F] bg-[#0A0A0A] p-2.5"
+            >
+              <div className="px-0.5 font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-[#737373]">
+                {layer.label}
+              </div>
+
+              <div className="flex flex-1 flex-col justify-center gap-6">
+                {layerNodes.map((node) => {
+                  const linkedPath = node.pathId ? pathById.get(node.pathId) : undefined;
+                  const isReviewed = Boolean(node.pathId && pathStates[node.pathId]?.reviewed);
+                  const isActive = Boolean(node.pathId && activePathId === node.pathId);
+                  const badge = archStatusBadge(node.status);
+
+                  const cardClasses = `relative z-10 w-full rounded-[6px] border px-2.5 py-2 text-left transition-colors ${archStatusCardClasses(node.status)} ${
+                    node.pathId ? "cursor-pointer hover:border-[#525252]" : ""
+                  } ${isActive ? "ring-1 ring-[#F5F5F5]/60" : ""}`;
+
+                  const inner = (
+                    <>
+                      <div className="flex items-start justify-between gap-1.5">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          {badge ? (
+                            <span
+                              className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[3px] border font-mono text-[10px] font-semibold leading-none ${badge.classes}`}
+                            >
+                              {badge.symbol}
+                            </span>
+                          ) : null}
+                          <span
+                            className={`truncate text-[12px] font-medium ${
+                              node.status === "removed"
+                                ? "text-rose-200/80 line-through"
+                                : "text-[#F5F5F5]"
+                            }`}
+                          >
+                            {node.label}
+                          </span>
+                        </div>
+
+                        {linkedPath ? (
+                          <div className="flex shrink-0 items-center gap-1">
+                            {isReviewed ? (
+                              <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+                            ) : null}
+                            <span
+                              className={`rounded-[3px] border px-1 py-0.5 font-mono text-[9.5px] leading-none tabular-nums ${
+                                isReviewed
+                                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                                  : "border-[#262626] bg-[#0A0A0A] text-[#A3A3A3]"
+                              }`}
+                            >
+                              {formatOrder(linkedPath.order)}
+                            </span>
+                          </div>
+                        ) : null}
+                      </div>
+
+                      {node.sublabel ? (
+                        <div className="mt-1 truncate font-mono text-[10.5px] text-[#A3A3A3]">
+                          {node.sublabel}
+                        </div>
+                      ) : null}
+
+                      {node.replaces ? (
+                        <div className="mt-1.5 truncate border-t border-[#262626]/80 pt-1 font-mono text-[10px] text-rose-300/70 line-through">
+                          {node.replaces}
+                        </div>
+                      ) : null}
+                    </>
+                  );
+
+                  if (node.pathId) {
+                    const targetPathId = node.pathId;
+                    return (
+                      <button
+                        key={node.id}
+                        type="button"
+                        ref={(el) => {
+                          nodeRefs.current[node.id] = el;
+                        }}
+                        onClick={() => onJumpToPath(targetPathId)}
+                        onMouseEnter={() => setHoveredNodeId(node.id)}
+                        onMouseLeave={() =>
+                          setHoveredNodeId((prev) => (prev === node.id ? null : prev))
+                        }
+                        className={cardClasses}
+                      >
+                        {inner}
+                      </button>
+                    );
+                  }
+
+                  return (
+                    <article
+                      key={node.id}
+                      aria-label={node.label}
+                      ref={(el) => {
+                        nodeRefs.current[node.id] = el;
+                      }}
+                      onMouseEnter={() => setHoveredNodeId(node.id)}
+                      onMouseLeave={() =>
+                        setHoveredNodeId((prev) => (prev === node.id ? null : prev))
+                      }
+                      className={cardClasses}
+                    >
+                      {inner}
+                    </article>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+interface PrVisualMapPanelProps {
+  visualMap: PrVisualMap;
+  paths: CriticalPath[];
+  pathStates: Record<string, PathReviewState>;
+  activePathId: string | null;
+  isOpen: boolean;
+  onToggleOpen: () => void;
+  onJumpToPath: (pathId: string) => void;
+}
+
+function PrVisualMapPanel({
+  visualMap,
+  paths,
+  pathStates,
+  activePathId,
+  isOpen,
+  onToggleOpen,
+  onJumpToPath,
+}: PrVisualMapPanelProps) {
+  const hasArch = Boolean(visualMap.architecture);
+  const hasMindMap = Boolean(visualMap.mindMap);
+
+  const [activeView, setActiveView] = useState<"architecture" | "mindmap">(() => {
+    if (visualMap.defaultView === "mindmap" && hasMindMap) {
+      return "mindmap";
+    }
+    if (visualMap.defaultView === "architecture" && hasArch) {
+      return "architecture";
+    }
+    return hasArch ? "architecture" : "mindmap";
+  });
+
+  const pathById = useMemo(() => {
+    const map = new Map<string, CriticalPath>();
+    for (const p of paths) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [paths]);
+
+  if (!hasArch && !hasMindMap) {
+    return null;
+  }
+
+  return (
+    <section
+      aria-label="PR Map"
+      className="overflow-hidden rounded-[6px] border border-[#262626] bg-[#111111]"
+    >
+      {/* Compact Header Strip */}
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 ${
+          isOpen ? "border-b border-[#262626]" : ""
+        }`}
+      >
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onToggleOpen}
+            aria-expanded={isOpen}
+            className="inline-flex items-center gap-1.5 text-left transition-colors hover:text-[#F5F5F5]"
+          >
+            {isOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 text-[#737373]" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 text-[#737373]" />
+            )}
+            <span className="font-mono text-[10.5px] uppercase tracking-[0.08em] text-[#A3A3A3]">
+              PR Map
+            </span>
+          </button>
+
+          {hasArch && hasMindMap ? (
+            <div className="inline-flex items-center gap-0.5 rounded-[5px] border border-[#262626] bg-[#000000] p-0.5">
+              {(
+                [
+                  { id: "architecture", label: "Architecture" },
+                  { id: "mindmap", label: "Mind Map" },
+                ] as const
+              ).map((tab) => {
+                const active = activeView === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveView(tab.id);
+                      if (!isOpen) {
+                        onToggleOpen();
+                      }
+                    }}
+                    className={`rounded-[3px] px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                      active
+                        ? "bg-[#1C1C1C] text-[#F5F5F5] shadow-[inset_0_0_0_1px_#404040]"
+                        : "text-[#737373] hover:text-[#D4D4D4]"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="flex items-center gap-3">
+          {activeView === "architecture" && hasArch ? (
+            <div className="hidden items-center gap-2.5 font-mono text-[10px] text-[#737373] sm:inline-flex">
+              <span className="inline-flex items-center gap-1">
+                <span className="text-emerald-400">+</span> Added
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="text-amber-400">~</span> Mod
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="text-rose-400">−</span> Replaced
+              </span>
+            </div>
+          ) : null}
+          <kbd className="rounded-[3px] border border-[#262626] bg-[#0A0A0A] px-1.5 py-0.5 font-mono text-[10px] text-[#A3A3A3]">
+            m
+          </kbd>
+        </div>
+      </div>
+
+      {/* Interactive Canvas Body */}
+      {isOpen ? (
+        <div className="bg-[#050505]">
+          {activeView === "architecture" && visualMap.architecture ? (
+            <ArchitectureCanvas
+              architecture={visualMap.architecture}
+              pathById={pathById}
+              pathStates={pathStates}
+              activePathId={activePathId}
+              onJumpToPath={onJumpToPath}
+            />
+          ) : visualMap.mindMap ? (
+            <MindMapCanvas
+              mindMap={visualMap.mindMap}
+              pathById={pathById}
+              pathStates={pathStates}
+              activePathId={activePathId}
+              onJumpToPath={onJumpToPath}
+            />
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+// =============================================================================
 // Main Application
 // =============================================================================
 
@@ -1263,6 +2342,9 @@ export default function App() {
   const [exportModalOpen, setExportModalOpen] = useState<boolean>(false);
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState<boolean>(false);
   const [lowPriorityOpen, setLowPriorityOpen] = useState<boolean>(false);
+  const [mapOpen, setMapOpen] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1024 : true,
+  );
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "fallback">("idle");
 
   const cardRefs = useRef<Record<string, HTMLElement | null>>({});
@@ -1330,6 +2412,29 @@ export default function App() {
       }
     },
     [clearScrollLock],
+  );
+
+  const jumpFromMap = useCallback(
+    (pathId: string) => {
+      const isVisible = filteredPaths.some((p) => p.id === pathId);
+      setExpandedReviewedIds((prev) => {
+        if (prev.has(pathId)) {
+          return prev;
+        }
+        const next = new Set(prev);
+        next.add(pathId);
+        return next;
+      });
+      if (!isVisible) {
+        setFilter("all");
+        window.requestAnimationFrame(() => {
+          scrollToPath(pathId);
+        });
+      } else {
+        scrollToPath(pathId);
+      }
+    },
+    [filteredPaths, scrollToPath],
   );
 
   // Automatic scroll-spy with rAF throttling and programmatic scroll lock
@@ -1575,6 +2680,11 @@ export default function App() {
         window.open(data.pr.url, "_blank", "noopener,noreferrer");
         return;
       }
+      if (key === "m" && (data.visualMap?.architecture || data.visualMap?.mindMap)) {
+        event.preventDefault();
+        setMapOpen((prev) => !prev);
+        return;
+      }
 
       if (filteredPaths.length === 0) {
         return;
@@ -1621,7 +2731,15 @@ export default function App() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [activePathId, data.pr.url, filteredPaths, openAndFocusNote, scrollToPath, toggleReviewed]);
+  }, [
+    activePathId,
+    data.pr.url,
+    data.visualMap,
+    filteredPaths,
+    openAndFocusNote,
+    scrollToPath,
+    toggleReviewed,
+  ]);
 
   const { pr, overview, lowPriorityFiles } = data;
   const shortSha = pr.headSha.slice(0, 7);
@@ -1832,6 +2950,19 @@ export default function App() {
                 ) : null}
               </div>
             </section>
+
+            {/* Interactive PR Map (Architecture / Mind Map) */}
+            {data.visualMap && (data.visualMap.architecture || data.visualMap.mindMap) ? (
+              <PrVisualMapPanel
+                visualMap={data.visualMap}
+                paths={sortedPaths}
+                pathStates={reviewState.paths}
+                activePathId={activePathId}
+                isOpen={mapOpen}
+                onToggleOpen={() => setMapOpen((prev) => !prev)}
+                onJumpToPath={jumpFromMap}
+              />
+            ) : null}
 
             {/* Ordered Critical Path Cards */}
             <section aria-labelledby="critical-paths-heading" className="space-y-3.5">
@@ -2417,6 +3548,7 @@ export default function App() {
                 { key: "j / k", desc: "Jump to next / previous critical path" },
                 { key: "r", desc: "Toggle reviewed state on active path" },
                 { key: "n", desc: "Open & focus reviewer note on active path" },
+                { key: "m", desc: "Toggle PR Map panel" },
                 { key: "o", desc: "Open Pull Request on GitHub" },
                 { key: "c", desc: "Open Copy Review Markdown modal" },
                 { key: "?", desc: "Toggle this shortcuts reference" },

@@ -28,6 +28,18 @@ Every extra word slows the reviewer down. Enforce these hard caps strictly:
 ### Standard `watchouts[].tag` Vocabulary (1–2 words)
 `Auth` · `Tenancy` · `Race` · `Null` · `Migration` · `Leak` · `DOM ID` · `Scope` · `Retry` · `Telemetry` · `Contract` · `Nit`
 
+### PR Map Budget (Anti-Spaghetti Rules)
+- **`visualMap.mindMap`** *(always include)*:
+  - `goal`: **≤ 6 words (≤ 42 chars)**, single outcome phrase (never repeat `overview.tldr`).
+  - `branches`: **3–5 branches** linked 1:1 to `CriticalPath.id` via `pathId`.
+  - `branch.label`: **2–4 words (≤ 26 chars)**.
+  - `branch.leaves`: **0–2 per branch (≤ 8 total)**, ≤ 4 words each, `kind: "change" | "risk"`.
+- **`visualMap.architecture`** *(include ONLY when the PR swaps components, changes state/portal/API boundaries, or alters data/control flow; omit for flat bugfixes/CSS/copy PRs)*:
+  - `layers`: **2–4 ordered columns** (e.g., `Entry / UI` → `Orchestration` → `Boundary / Store`).
+  - `nodes`: **4–8 nodes total (max 3 per column)**, `label` ≤ 22 chars, `sublabel` ≤ 24 chars, `status: "added" | "modified" | "removed" | "unchanged"`, optional `replaces` + `pathId`.
+  - `edges`: **3–9 directed edges** with 1–2 word active verb `label` (`replaces`, `portals to`, `scopes`, `writes`), `kind: "default" | "added" | "removed"`.
+- **Anti-Spaghetti Rule:** Cluster large PRs by architectural boundary into ≤ 8 nodes; diagrams show nouns + directional verbs, never prose.
+
 ---
 
 ## 2. P0–P5 Critical-Path Risk Taxonomy
