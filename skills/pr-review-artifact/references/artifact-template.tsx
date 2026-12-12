@@ -13,11 +13,9 @@ import {
   GitPullRequest,
   HelpCircle,
   Keyboard,
-  Layers,
   Menu,
   MessageSquare,
-  ShieldAlert,
-  Sparkles,
+  Plus,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -57,19 +55,17 @@ export interface PrMeta {
   ciStatus?: "passing" | "failing" | "pending" | "neutral";
 }
 
-export interface ExecutiveSummary {
-  tldr: string;
-  recommendedFocus: string;
-  keyChanges: string[];
-  nonGoals?: string[];
+export interface Watchout {
+  severity: RiskLevel;
+  tag: string;
+  finding: string;
+  checkable?: boolean;
 }
 
-export interface ArchitectureCallout {
-  id: string;
-  title: string;
-  severity: RiskLevel;
-  scope: string;
-  detail: string;
+export interface PrOverview {
+  tldr: string;
+  blastRadius: string;
+  verdictHint?: string;
 }
 
 export interface TouchedFile {
@@ -102,12 +98,10 @@ export interface CriticalPath {
   title: string;
   risk: RiskLevel;
   category: string;
-  summary: string;
-  whyItMatters: string;
-  aiWatchouts: string[];
+  intent: string;
+  watchouts: Watchout[];
   files: TouchedFile[];
   snippets: DiffSnippet[];
-  reviewQuestions: string[];
 }
 
 export interface LowPriorityFile {
@@ -121,21 +115,20 @@ export interface LowPriorityFile {
 
 export interface PrReviewData {
   pr: PrMeta;
-  executiveSummary: ExecutiveSummary;
-  architectureCallouts: ArchitectureCallout[];
+  overview: PrOverview;
   criticalPaths: CriticalPath[];
   lowPriorityFiles?: LowPriorityFile[];
 }
 
 interface PathReviewState {
   reviewed: boolean;
-  checkedQuestions: number[];
+  checkedWatchouts: number[];
   note: string;
   stance: NoteStance;
 }
 
 interface PersistedReviewState {
-  version: 1;
+  version: 2;
   verdict: ReviewVerdict;
   paths: Record<string, PathReviewState>;
 }
@@ -163,61 +156,39 @@ const PR_REVIEW_DATA: PrReviewData = {
     labels: ["webhooks", "reliability", "migrations"],
     ciStatus: "passing",
   },
-  executiveSummary: {
-    tldr: "Replaces the fire-and-forget webhook dispatcher with a Postgres-backed claim loop using SKIP LOCKED, deterministic idempotency keys, and capped exponential backoff with dead-letter promotion after 8 attempts.",
-    recommendedFocus:
-      "Start with the SQL claim query and lease timeout semantics in Path 01, then verify signature header stability across retries in Path 02 before checking migration lock safety in Path 03.",
-    keyChanges: [
-      "Introduces `webhook_deliveries` lease columns (`locked_until`, `attempt_count`, `idempotency_key`) with a partial index on pending rows.",
-      "Moves outbound HTTP delivery into a bounded concurrency worker with per-attempt `AbortController` timeouts and HMAC-SHA256 replay-safe timestamps.",
-      "Adds dead-letter transition and structured metrics counters without blocking the main API request path.",
-    ],
-    nonGoals: [
-      "Multi-region webhook fan-out or tenant-configurable retry curves (tracked in #491).",
-      "Backfilling historical `webhook_events` rows created before this migration.",
-    ],
+  overview: {
+    tldr: "Replaces fire-and-forget webhook dispatch with a SKIP LOCKED Postgres claim loop, deterministic idempotency keys, and capped exponential backoff.",
+    blastRadius: "Webhook claim loop, outbound HTTP signer, and deliveries table index.",
+    verdictHint: "Verify 15s lease headroom in Path 01 and Retry-After cap in Path 02.",
   },
-  architectureCallouts: [
-    {
-      id: "arch-lease-clock",
-      title: "Lease expiry vs. HTTP timeout window",
-      severity: "high",
-      scope: "worker/claim-loop",
-      detail:
-        "Row lease duration is 45s while the outbound fetch timeout is 30s. If GC pauses or post-response DB writes exceed 15s, a second worker can claim the same delivery and trigger duplicate external POSTs.",
-    },
-    {
-      id: "arch-partial-index",
-      title: "Concurrent index creation on hot table",
-      severity: "medium",
-      scope: "db/migrations",
-      detail:
-        "Migration uses `CREATE INDEX CONCURRENTLY` outside a transaction block. Verify the migration runner honors the `-- no-transaction` pragma in staging and production.",
-    },
-    {
-      id: "arch-hmac-retry",
-      title: "Signature timestamp re-minted per attempt",
-      severity: "low",
-      scope: "webhooks/signer",
-      detail:
-        "Each retry re-signs with the current epoch timestamp while preserving `X-Ledger-Delivery-Id`, avoiding false 5-minute replay rejections on delayed retries.",
-    },
-  ],
   criticalPaths: [
     {
       id: "path-claim-loop",
       order: 1,
-      title: "Transactional Row Claiming & Lease Recovery",
+      title: "SKIP LOCKED Claim & Lease",
       risk: "high",
-      category: "db / concurrency",
-      summary:
-        "Claims up to `batchSize` eligible deliveries in a single `UPDATE ... FROM (SELECT ... FOR UPDATE SKIP LOCKED)` statement and stamps `locked_until` so crashed workers do not wedge rows forever.",
-      whyItMatters:
-        "This query runs on every poll tick across all worker replicas. A wrong predicate or missing index turns into a full-table scan or causes double-delivery under load.",
-      aiWatchouts: [
-        "Confirm `locked_until IS NULL OR locked_until < NOW()` matches the partial index predicate exactly; otherwise Postgres falls back to a sequential scan.",
-        "Check whether `attempt_count` is incremented on claim vs. on failure—incrementing on claim means crashed workers burn an attempt, which is safer against poison pills.",
-        "Ensure `RETURNING` projections do not serialize large JSON payloads unnecessarily when only IDs and headers are needed.",
+      category: "P0 · Concurrency",
+      intent:
+        "Claims pending deliveries atomically with a 45s lease so crashed workers never wedge rows.",
+      watchouts: [
+        {
+          severity: "high",
+          tag: "Lease Race",
+          finding:
+            "claimPendingDeliveries uses 45s locked_until vs 30s fetch timeout; >15s pause triggers duplicate POSTs.",
+        },
+        {
+          severity: "medium",
+          tag: "Index Match",
+          finding:
+            "locked_until predicate in claimPendingDeliveries must match partial index or Postgres falls back to seq scan.",
+        },
+        {
+          severity: "low",
+          tag: "Poison Pill",
+          finding:
+            "attempt_count increments on claim; verify crashed workers burning an attempt is intended before dead-lettering.",
+        },
       ],
       files: [
         {
@@ -240,14 +211,14 @@ const PR_REVIEW_DATA: PrReviewData = {
         {
           id: "snip-claim-sql",
           filePath: "packages/webhooks/src/store/claim-deliveries.ts",
-          lineRange: "L28–L54",
-          caption: "Atomic batch claim using FOR UPDATE SKIP LOCKED with 45s lease window",
+          lineRange: "L28–L48",
+          caption: "Atomic batch claim with FOR UPDATE SKIP LOCKED and 45s lease window",
           githubUrl:
             "https://github.com/acme-labs/ledger-core/pull/482/files#diff-claim-deliveriesR28",
           lines: [
             {
               type: "hunk",
-              content: "@@ -0,0 +28,24 @@ export async function claimPendingDeliveries(",
+              content: "@@ -0,0 +28,21 @@ export async function claimPendingDeliveries(",
             },
             {
               type: "add",
@@ -357,24 +328,28 @@ const PR_REVIEW_DATA: PrReviewData = {
           ],
         },
       ],
-      reviewQuestions: [
-        "Is the 15s headroom between fetch timeout (30s) and lease duration (45s) sufficient under DB failover?",
-        "Should `status = 'dead_letter'` transition happen inside `markDeliveryFailed` when `attempt_count >= MAX_ATTEMPTS`?",
-      ],
     },
     {
       id: "path-backoff-signer",
       order: 2,
-      title: "Bounded Backoff, HTTP Timeout & Replay-Safe Signing",
+      title: "Backoff & Replay-Safe Signer",
       risk: "medium",
-      category: "runtime / http",
-      summary:
-        "Dispatches claimed rows with a strict 30s `AbortSignal.timeout`, treats 429 and 5xx as retryable while failing fast on 4xx (except 408/429), and re-signs each attempt with a fresh timestamp.",
-      whyItMatters:
-        "Misclassifying 4xx errors causes retry storms against broken tenant endpoints, while reusing stale signatures breaks receivers enforcing 5-minute replay windows.",
-      aiWatchouts: [
-        "Verify `Retry-After` header parsing caps tenant-supplied delays so a malicious endpoint cannot schedule a retry 10 years in the future.",
-        "Confirm response bodies are drained or cancelled (`res.body?.cancel()`) to prevent socket leaks in Node 22 undici.",
+      category: "P1 · HTTP",
+      intent:
+        "Retries 408/429/5xx with jittered backoff, fails fast on 4xx, and re-signs each attempt freshly.",
+      watchouts: [
+        {
+          severity: "high",
+          tag: "Retry Cap",
+          finding:
+            "parseRetryAfter in dispatch-http.ts must cap tenant delays so malicious headers cannot defer retries indefinitely.",
+        },
+        {
+          severity: "medium",
+          tag: "SSRF",
+          finding:
+            "Outbound fetch should set redirect: 'manual' and cancel res.body to prevent SSRF and socket leaks.",
+        },
       ],
       files: [
         {
@@ -398,14 +373,14 @@ const PR_REVIEW_DATA: PrReviewData = {
         {
           id: "snip-backoff",
           filePath: "packages/webhooks/src/worker/dispatch-http.ts",
-          lineRange: "L71–L96",
-          caption: "Retry classification and jittered exponential backoff calculation",
+          lineRange: "L71–L79",
+          caption: "Retry status classification and jittered exponential backoff",
           githubUrl:
             "https://github.com/acme-labs/ledger-core/pull/482/files#diff-dispatch-httpR71",
           lines: [
             {
               type: "hunk",
-              content: "@@ -68,12 +71,22 @@ export function computeNextRetryDelayMs(",
+              content: "@@ -68,12 +71,12 @@ export function computeBackoffMs(",
             },
             {
               type: "del",
@@ -473,22 +448,28 @@ const PR_REVIEW_DATA: PrReviewData = {
           ],
         },
       ],
-      reviewQuestions: [
-        "Should 3xx redirects be disabled (`redirect: 'manual'`) to prevent SSRF redirect chains?",
-      ],
     },
     {
       id: "path-migration",
       order: 3,
-      title: "Zero-Downtime Migration & Partial Index",
+      title: "Zero-Downtime Lease Migration",
       risk: "low",
-      category: "db / schema",
-      summary:
-        "Adds nullable `locked_until`, `idempotency_key`, and `attempt_count DEFAULT 0 NOT NULL` columns alongside a concurrent partial index scoped to pending deliveries.",
-      whyItMatters:
-        "Postgres 11+ handles `ADD COLUMN ... DEFAULT 0 NOT NULL` as metadata-only, so table rewrites are avoided, while the partial index keeps index bloat bounded as delivered rows age out.",
-      aiWatchouts: [
-        "Double-check that `idempotency_key` uniqueness is scoped per `(tenant_id, idempotency_key)` rather than globally across tenants.",
+      category: "P2 · Schema",
+      intent:
+        "Adds metadata-only lease columns and a concurrent partial index scoped to pending deliveries.",
+      watchouts: [
+        {
+          severity: "medium",
+          tag: "Tx Pragma",
+          finding:
+            "CREATE INDEX CONCURRENTLY fails inside transactions; confirm runner honors -- no-transaction pragma in prod.",
+        },
+        {
+          severity: "low",
+          tag: "Scope",
+          finding:
+            "idempotency_key uniqueness must be scoped per (tenant_id, idempotency_key) rather than globally.",
+        },
       ],
       files: [
         {
@@ -503,13 +484,13 @@ const PR_REVIEW_DATA: PrReviewData = {
         {
           id: "snip-migration",
           filePath: "packages/db/migrations/20260414_webhook_delivery_leases.sql",
-          lineRange: "L1–L16",
+          lineRange: "L1–L9",
           caption: "Metadata-only columns + concurrent partial index",
           githubUrl: "https://github.com/acme-labs/ledger-core/pull/482/files#diff-migrationR1",
           lines: [
             {
               type: "hunk",
-              content: "@@ -0,0 +1,16 @@",
+              content: "@@ -0,0 +1,9 @@",
             },
             {
               type: "add",
@@ -559,9 +540,6 @@ const PR_REVIEW_DATA: PrReviewData = {
           ],
         },
       ],
-      reviewQuestions: [
-        "Does the rollback script drop `idx_webhook_deliveries_claimable` concurrently as well?",
-      ],
     },
   ],
   lowPriorityFiles: [
@@ -599,12 +577,15 @@ const PR_REVIEW_DATA: PrReviewData = {
 
 const STANCES: readonly NoteStance[] = ["Note", "Question", "Blocker", "Nit"];
 const VERDICTS: readonly ReviewVerdict[] = ["Comment", "Approve", "Request Changes"];
-const COLLAPSE_LINE_THRESHOLD = 16;
+const COLLAPSE_LINE_THRESHOLD = 28;
+const ACTIVATION_OFFSET = 96;
+const BOTTOM_THRESHOLD = 24;
+const SCROLL_LOCK_MAX_MS = 800;
 
 function createDefaultPathState(): PathReviewState {
   return {
     reviewed: false,
-    checkedQuestions: [],
+    checkedWatchouts: [],
     note: "",
     stance: "Note",
   };
@@ -616,14 +597,14 @@ function buildInitialState(data: PrReviewData): PersistedReviewState {
     paths[path.id] = createDefaultPathState();
   }
   return {
-    version: 1,
+    version: 2,
     verdict: "Comment",
     paths,
   };
 }
 
 function getStorageKey(pr: PrMeta): string {
-  return `arti:pr-review:v1:${pr.url}@${pr.headSha}`;
+  return `arti:pr-review:v2:${pr.url}@${pr.headSha}`;
 }
 
 function probeLocalStorage(): boolean {
@@ -652,7 +633,7 @@ function loadPersistedState(
       return fallback;
     }
     const parsed = JSON.parse(raw) as Partial<PersistedReviewState>;
-    if (parsed.version !== 1 || typeof parsed.paths !== "object" || parsed.paths === null) {
+    if (parsed.version !== 2 || typeof parsed.paths !== "object" || parsed.paths === null) {
       return fallback;
     }
     const mergedPaths: Record<string, PathReviewState> = {};
@@ -661,8 +642,8 @@ function loadPersistedState(
       if (saved && typeof saved === "object") {
         mergedPaths[path.id] = {
           reviewed: Boolean(saved.reviewed),
-          checkedQuestions: Array.isArray(saved.checkedQuestions)
-            ? saved.checkedQuestions.filter((n): n is number => typeof n === "number")
+          checkedWatchouts: Array.isArray(saved.checkedWatchouts)
+            ? saved.checkedWatchouts.filter((n): n is number => typeof n === "number")
             : [],
           note: typeof saved.note === "string" ? saved.note : "",
           stance: STANCES.includes(saved.stance as NoteStance)
@@ -674,7 +655,7 @@ function loadPersistedState(
       }
     }
     return {
-      version: 1,
+      version: 2,
       verdict: VERDICTS.includes(parsed.verdict as ReviewVerdict)
         ? (parsed.verdict as ReviewVerdict)
         : "Comment",
@@ -695,6 +676,22 @@ function formatDateShort(iso: string): string {
     return iso;
   }
   return d.toISOString().slice(0, 10);
+}
+
+function fileBasename(filePath: string): string {
+  const parts = filePath.split("/");
+  return parts[parts.length - 1] || filePath;
+}
+
+function riskShortLabel(risk: RiskLevel): string {
+  switch (risk) {
+    case "high":
+      return "HIGH";
+    case "medium":
+      return "MED";
+    case "low":
+      return "LOW";
+  }
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -766,25 +763,28 @@ function generateReviewMarkdown(data: PrReviewData, state: PersistedReviewState)
     }
   }
 
-  const openQuestions: string[] = [];
+  const openWatchouts: string[] = [];
   for (const path of criticalPaths) {
-    const checked = new Set(state.paths[path.id]?.checkedQuestions ?? []);
-    path.reviewQuestions.forEach((q, idx) => {
-      if (!checked.has(idx)) {
-        openQuestions.push(`- [ ] (${formatOrder(path.order)} · ${path.title}) ${q}`);
+    const checked = new Set(state.paths[path.id]?.checkedWatchouts ?? []);
+    path.watchouts.forEach((w, idx) => {
+      if (w.checkable !== false && !checked.has(idx)) {
+        const prefix = w.severity === "high" ? "Blocker" : "Question";
+        openWatchouts.push(
+          `- [ ] **[${prefix} · ${w.tag}]** (${formatOrder(path.order)} · ${path.title}) ${w.finding}`,
+        );
       }
     });
   }
 
-  if (openQuestions.length > 0) {
-    lines.push("### Open Review Questions", "", ...openQuestions, "");
+  if (openWatchouts.length > 0) {
+    lines.push("### Open Questions & Blockers", "", ...openWatchouts, "");
   }
 
   lines.push("### Critical Path Checklist", "");
   for (const path of criticalPaths) {
     const done = state.paths[path.id]?.reviewed ? "x" : " ";
     lines.push(
-      `- [${done}] **${formatOrder(path.order)}. ${path.title}** (\`${path.risk}\` · \`${path.category}\`)`,
+      `- [${done}] **${formatOrder(path.order)}. ${path.title}** (\`${riskShortLabel(path.risk)}\` · \`${path.category}\`)`,
     );
   }
 
@@ -848,7 +848,7 @@ function DiffSnippetBlock({ snippet }: { snippet: DiffSnippet }) {
   const [collapsed, setCollapsed] = useState<boolean>(isLong);
   const [copied, setCopied] = useState<boolean>(false);
 
-  const visibleLines = collapsed ? snippet.lines.slice(0, 10) : snippet.lines;
+  const visibleLines = collapsed ? snippet.lines.slice(0, 12) : snippet.lines;
   const hiddenCount = snippet.lines.length - visibleLines.length;
 
   const handleCopySnippet = async () => {
@@ -874,10 +874,12 @@ function DiffSnippetBlock({ snippet }: { snippet: DiffSnippet }) {
 
   return (
     <div className="overflow-hidden rounded-[6px] border border-[#262626] bg-[#0A0A0A]">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262626] bg-[#111111] px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262626] bg-[#111111] px-3 py-1.5">
         <div className="flex min-w-0 items-center gap-2">
           <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#737373]" />
-          <span className="truncate font-mono text-[12px] text-[#F5F5F5]">{snippet.filePath}</span>
+          <span className="truncate font-mono text-[11.5px] text-[#F5F5F5]">
+            {snippet.filePath}
+          </span>
           {snippet.lineRange ? (
             <span className="shrink-0 rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-1.5 py-0.5 font-mono text-[10px] text-[#A3A3A3] tabular-nums">
               {snippet.lineRange}
@@ -888,13 +890,16 @@ function DiffSnippetBlock({ snippet }: { snippet: DiffSnippet }) {
           {isLong ? (
             <button
               type="button"
-              onClick={() => setCollapsed((prev) => !prev)}
-              className="inline-flex items-center gap-1 rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-2 py-1 text-[11px] text-[#A3A3A3] transition-colors hover:border-[#404040] hover:text-[#F5F5F5]"
+              onClick={(e) => {
+                e.stopPropagation();
+                setCollapsed((prev) => !prev);
+              }}
+              className="inline-flex items-center gap-1 rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-2 py-0.5 text-[11px] text-[#A3A3A3] transition-colors hover:border-[#404040] hover:text-[#F5F5F5]"
             >
               {collapsed ? (
                 <>
                   <ChevronRight className="h-3 w-3" />
-                  Expand ({snippet.lines.length} lines)
+                  Expand ({snippet.lines.length})
                 </>
               ) : (
                 <>
@@ -906,8 +911,11 @@ function DiffSnippetBlock({ snippet }: { snippet: DiffSnippet }) {
           ) : null}
           <button
             type="button"
-            onClick={handleCopySnippet}
-            className="inline-flex items-center gap-1 rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-2 py-1 text-[11px] text-[#A3A3A3] transition-colors hover:border-[#404040] hover:text-[#F5F5F5]"
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleCopySnippet();
+            }}
+            className="inline-flex items-center gap-1 rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-2 py-0.5 text-[11px] text-[#A3A3A3] transition-colors hover:border-[#404040] hover:text-[#F5F5F5]"
           >
             {copied ? (
               <>
@@ -925,22 +933,23 @@ function DiffSnippetBlock({ snippet }: { snippet: DiffSnippet }) {
             href={snippet.githubUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-2 py-1 text-[11px] text-[#D4D4D4] transition-colors hover:border-[#404040] hover:text-[#F5F5F5]"
+            onClick={(e) => e.stopPropagation()}
+            className="inline-flex items-center gap-0.5 rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-2 py-0.5 text-[11px] text-[#D4D4D4] transition-colors hover:border-[#404040] hover:text-[#F5F5F5]"
           >
-            View on GitHub
+            GitHub
             <ArrowUpRight className="h-3 w-3" />
           </a>
         </div>
       </div>
 
       {snippet.caption ? (
-        <div className="border-b border-[#262626] bg-[#0D0D0D] px-3 py-1.5 text-[12px] text-[#A3A3A3]">
+        <div className="border-b border-[#262626] bg-[#0D0D0D] px-3 py-1 text-[11.5px] text-[#A3A3A3]">
           {snippet.caption}
         </div>
       ) : null}
 
       <div className="overflow-x-auto">
-        <table className="w-full border-collapse font-mono text-[12px] leading-[1.55]">
+        <table className="w-full border-collapse font-mono text-[12px] leading-[1.45]">
           <tbody>
             {visibleLines.map((line, idx) => {
               const rowBg =
@@ -979,18 +988,18 @@ function DiffSnippetBlock({ snippet }: { snippet: DiffSnippet }) {
                   key={`${snippet.id}-${idx}-${line.oldLine ?? "x"}-${line.newLine ?? "x"}`}
                   className={rowBg}
                 >
-                  <td className="w-10 select-none border-r border-[#1F1F1F] px-2 py-0.5 text-right text-[11px] text-[#525252] tabular-nums">
+                  <td className="w-9 select-none border-r border-[#1F1F1F] px-1.5 py-0.5 text-right text-[11px] text-[#525252] tabular-nums">
                     {line.type === "hunk" ? "…" : (line.oldLine ?? "")}
                   </td>
-                  <td className="w-10 select-none border-r border-[#1F1F1F] px-2 py-0.5 text-right text-[11px] text-[#525252] tabular-nums">
+                  <td className="w-9 select-none border-r border-[#1F1F1F] px-1.5 py-0.5 text-right text-[11px] text-[#525252] tabular-nums">
                     {line.type === "hunk" ? "…" : (line.newLine ?? "")}
                   </td>
                   <td
-                    className={`w-6 select-none px-1.5 py-0.5 text-center font-semibold ${markerColor}`}
+                    className={`w-5 select-none px-1 py-0.5 text-center font-semibold ${markerColor}`}
                   >
                     {marker}
                   </td>
-                  <td className={`whitespace-pre pr-4 py-0.5 ${textColor}`}>{line.content}</td>
+                  <td className={`whitespace-pre pr-3 py-0.5 ${textColor}`}>{line.content}</td>
                 </tr>
               );
             })}
@@ -1001,7 +1010,10 @@ function DiffSnippetBlock({ snippet }: { snippet: DiffSnippet }) {
       {collapsed && hiddenCount > 0 ? (
         <button
           type="button"
-          onClick={() => setCollapsed(false)}
+          onClick={(e) => {
+            e.stopPropagation();
+            setCollapsed(false);
+          }}
           className="flex w-full items-center justify-center gap-1.5 border-t border-[#262626] bg-[#111111] py-1.5 text-[11px] text-[#A3A3A3] transition-colors hover:bg-[#171717] hover:text-[#F5F5F5]"
         >
           <ChevronDown className="h-3.5 w-3.5" />
@@ -1024,6 +1036,7 @@ interface SidebarContentProps {
   reviewedCount: number;
   unreviewedCount: number;
   highRiskCount: number;
+  onRegisterItemRef?: (id: string, el: HTMLButtonElement | null) => void;
 }
 
 function SidebarContent({
@@ -1038,6 +1051,7 @@ function SidebarContent({
   reviewedCount,
   unreviewedCount,
   highRiskCount,
+  onRegisterItemRef,
 }: SidebarContentProps) {
   const total = paths.length;
   const pct = total === 0 ? 0 : Math.round((reviewedCount / total) * 100);
@@ -1045,30 +1059,30 @@ function SidebarContent({
   return (
     <div className="flex h-full flex-col">
       {/* Progress Header */}
-      <div className="border-b border-[#262626] p-4">
+      <div className="border-b border-[#262626] p-3">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]">
-            Walkthrough Progress
+          <span className="text-[10.5px] font-medium uppercase tracking-[0.08em] text-[#737373]">
+            Walkthrough
           </span>
           <span className="rounded-[4px] border border-[#262626] bg-[#111111] px-1.5 py-0.5 text-[10px] text-[#A3A3A3]">
-            {storageAvailable ? "Saved locally" : "Session only"}
+            {storageAvailable ? "Saved" : "Session"}
           </span>
         </div>
-        <div className="mt-2 flex items-baseline justify-between">
-          <span className="text-[15px] font-medium text-[#F5F5F5] tabular-nums">
+        <div className="mt-1.5 flex items-baseline justify-between">
+          <span className="text-[14px] font-medium text-[#F5F5F5] tabular-nums">
             {reviewedCount} / {total} reviewed
           </span>
-          <span className="font-mono text-[12px] text-[#A3A3A3] tabular-nums">{pct}%</span>
+          <span className="font-mono text-[11px] text-[#A3A3A3] tabular-nums">{pct}%</span>
         </div>
-        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-[4px] bg-[#1A1A1A]">
+        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-[4px] bg-[#1A1A1A]">
           <div
-            className="h-full rounded-[4px] bg-[#F5F5F5] transition-all duration-200"
+            className="h-full rounded-[4px] bg-emerald-400 transition-all duration-200"
             style={{ width: `${pct}%` }}
           />
         </div>
 
         {/* Filter Segmented Control */}
-        <div className="mt-3 grid grid-cols-3 gap-1 rounded-[6px] border border-[#262626] bg-[#000000] p-1">
+        <div className="mt-2.5 grid grid-cols-3 gap-1 rounded-[6px] border border-[#262626] bg-[#000000] p-1">
           {(
             [
               { id: "all", label: "All", count: total },
@@ -1082,7 +1096,7 @@ function SidebarContent({
                 key={tab.id}
                 type="button"
                 onClick={() => onFilterChange(tab.id)}
-                className={`flex items-center justify-center gap-1 rounded-[4px] px-1.5 py-1 text-[11px] font-medium transition-colors ${
+                className={`flex items-center justify-center gap-1 rounded-[4px] px-1 py-1 text-[11px] font-medium transition-colors ${
                   active
                     ? "bg-[#1C1C1C] text-[#F5F5F5] shadow-[inset_0_0_0_1px_#404040]"
                     : "text-[#737373] hover:text-[#D4D4D4]"
@@ -1098,42 +1112,68 @@ function SidebarContent({
         </div>
       </div>
 
-      {/* Section Index */}
-      <nav aria-label="Critical path index" className="flex-1 overflow-y-auto p-2">
+      {/* Section Index with 3-State Walked Rail */}
+      <nav aria-label="Critical path index" className="flex-1 overflow-y-auto px-2 py-2.5">
         {filteredPaths.length === 0 ? (
           <div className="rounded-[6px] border border-dashed border-[#262626] px-3 py-6 text-center text-[12px] text-[#737373]">
             No paths match this filter.
           </div>
         ) : (
-          <ul className="space-y-1">
+          <ul className="relative space-y-1 pl-2.5 before:absolute before:bottom-1.5 before:left-1 before:top-1.5 before:w-px before:bg-[#262626]">
             {filteredPaths.map((path) => {
               const pState = pathStates[path.id];
               const reviewed = Boolean(pState?.reviewed);
               const hasNote = Boolean(pState?.note.trim());
               const isActive = activePathId === path.id;
 
+              const buttonStateClass =
+                isActive && reviewed
+                  ? "border-emerald-500/40 bg-[#161C19] text-[#F5F5F5]"
+                  : isActive
+                    ? "border-[#404040] bg-[#1A1A1A] text-[#F5F5F5]"
+                    : reviewed
+                      ? "border-transparent bg-transparent text-[#A3A3A3] hover:border-[#262626] hover:bg-[#111111]"
+                      : "border-transparent bg-transparent text-[#D4D4D4] hover:border-[#262626] hover:bg-[#111111]";
+
+              const railIndicatorClass =
+                isActive && reviewed
+                  ? "bg-emerald-400"
+                  : isActive
+                    ? "bg-[#F5F5F5]"
+                    : reviewed
+                      ? "bg-emerald-500/35"
+                      : "bg-transparent";
+
               return (
-                <li key={path.id}>
+                <li key={path.id} className="relative">
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute -left-[7px] bottom-1 top-1 w-[2px] rounded-full transition-colors ${railIndicatorClass}`}
+                  />
                   <button
+                    ref={(el) => {
+                      onRegisterItemRef?.(path.id, el);
+                    }}
                     type="button"
+                    aria-current={isActive ? "location" : undefined}
                     onClick={() => onSelectPath(path.id)}
-                    className={`group flex w-full items-center gap-2 rounded-[4px] border px-2.5 py-2 text-left transition-colors ${
-                      isActive
-                        ? "border-[#404040] bg-[#161616] text-[#F5F5F5]"
-                        : "border-transparent bg-transparent text-[#D4D4D4] hover:border-[#262626] hover:bg-[#111111]"
-                    }`}
+                    className={`group flex w-full items-center gap-1.5 rounded-[4px] border px-2 py-1.5 text-left transition-colors ${buttonStateClass}`}
                   >
-                    <span className="font-mono text-[11px] text-[#737373] tabular-nums">
+                    <span className="font-mono text-[10.5px] text-[#737373] tabular-nums">
                       {formatOrder(path.order)}
                     </span>
                     {reviewed ? (
                       <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                     ) : (
-                      <Circle className="h-3.5 w-3.5 shrink-0 text-[#404040] group-hover:text-[#737373]" />
+                      <Circle
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          isActive ? "text-[#A3A3A3]" : "text-[#404040] group-hover:text-[#737373]"
+                        }`}
+                      />
                     )}
                     <span
                       className={`min-w-0 flex-1 truncate text-[12px] ${
-                        reviewed ? "text-[#A3A3A3]" : "text-[#F5F5F5]"
+                        reviewed && !isActive ? "text-[#737373]" : "text-[#F5F5F5]"
                       }`}
                     >
                       {path.title}
@@ -1145,7 +1185,7 @@ function SidebarContent({
                       />
                     ) : null}
                     <span
-                      className={`h-2 w-2 shrink-0 rounded-full ${riskDotClass(path.risk)}`}
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${riskDotClass(path.risk)}`}
                       title={`${path.risk} risk`}
                     />
                   </button>
@@ -1157,8 +1197,8 @@ function SidebarContent({
       </nav>
 
       {/* Keyboard Hint Strip */}
-      <div className="border-t border-[#262626] bg-[#080808] px-3 py-2.5">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[10px] text-[#737373]">
+      <div className="border-t border-[#262626] bg-[#080808] px-3 py-2">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 font-mono text-[10px] text-[#737373]">
           <span>
             <kbd className="rounded-[3px] border border-[#262626] bg-[#111111] px-1 py-0.5 text-[#D4D4D4]">
               j/k
@@ -1170,7 +1210,7 @@ function SidebarContent({
             <kbd className="rounded-[3px] border border-[#262626] bg-[#111111] px-1 py-0.5 text-[#D4D4D4]">
               r
             </kbd>{" "}
-            review
+            rev
           </span>
           <span>·</span>
           <span>
@@ -1217,6 +1257,8 @@ export default function App() {
   );
   const [filter, setFilter] = useState<FilterMode>("all");
   const [activePathId, setActivePathId] = useState<string | null>(sortedPaths[0]?.id ?? null);
+  const [expandedReviewedIds, setExpandedReviewedIds] = useState<Set<string>>(() => new Set());
+  const [openNoteIds, setOpenNoteIds] = useState<Set<string>>(() => new Set());
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState<boolean>(false);
   const [exportModalOpen, setExportModalOpen] = useState<boolean>(false);
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState<boolean>(false);
@@ -1225,6 +1267,20 @@ export default function App() {
 
   const cardRefs = useRef<Record<string, HTMLElement | null>>({});
   const noteRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
+  const sidebarItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const programmaticScrollLockRef = useRef<{ targetId: string; timeoutId: number } | null>(null);
+
+  const registerSidebarItemRef = useCallback((id: string, el: HTMLButtonElement | null) => {
+    sidebarItemRefs.current[id] = el;
+  }, []);
+
+  const clearScrollLock = useCallback(() => {
+    const current = programmaticScrollLockRef.current;
+    if (current) {
+      window.clearTimeout(current.timeoutId);
+      programmaticScrollLockRef.current = null;
+    }
+  }, []);
 
   // Persist review state safely
   useEffect(() => {
@@ -1258,14 +1314,113 @@ export default function App() {
     return sortedPaths;
   }, [filter, sortedPaths, reviewState.paths]);
 
-  const scrollToPath = useCallback((id: string) => {
-    setActivePathId(id);
-    setMobileDrawerOpen(false);
-    const el = cardRefs.current[id];
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
+  const scrollToPath = useCallback(
+    (id: string) => {
+      clearScrollLock();
+      const timeoutId = window.setTimeout(() => {
+        programmaticScrollLockRef.current = null;
+      }, SCROLL_LOCK_MAX_MS);
+      programmaticScrollLockRef.current = { targetId: id, timeoutId };
+
+      setActivePathId(id);
+      setMobileDrawerOpen(false);
+      const el = cardRefs.current[id];
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    },
+    [clearScrollLock],
+  );
+
+  // Automatic scroll-spy with rAF throttling and programmatic scroll lock
+  useEffect(() => {
+    let rafId: number | null = null;
+
+    const computeActivePath = () => {
+      rafId = null;
+      if (filteredPaths.length === 0) {
+        return;
+      }
+
+      const lock = programmaticScrollLockRef.current;
+      if (lock) {
+        const targetEl = cardRefs.current[lock.targetId];
+        if (targetEl && Math.abs(targetEl.getBoundingClientRect().top - 64) < 12) {
+          clearScrollLock();
+        } else {
+          return;
+        }
+      }
+
+      const atBottom =
+        window.scrollY > 0 &&
+        window.innerHeight + window.scrollY >=
+          document.documentElement.scrollHeight - BOTTOM_THRESHOLD;
+
+      let nextId: string | null = null;
+      if (atBottom) {
+        nextId = filteredPaths[filteredPaths.length - 1]?.id ?? null;
+      } else {
+        for (const path of filteredPaths) {
+          const el = cardRefs.current[path.id];
+          if (!el) {
+            continue;
+          }
+          if (el.getBoundingClientRect().top <= ACTIVATION_OFFSET) {
+            nextId = path.id;
+          } else {
+            break;
+          }
+        }
+        if (!nextId) {
+          nextId = filteredPaths[0]?.id ?? null;
+        }
+      }
+
+      if (nextId) {
+        setActivePathId((prev) => (prev === nextId ? prev : nextId));
+      }
+    };
+
+    const scheduleUpdate = () => {
+      if (rafId !== null) {
+        return;
+      }
+      rafId = window.requestAnimationFrame(computeActivePath);
+    };
+
+    window.addEventListener("scroll", scheduleUpdate, { passive: true });
+    window.addEventListener("resize", scheduleUpdate, { passive: true });
+    window.addEventListener("scrollend", clearScrollLock, { passive: true });
+    window.addEventListener("wheel", clearScrollLock, { passive: true });
+    window.addEventListener("touchstart", clearScrollLock, { passive: true });
+    window.addEventListener("pointerdown", clearScrollLock, { passive: true });
+
+    scheduleUpdate();
+
+    return () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+      clearScrollLock();
+      window.removeEventListener("scroll", scheduleUpdate);
+      window.removeEventListener("resize", scheduleUpdate);
+      window.removeEventListener("scrollend", clearScrollLock);
+      window.removeEventListener("wheel", clearScrollLock);
+      window.removeEventListener("touchstart", clearScrollLock);
+      window.removeEventListener("pointerdown", clearScrollLock);
+    };
+  }, [filteredPaths, clearScrollLock]);
+
+  // Keep active sidebar button scrolled into view
+  useEffect(() => {
+    if (activePathId) {
+      sidebarItemRefs.current[activePathId]?.scrollIntoView({
+        block: "nearest",
+        behavior: "smooth",
+      });
     }
-  }, []);
+  }, [activePathId]);
 
   const toggleReviewed = useCallback((id: string) => {
     setReviewState((prev) => {
@@ -1278,20 +1433,66 @@ export default function App() {
         },
       };
     });
+    setExpandedReviewedIds((prev) => {
+      if (!prev.has(id)) {
+        return prev;
+      }
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
   }, []);
 
-  const toggleQuestion = useCallback((pathId: string, qIndex: number) => {
+  const toggleReviewedExpansion = useCallback((id: string) => {
+    setExpandedReviewedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }, []);
+
+  const openAndFocusNote = useCallback((id: string) => {
+    setExpandedReviewedIds((prev) => {
+      if (prev.has(id)) {
+        return prev;
+      }
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+    setOpenNoteIds((prev) => {
+      if (prev.has(id)) {
+        return prev;
+      }
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+    window.requestAnimationFrame(() => {
+      const textarea = noteRefs.current[id];
+      if (textarea) {
+        textarea.scrollIntoView({ behavior: "smooth", block: "center" });
+        textarea.focus();
+      }
+    });
+  }, []);
+
+  const toggleWatchout = useCallback((pathId: string, wIndex: number) => {
     setReviewState((prev) => {
       const current = prev.paths[pathId] ?? createDefaultPathState();
-      const exists = current.checkedQuestions.includes(qIndex);
+      const exists = current.checkedWatchouts.includes(wIndex);
       const nextChecked = exists
-        ? current.checkedQuestions.filter((i) => i !== qIndex)
-        : [...current.checkedQuestions, qIndex];
+        ? current.checkedWatchouts.filter((i) => i !== wIndex)
+        : [...current.checkedWatchouts, wIndex];
       return {
         ...prev,
         paths: {
           ...prev.paths,
-          [pathId]: { ...current, checkedQuestions: nextChecked },
+          [pathId]: { ...current, checkedWatchouts: nextChecked },
         },
       };
     });
@@ -1414,19 +1615,15 @@ export default function App() {
 
       if (key === "n") {
         event.preventDefault();
-        const textarea = noteRefs.current[targetId];
-        if (textarea) {
-          textarea.scrollIntoView({ behavior: "smooth", block: "center" });
-          textarea.focus();
-        }
+        openAndFocusNote(targetId);
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [activePathId, data.pr.url, filteredPaths, scrollToPath, toggleReviewed]);
+  }, [activePathId, data.pr.url, filteredPaths, openAndFocusNote, scrollToPath, toggleReviewed]);
 
-  const { pr, executiveSummary, architectureCallouts, lowPriorityFiles } = data;
+  const { pr, overview, lowPriorityFiles } = data;
   const shortSha = pr.headSha.slice(0, 7);
 
   return (
@@ -1506,8 +1703,8 @@ export default function App() {
             onClick={() => setMobileDrawerOpen(false)}
             className="fixed inset-0 bg-black/75 backdrop-blur-[2px]"
           />
-          <aside className="relative z-10 flex h-full w-72 max-w-[85vw] flex-col border-r border-[#262626] bg-[#0A0A0A]">
-            <div className="flex h-12 items-center justify-between border-b border-[#262626] px-4">
+          <aside className="relative z-10 flex h-full w-64 max-w-[85vw] flex-col border-r border-[#262626] bg-[#0A0A0A]">
+            <div className="flex h-12 items-center justify-between border-b border-[#262626] px-3">
               <span className="text-[12px] font-medium text-[#F5F5F5]">Walkthrough Index</span>
               <button
                 type="button"
@@ -1537,10 +1734,10 @@ export default function App() {
         </div>
       ) : null}
 
-      {/* Main Layout */}
-      <div className="mx-auto flex w-full max-w-[1440px]">
+      {/* Main Full-Bleed Layout */}
+      <div className="flex w-full">
         {/* Sticky Desktop Left Sidebar */}
-        <aside className="sticky top-12 hidden h-[calc(100vh-3rem)] w-72 shrink-0 border-r border-[#262626] bg-[#0A0A0A] lg:block">
+        <aside className="sticky top-12 hidden h-[calc(100vh-3rem)] w-60 shrink-0 border-r border-[#262626] bg-[#0A0A0A] lg:block xl:w-64">
           <SidebarContent
             paths={sortedPaths}
             filteredPaths={filteredPaths}
@@ -1553,185 +1750,100 @@ export default function App() {
             reviewedCount={reviewedCount}
             unreviewedCount={unreviewedCount}
             highRiskCount={highRiskCount}
+            onRegisterItemRef={registerSidebarItemRef}
           />
         </aside>
 
         {/* Main Walkthrough Column */}
-        <main className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8">
-          <div className="mx-auto max-w-4xl space-y-6">
-            {/* PR Header & Executive Summary */}
-            <section className="rounded-[6px] border border-[#262626] bg-[#111111] p-5 sm:p-6">
-              <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                <span className="inline-flex items-center gap-1 rounded-[4px] border border-[#404040] bg-[#1A1A1A] px-2 py-0.5 font-mono uppercase tracking-[0.06em] text-[#F5F5F5]">
-                  {pr.state}
-                </span>
-                {pr.ciStatus ? (
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-[4px] border px-2 py-0.5 font-mono uppercase tracking-[0.06em] ${
-                      pr.ciStatus === "passing"
-                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                        : pr.ciStatus === "failing"
-                          ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
-                          : "border-[#262626] bg-[#0A0A0A] text-[#A3A3A3]"
-                    }`}
-                  >
-                    CI {pr.ciStatus}
+        <main className="min-w-0 flex-1 px-3 py-4 sm:px-4 lg:px-5 xl:px-6">
+          <div className="mx-auto w-full max-w-[1360px] space-y-3.5">
+            {/* Compact 1-Banner PR Header (~110px) */}
+            <section className="rounded-[6px] border border-[#262626] bg-[#111111] p-3.5 sm:p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-mono font-semibold text-[#F5F5F5] tabular-nums">
+                    #{pr.number}
                   </span>
-                ) : null}
-                <span className="inline-flex items-center gap-1 rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-2 py-0.5 font-mono text-[#A3A3A3]">
-                  <GitBranch className="h-3 w-3 text-[#737373]" />
-                  <span className="text-[#D4D4D4]">{pr.baseBranch}</span>
-                  <span className="text-[#737373]">←</span>
-                  <span className="text-[#F5F5F5]">{pr.headBranch}</span>
-                </span>
-                <span className="text-[#737373]">
-                  by <span className="text-[#D4D4D4]">@{pr.author}</span> ·{" "}
-                  <span className="tabular-nums">{formatDateShort(pr.createdAt)}</span>
-                </span>
-              </div>
+                  <span className="rounded-[4px] border border-[#404040] bg-[#1A1A1A] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.06em] text-[#F5F5F5]">
+                    {pr.state}
+                  </span>
+                  {pr.ciStatus ? (
+                    <span
+                      className={`rounded-[4px] border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.06em] ${
+                        pr.ciStatus === "passing"
+                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                          : pr.ciStatus === "failing"
+                            ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                            : "border-[#262626] bg-[#0A0A0A] text-[#A3A3A3]"
+                      }`}
+                    >
+                      CI {pr.ciStatus}
+                    </span>
+                  ) : null}
+                  <span className="inline-flex items-center gap-1 rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-1.5 py-0.5 font-mono text-[#A3A3A3]">
+                    <GitBranch className="h-3 w-3 text-[#737373]" />
+                    <span className="text-[#D4D4D4]">{pr.baseBranch}</span>
+                    <span className="text-[#737373]">←</span>
+                    <span className="text-[#F5F5F5]">{pr.headBranch}</span>
+                  </span>
+                  <span className="text-[#737373]">
+                    @{pr.author} ·{" "}
+                    <span className="tabular-nums">{formatDateShort(pr.createdAt)}</span>
+                  </span>
+                </div>
 
-              <h1 className="mt-3 text-[20px] font-semibold leading-snug tracking-[-0.015em] text-[#F5F5F5] sm:text-[22px]">
-                {pr.title}
-              </h1>
-
-              {/* Stats & Labels Row */}
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-y border-[#262626] py-3">
-                <div className="flex flex-wrap items-center gap-4 font-mono text-[12px] tabular-nums">
+                <div className="flex flex-wrap items-center gap-2.5 font-mono text-[11px] tabular-nums">
                   <span className="text-[#A3A3A3]">
                     <strong className="font-medium text-[#F5F5F5]">{pr.stats.filesChanged}</strong>{" "}
                     files
                   </span>
                   <span className="inline-flex items-center gap-1 text-[#A3A3A3]">
-                    <GitCommitHorizontal className="h-3.5 w-3.5 text-[#737373]" />
-                    <strong className="font-medium text-[#F5F5F5]">{pr.stats.commits}</strong>{" "}
-                    commits
+                    <GitCommitHorizontal className="h-3 w-3 text-[#737373]" />
+                    <strong className="font-medium text-[#F5F5F5]">{pr.stats.commits}</strong>
                   </span>
                   <span className="text-emerald-400">+{pr.stats.additions}</span>
                   <span className="text-rose-400">-{pr.stats.deletions}</span>
                 </div>
-                {pr.labels && pr.labels.length > 0 ? (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {pr.labels.map((label) => (
-                      <span
-                        key={label}
-                        className="rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-2 py-0.5 font-mono text-[11px] text-[#A3A3A3]"
-                      >
-                        {label}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
               </div>
 
-              {/* Executive Summary */}
-              <div className="mt-4 space-y-4">
-                <div>
-                  <h2 className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]">
-                    TL;DR
-                  </h2>
-                  <p className="mt-1.5 text-[14px] leading-relaxed text-[#F5F5F5]">
-                    {executiveSummary.tldr}
-                  </p>
-                </div>
+              <h1 className="mt-1.5 text-[16px] font-semibold leading-snug tracking-[-0.015em] text-[#F5F5F5] sm:text-[17px]">
+                {pr.title}
+              </h1>
 
-                <div className="rounded-[6px] border border-[#262626] bg-[#0A0A0A] p-3.5">
-                  <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-[#A3A3A3]">
-                    <Sparkles className="h-3.5 w-3.5 text-[#F5F5F5]" />
-                    Recommended Review Focus
-                  </div>
-                  <p className="mt-1.5 text-[13px] leading-relaxed text-[#D4D4D4]">
-                    {executiveSummary.recommendedFocus}
-                  </p>
-                </div>
+              <p className="mt-1 text-[13px] leading-snug text-[#D4D4D4]">{overview.tldr}</p>
 
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <h3 className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]">
-                      Key Changes
-                    </h3>
-                    <ul className="mt-2 space-y-1.5 text-[13px] leading-relaxed text-[#D4D4D4]">
-                      {executiveSummary.keyChanges.map((item) => (
-                        <li key={item} className="flex items-start gap-2">
-                          <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[#737373]" />
-                          <span>{item}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  {executiveSummary.nonGoals && executiveSummary.nonGoals.length > 0 ? (
-                    <div>
-                      <h3 className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]">
-                        Explicit Non-Goals
-                      </h3>
-                      <ul className="mt-2 space-y-1.5 text-[13px] leading-relaxed text-[#A3A3A3]">
-                        {executiveSummary.nonGoals.map((item) => (
-                          <li key={item} className="flex items-start gap-2">
-                            <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[#404040]" />
-                            <span>{item}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  ) : null}
-                </div>
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[#A3A3A3]">
+                <span>
+                  <span className="font-mono text-[10.5px] uppercase tracking-[0.06em] text-[#737373]">
+                    Blast radius:{" "}
+                  </span>
+                  <span className="text-[#D4D4D4]">{overview.blastRadius}</span>
+                </span>
+                {overview.verdictHint ? (
+                  <>
+                    <span className="text-[#404040]">·</span>
+                    <span>
+                      <span className="font-mono text-[10.5px] uppercase tracking-[0.06em] text-[#737373]">
+                        Focus:{" "}
+                      </span>
+                      <span className="text-[#D4D4D4]">{overview.verdictHint}</span>
+                    </span>
+                  </>
+                ) : null}
               </div>
             </section>
 
-            {/* Architecture & Blast-Radius Callouts */}
-            {architectureCallouts.length > 0 ? (
-              <section aria-labelledby="arch-callouts-heading" className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <h2
-                    id="arch-callouts-heading"
-                    className="flex items-center gap-2 text-[12px] font-medium uppercase tracking-[0.08em] text-[#A3A3A3]"
-                  >
-                    <Layers className="h-3.5 w-3.5 text-[#737373]" />
-                    Architecture &amp; Blast-Radius Callouts
-                  </h2>
-                  <span className="font-mono text-[11px] text-[#737373] tabular-nums">
-                    {architectureCallouts.length} callouts
-                  </span>
-                </div>
-                <div className="grid gap-3 md:grid-cols-3">
-                  {architectureCallouts.map((callout) => (
-                    <div
-                      key={callout.id}
-                      className="flex flex-col rounded-[6px] border border-[#262626] bg-[#111111] p-4"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-mono text-[11px] text-[#737373]">
-                          {callout.scope}
-                        </span>
-                        <span
-                          className={`shrink-0 rounded-[4px] border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.05em] ${riskPillClasses(callout.severity)}`}
-                        >
-                          {callout.severity}
-                        </span>
-                      </div>
-                      <h3 className="mt-2 text-[13px] font-medium text-[#F5F5F5]">
-                        {callout.title}
-                      </h3>
-                      <p className="mt-1.5 text-[12px] leading-relaxed text-[#A3A3A3]">
-                        {callout.detail}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            ) : null}
-
             {/* Ordered Critical Path Cards */}
-            <section aria-labelledby="critical-paths-heading" className="space-y-4">
-              <div className="flex items-center justify-between">
+            <section aria-labelledby="critical-paths-heading" className="space-y-3.5">
+              <div className="flex items-center justify-between px-0.5">
                 <h2
                   id="critical-paths-heading"
-                  className="text-[12px] font-medium uppercase tracking-[0.08em] text-[#A3A3A3]"
+                  className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]"
                 >
                   Critical Walkthrough Paths
                 </h2>
                 <span className="font-mono text-[11px] text-[#737373] tabular-nums">
-                  Showing {filteredPaths.length} of {sortedPaths.length}
+                  {filteredPaths.length} of {sortedPaths.length}
                 </span>
               </div>
 
@@ -1752,6 +1864,8 @@ export default function App() {
                 filteredPaths.map((path) => {
                   const pState = reviewState.paths[path.id] ?? createDefaultPathState();
                   const isActive = activePathId === path.id;
+                  const isCollapsedReviewed = pState.reviewed && !expandedReviewedIds.has(path.id);
+                  const noteOpen = openNoteIds.has(path.id) || pState.note.length > 0;
 
                   return (
                     <article
@@ -1766,216 +1880,304 @@ export default function App() {
                           setActivePathId(path.id);
                         }
                       }}
-                      className={`scroll-mt-16 rounded-[6px] border bg-[#111111] transition-colors ${
-                        isActive ? "border-[#525252]" : "border-[#262626]"
+                      className={`scroll-mt-16 overflow-hidden rounded-[6px] border transition-colors ${
+                        isCollapsedReviewed ? "bg-[#0E1411]" : "bg-[#111111]"
+                      } ${
+                        isActive
+                          ? "border-[#525252] shadow-[inset_2px_0_0_0_#F5F5F5]"
+                          : isCollapsedReviewed
+                            ? "border-emerald-500/25"
+                            : "border-[#262626]"
                       }`}
                     >
-                      {/* Card Header */}
-                      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#262626] px-5 py-4">
-                        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-                          <span className="rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-2 py-0.5 font-mono text-[12px] font-medium text-[#F5F5F5] tabular-nums">
-                            {formatOrder(path.order)}
-                          </span>
-                          <h3 className="text-[15px] font-semibold text-[#F5F5F5]">{path.title}</h3>
-                          <span
-                            className={`rounded-[4px] border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.06em] ${riskPillClasses(path.risk)}`}
+                      {isCollapsedReviewed ? (
+                        /* Collapsed Reviewed Summary Bar */
+                        <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setActivePathId(path.id);
+                              toggleReviewedExpansion(path.id);
+                            }}
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
                           >
-                            {path.risk} risk
-                          </span>
-                          <span className="rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-1.5 py-0.5 font-mono text-[11px] text-[#737373]">
-                            {path.category}
-                          </span>
+                            <ChevronRight className="h-4 w-4 shrink-0 text-emerald-400/80" />
+                            <span className="rounded-[4px] border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-emerald-300 tabular-nums">
+                              {formatOrder(path.order)}
+                            </span>
+                            <h3 className="truncate text-[14px] font-medium text-[#D4D4D4]">
+                              {path.title}
+                            </h3>
+                            <span
+                              className={`hidden shrink-0 rounded-[4px] border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.06em] sm:inline-block ${riskPillClasses(path.risk)}`}
+                            >
+                              {riskShortLabel(path.risk)}
+                            </span>
+                            <span className="hidden shrink-0 rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-1.5 py-0.5 font-mono text-[10.5px] text-[#737373] md:inline-block">
+                              {path.category}
+                            </span>
+                            {pState.note.trim() ? (
+                              <span className="inline-flex shrink-0 items-center gap-1 rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-1.5 py-0.5 text-[10.5px] text-[#A3A3A3]">
+                                <MessageSquare className="h-3 w-3" />
+                                {pState.stance}
+                              </span>
+                            ) : null}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleReviewed(path.id);
+                            }}
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-[4px] border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[12px] font-medium text-emerald-200 transition-colors hover:bg-emerald-500/20"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                            Reviewed
+                          </button>
                         </div>
-
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleReviewed(path.id);
-                          }}
-                          className={`inline-flex shrink-0 items-center gap-1.5 rounded-[4px] border px-3 py-1.5 text-[12px] font-medium transition-colors ${
-                            pState.reviewed
-                              ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/20"
-                              : "border-[#404040] bg-[#0A0A0A] text-[#D4D4D4] hover:border-[#737373] hover:text-[#F5F5F5]"
-                          }`}
-                        >
-                          {pState.reviewed ? (
-                            <>
-                              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                              Reviewed
-                            </>
-                          ) : (
-                            <>
-                              <Circle className="h-3.5 w-3.5 text-[#737373]" />
-                              Mark Reviewed
-                            </>
-                          )}
-                        </button>
-                      </div>
-
-                      {/* Card Body */}
-                      <div className="space-y-5 p-5">
-                        {/* What Changed & Why It Matters */}
-                        <div className="grid gap-4 md:grid-cols-2">
-                          <div>
-                            <h4 className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]">
-                              What Changed
-                            </h4>
-                            <p className="mt-1.5 text-[13px] leading-relaxed text-[#D4D4D4]">
-                              {path.summary}
-                            </p>
-                          </div>
-                          <div>
-                            <h4 className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]">
-                              Why It Matters
-                            </h4>
-                            <p className="mt-1.5 text-[13px] leading-relaxed text-[#D4D4D4]">
-                              {path.whyItMatters}
-                            </p>
-                          </div>
-                        </div>
-
-                        {/* AI Watch-outs */}
-                        {path.aiWatchouts.length > 0 ? (
-                          <div className="rounded-[6px] border border-[#262626] bg-[#0A0A0A] p-3.5">
-                            <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-[#F5F5F5]">
-                              <ShieldAlert className="h-3.5 w-3.5 text-amber-400" />
-                              AI Watch-outs
-                            </div>
-                            <ul className="mt-2 space-y-1.5 text-[12.5px] leading-relaxed text-[#D4D4D4]">
-                              {path.aiWatchouts.map((watchout) => (
-                                <li key={watchout} className="flex items-start gap-2">
-                                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#737373]" />
-                                  <span>{watchout}</span>
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        ) : null}
-
-                        {/* Touched Files Strip */}
-                        {path.files.length > 0 ? (
-                          <div>
-                            <h4 className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]">
-                              Touched Files
-                            </h4>
-                            <div className="mt-2 divide-y divide-[#1F1F1F] overflow-hidden rounded-[6px] border border-[#262626] bg-[#0A0A0A]">
-                              {path.files.map((file) => (
-                                <div
-                                  key={file.path}
-                                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[12px]"
+                      ) : (
+                        <>
+                          {/* Expanded Card Header (no flex-wrap on outer row) */}
+                          <div className="flex items-start justify-between gap-3 border-b border-[#262626] px-4 py-2.5">
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                {pState.reviewed ? (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleReviewedExpansion(path.id);
+                                    }}
+                                    aria-label="Collapse reviewed path"
+                                    title="Collapse reviewed path"
+                                    className="inline-flex h-5 w-5 items-center justify-center rounded-[4px] text-emerald-400 hover:bg-emerald-500/10"
+                                  >
+                                    <ChevronDown className="h-3.5 w-3.5" />
+                                  </button>
+                                ) : null}
+                                <span className="rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[#F5F5F5] tabular-nums">
+                                  {formatOrder(path.order)}
+                                </span>
+                                <h3 className="text-[14.5px] font-semibold text-[#F5F5F5]">
+                                  {path.title}
+                                </h3>
+                                <span
+                                  className={`rounded-[4px] border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.06em] ${riskPillClasses(path.risk)}`}
                                 >
-                                  <div className="flex min-w-0 items-center gap-2">
-                                    <span
-                                      className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] border font-mono text-[10px] font-semibold ${fileStatusClasses(file.status)}`}
-                                    >
-                                      {file.status}
-                                    </span>
-                                    <span className="truncate font-mono text-[#D4D4D4]">
-                                      {file.path}
-                                    </span>
-                                  </div>
-                                  <div className="flex shrink-0 items-center gap-3 font-mono text-[11px] tabular-nums">
-                                    <span className="text-emerald-400">+{file.additions}</span>
-                                    <span className="text-rose-400">-{file.deletions}</span>
+                                  {riskShortLabel(path.risk)}
+                                </span>
+                                <span className="rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-1.5 py-0.5 font-mono text-[10.5px] text-[#A3A3A3]">
+                                  {path.category}
+                                </span>
+                              </div>
+
+                              {/* Inline File Chips */}
+                              {path.files.length > 0 ? (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {path.files.map((file) => (
                                     <a
+                                      key={file.path}
                                       href={file.githubDiffUrl}
                                       target="_blank"
                                       rel="noopener noreferrer"
+                                      title={file.path}
                                       onClick={(e) => e.stopPropagation()}
-                                      className="inline-flex items-center gap-0.5 text-[#A3A3A3] transition-colors hover:text-[#F5F5F5]"
+                                      className="inline-flex items-center gap-1.5 rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-2 py-0.5 font-mono text-[11px] text-[#D4D4D4] transition-colors hover:border-[#404040] hover:text-[#F5F5F5]"
                                     >
-                                      Diff
-                                      <ArrowUpRight className="h-3 w-3" />
-                                    </a>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        ) : null}
-
-                        {/* Diff Snippets */}
-                        {path.snippets.length > 0 ? (
-                          <div className="space-y-3">
-                            {path.snippets.map((snippet) => (
-                              <DiffSnippetBlock key={snippet.id} snippet={snippet} />
-                            ))}
-                          </div>
-                        ) : null}
-
-                        {/* Checkable Review Questions */}
-                        {path.reviewQuestions.length > 0 ? (
-                          <div>
-                            <h4 className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]">
-                              Review Questions
-                            </h4>
-                            <ul className="mt-2 space-y-1.5">
-                              {path.reviewQuestions.map((question, qIdx) => {
-                                const checked = pState.checkedQuestions.includes(qIdx);
-                                return (
-                                  <li key={question}>
-                                    <label className="flex cursor-pointer items-start gap-2.5 rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-3 py-2 text-[12.5px] transition-colors hover:border-[#404040]">
-                                      <input
-                                        type="checkbox"
-                                        checked={checked}
-                                        onChange={() => toggleQuestion(path.id, qIdx)}
-                                        className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[#F5F5F5]"
-                                      />
                                       <span
-                                        className={
-                                          checked ? "text-[#737373] line-through" : "text-[#D4D4D4]"
-                                        }
+                                        className={`inline-flex h-4 w-4 items-center justify-center rounded-[3px] border text-[9.5px] font-semibold ${fileStatusClasses(file.status)}`}
                                       >
-                                        {question}
+                                        {file.status}
                                       </span>
-                                    </label>
-                                  </li>
-                                );
-                              })}
-                            </ul>
-                          </div>
-                        ) : null}
+                                      <span className="max-w-[200px] truncate">
+                                        {fileBasename(file.path)}
+                                      </span>
+                                      <span className="text-emerald-400 tabular-nums">
+                                        +{file.additions}
+                                      </span>
+                                      <span className="text-rose-400 tabular-nums">
+                                        -{file.deletions}
+                                      </span>
+                                      <ArrowUpRight className="h-3 w-3 text-[#737373]" />
+                                    </a>
+                                  ))}
+                                </div>
+                              ) : null}
+                            </div>
 
-                        {/* Inline Reviewer Note */}
-                        <div className="border-t border-[#262626] pt-4">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <label
-                              htmlFor={`note-${path.id}`}
-                              className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]"
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleReviewed(path.id);
+                              }}
+                              className={`inline-flex shrink-0 items-center gap-1.5 rounded-[4px] border px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                                pState.reviewed
+                                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/20"
+                                  : "border-[#404040] bg-[#0A0A0A] text-[#D4D4D4] hover:border-[#737373] hover:text-[#F5F5F5]"
+                              }`}
                             >
-                              <MessageSquare className="h-3.5 w-3.5" />
-                              Reviewer Note
-                            </label>
-                            <div className="flex items-center gap-1">
-                              {STANCES.map((stance) => (
+                              {pState.reviewed ? (
+                                <>
+                                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                                  Reviewed
+                                </>
+                              ) : (
+                                <>
+                                  <Circle className="h-3.5 w-3.5 text-[#737373]" />
+                                  Mark Reviewed
+                                </>
+                              )}
+                            </button>
+                          </div>
+
+                          {/* Code-First Card Body */}
+                          <div className="space-y-3 p-4">
+                            {/* 1. 1-line Intent */}
+                            <p className="text-[13px] leading-snug text-[#D4D4D4]">{path.intent}</p>
+
+                            {/* 2. Compact Watchouts Strip */}
+                            {path.watchouts.length > 0 ? (
+                              <div className="divide-y divide-[#1F1F1F] overflow-hidden rounded-[6px] border border-[#262626] bg-[#0A0A0A]">
+                                {path.watchouts.map((watchout, wIdx) => {
+                                  const isCheckable = watchout.checkable !== false;
+                                  const checked =
+                                    isCheckable && pState.checkedWatchouts.includes(wIdx);
+
+                                  if (isCheckable) {
+                                    return (
+                                      <label
+                                        key={`${watchout.tag}-${watchout.finding}`}
+                                        className="flex cursor-pointer items-start gap-2 px-2.5 py-1.5 text-[12.5px] transition-colors hover:bg-[#111111]"
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={() => toggleWatchout(path.id, wIdx)}
+                                          className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[#F5F5F5]"
+                                        />
+                                        <span
+                                          className={`mt-0.5 shrink-0 rounded-[3px] border px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase leading-none tracking-[0.04em] ${riskPillClasses(watchout.severity)}`}
+                                        >
+                                          {watchout.tag}
+                                        </span>
+                                        <span
+                                          className={
+                                            checked
+                                              ? "text-[#737373] line-through"
+                                              : "text-[#D4D4D4]"
+                                          }
+                                        >
+                                          {watchout.finding}
+                                        </span>
+                                      </label>
+                                    );
+                                  }
+
+                                  return (
+                                    <div
+                                      key={`${watchout.tag}-${watchout.finding}`}
+                                      className="flex items-start gap-2 px-2.5 py-1.5 text-[12.5px]"
+                                    >
+                                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#737373]" />
+                                      <span
+                                        className={`mt-0.5 shrink-0 rounded-[3px] border px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase leading-none tracking-[0.04em] ${riskPillClasses(watchout.severity)}`}
+                                      >
+                                        {watchout.tag}
+                                      </span>
+                                      <span className="text-[#D4D4D4]">{watchout.finding}</span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ) : null}
+
+                            {/* 3. Diff Snippets */}
+                            {path.snippets.length > 0 ? (
+                              <div className="space-y-2.5">
+                                {path.snippets.map((snippet) => (
+                                  <DiffSnippetBlock key={snippet.id} snippet={snippet} />
+                                ))}
+                              </div>
+                            ) : null}
+
+                            {/* 4. Collapsed / Inline Reviewer Note */}
+                            <div className="border-t border-[#1F1F1F] pt-2.5">
+                              {noteOpen ? (
+                                <div>
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <label
+                                      htmlFor={`note-${path.id}`}
+                                      className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]"
+                                    >
+                                      <MessageSquare className="h-3 w-3" />
+                                      Reviewer Note
+                                    </label>
+                                    <div className="flex items-center gap-1">
+                                      {STANCES.map((stance) => (
+                                        <button
+                                          key={stance}
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            updateStance(path.id, stance);
+                                          }}
+                                          className={`rounded-[4px] border px-2 py-0.5 text-[11px] font-medium transition-colors ${stanceClasses(stance, pState.stance === stance)}`}
+                                        >
+                                          {stance}
+                                        </button>
+                                      ))}
+                                      {pState.note.trim().length === 0 ? (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setOpenNoteIds((prev) => {
+                                              const next = new Set(prev);
+                                              next.delete(path.id);
+                                              return next;
+                                            });
+                                          }}
+                                          aria-label="Hide empty note"
+                                          className="ml-1 inline-flex h-5 w-5 items-center justify-center rounded-[4px] text-[#737373] hover:text-[#D4D4D4]"
+                                        >
+                                          <X className="h-3.5 w-3.5" />
+                                        </button>
+                                      ) : null}
+                                    </div>
+                                  </div>
+                                  <textarea
+                                    id={`note-${path.id}`}
+                                    ref={(el) => {
+                                      noteRefs.current[path.id] = el;
+                                    }}
+                                    rows={2}
+                                    value={pState.note}
+                                    onChange={(e) => updateNote(path.id, e.target.value)}
+                                    placeholder="Capture observations, questions, or blockers (included in Markdown export)..."
+                                    className="mt-1.5 w-full resize-y rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-2.5 py-1.5 text-[12.5px] text-[#F5F5F5] placeholder-[#525252] outline-none transition-colors focus:border-[#525252]"
+                                  />
+                                </div>
+                              ) : (
                                 <button
-                                  key={stance}
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    updateStance(path.id, stance);
+                                    setActivePathId(path.id);
+                                    openAndFocusNote(path.id);
                                   }}
-                                  className={`rounded-[4px] border px-2 py-0.5 text-[11px] font-medium transition-colors ${stanceClasses(stance, pState.stance === stance)}`}
+                                  className="inline-flex items-center gap-1 text-[12px] text-[#737373] transition-colors hover:text-[#D4D4D4]"
                                 >
-                                  {stance}
+                                  <Plus className="h-3.5 w-3.5" />
+                                  Add note (n)
                                 </button>
-                              ))}
+                              )}
                             </div>
                           </div>
-                          <textarea
-                            id={`note-${path.id}`}
-                            ref={(el) => {
-                              noteRefs.current[path.id] = el;
-                            }}
-                            rows={2}
-                            value={pState.note}
-                            onChange={(e) => updateNote(path.id, e.target.value)}
-                            placeholder="Capture observations, questions, or blockers for this path (included in Markdown export)..."
-                            className="mt-2 w-full resize-y rounded-[4px] border border-[#262626] bg-[#0A0A0A] px-3 py-2 text-[13px] text-[#F5F5F5] placeholder-[#525252] outline-none transition-colors focus:border-[#525252]"
-                          />
-                        </div>
-                      </div>
+                        </>
+                      )}
                     </article>
                   );
                 })
@@ -1988,7 +2190,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setLowPriorityOpen((prev) => !prev)}
-                  className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors hover:bg-[#161616]"
+                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[#161616]"
                 >
                   <div className="flex items-center gap-2">
                     {lowPriorityOpen ? (
@@ -2004,7 +2206,7 @@ export default function App() {
                     </span>
                   </div>
                   <span className="text-[11px] text-[#737373]">
-                    {lowPriorityOpen ? "Hide ledger" : "Expand ledger"}
+                    {lowPriorityOpen ? "Hide" : "Expand"}
                   </span>
                 </button>
 
@@ -2013,20 +2215,20 @@ export default function App() {
                     {lowPriorityFiles.map((file) => (
                       <div
                         key={file.path}
-                        className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 text-[12px]"
+                        className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-[12px]"
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
                             <span
-                              className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] border font-mono text-[10px] font-semibold ${fileStatusClasses(file.status)}`}
+                              className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[3px] border font-mono text-[9.5px] font-semibold ${fileStatusClasses(file.status)}`}
                             >
                               {file.status}
                             </span>
                             <span className="truncate font-mono text-[#D4D4D4]">{file.path}</span>
                           </div>
-                          <p className="mt-1 pl-7 text-[11.5px] text-[#737373]">{file.reason}</p>
+                          <p className="mt-0.5 pl-6 text-[11.5px] text-[#737373]">{file.reason}</p>
                         </div>
-                        <div className="flex shrink-0 items-center gap-3 font-mono text-[11px] tabular-nums">
+                        <div className="flex shrink-0 items-center gap-2.5 font-mono text-[11px] tabular-nums">
                           <span className="text-emerald-400">+{file.additions}</span>
                           <span className="text-rose-400">-{file.deletions}</span>
                           <a
@@ -2214,7 +2416,7 @@ export default function App() {
               {[
                 { key: "j / k", desc: "Jump to next / previous critical path" },
                 { key: "r", desc: "Toggle reviewed state on active path" },
-                { key: "n", desc: "Focus reviewer note on active path" },
+                { key: "n", desc: "Open & focus reviewer note on active path" },
                 { key: "o", desc: "Open Pull Request on GitHub" },
                 { key: "c", desc: "Open Copy Review Markdown modal" },
                 { key: "?", desc: "Toggle this shortcuts reference" },

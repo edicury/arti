@@ -23,7 +23,7 @@ Transform a pull request into a self-contained, interactive React 19 review work
 
 ## The AI-Authored PR Review Lens
 
-AI coding agents produce high-volume, syntactically clean diffs that look plausible at a glance while hiding subtle defects. Optimize every review artifact to cut through boilerplate and surface:
+AI coding agents produce high-volume, syntactically clean diffs that look plausible at a glance while hiding subtle defects. Optimize every review artifact to be faster to read than GitHub *Files Changed* by surfacing:
 
 - **Intent vs. actual blast radius** — what the PR claims to do versus the trust boundaries, schemas, and state machines it actually touches.
 - **Invariants at risk** — auth/tenancy isolation, idempotency, transactionality, and backward compatibility.
@@ -49,7 +49,7 @@ bash scripts/fetch-pr.sh "<pr-ref-or-empty>" --out /tmp/arti-pr-review
 
 `fetch-pr.sh` prints a JSON summary to `stdout` pointing to:
 - `meta.json` — PR metadata, commits, author, `headSha`, and file stats.
-- `filtered.patch` — lockfiles/build artifacts/maps/snapshots stripped, capped at 300 lines/file and 2,500 lines total.
+- `filtered.patch` — net unified diff with lockfiles/build artifacts/maps/snapshots stripped, capped at 300 lines/file and 2,500 lines total.
 - `filtered-files.txt` — excluded files with reason tags for the low-priority ledger.
 
 If the PR exceeds 100 KB or 30 files, follow the chunking strategy in [references/analysis-rubric.md](references/analysis-rubric.md) before reading hunks.
@@ -58,21 +58,17 @@ If the PR exceeds 100 KB or 30 files, follow the chunking strategy in [reference
 
 ### Step 2 — Run 3-Pass Critical-Path Analysis
 
-Read [references/analysis-rubric.md](references/analysis-rubric.md) and execute three focused passes:
+Read [references/analysis-rubric.md](references/analysis-rubric.md) and strictly obey its **Brevity Budget** and **Zero-Narration Rule** across three focused passes:
 
 1. **Pass 1 — Intent, Blast Radius & `P0–P5` Ranking:**
-   - Summarize the real architectural intent in 1–2 sentences.
-   - Rank touched areas from `P0` (Auth/Security/Tenancy) down to `P5` (Tests/Docs/Infra).
-   - Select **4–8 critical-path walkthrough steps** ordered by risk so a reviewer can audit the highest-impact changes first.
-2. **Pass 2 — AI Watch-Out Scan & Focused Diff Hunks:**
-   - Run the AI-Authored PR Watch-Out Checklist across all `P0–P3` hunks and populate `aiWatchouts` with concrete severity, file, symbol, and explanation.
-   - Extract **10–35 line** diff hunks with 2–4 lines of surrounding context. Never dump full files.
-   - Compute real GitHub diff deep links for every file/hunk:
-     `https://github.com/<owner>/<repo>/pull/<num>/files#diff-<sha256(path)>`
-     where `<sha256(path)>` is the lowercase hex SHA-256 of the repo-relative POSIX path (no leading `/`, no trailing newline).
-3. **Pass 3 — Concrete Review Questions & Low-Priority Ledger:**
-   - Write 3–6 targeted review questions naming **symbol + file + concrete failure mode**.
-   - Place tests, docs, config tweaks, and everything from `filtered-files.txt` into the collapsible low-priority file ledger so nothing is hidden without cluttering the critical path.
+   - Write `overview.tldr` (1 sentence, ≤ 25 words—what changed, not how), `overview.blastRadius` (≤ 12 words), and optional `overview.verdictHint` (≤ 15 words).
+   - Rank touched areas from `P0` (Auth/Security/Tenancy) down to `P5` (Tests/Docs/Infra) and group them into **3–6 critical-path steps** (titles 2–5 words, ≤ 34 chars; merge trivial/related files).
+2. **Pass 2 — Checkable Watch-Outs & Focused Diff Hunks:**
+   - Scan `P0–P3` hunks against the 7 AI watch-out patterns and populate merged, checkable `path.watchouts` (`0–3` items, ≤ 18 words each: `{ severity, tag, finding, checkable }`) naming **symbol + concrete failure mode**. Never repeat the same risk across fields; `[]` is valid for clean low-risk steps.
+   - Write `path.intent` in 1 sentence (≤ 20 words) without narrating props, state variables, or CSS already visible in the diff below.
+   - Extract **10–28 line** diff hunks (expanded by default) with 2–4 lines of context and GitHub `#diff-<sha256(path)>` deep links (`sha256` of repo-relative POSIX path, no leading `/` or trailing newline). Omit `snippet.caption` unless needed (≤ 10 words).
+3. **Pass 3 — Low-Priority File Ledger:**
+   - Push tests, CSS/styling, docs, config tweaks, and everything from `filtered-files.txt` into `lowPriorityFiles` so nothing is hidden without cluttering the critical path.
 
 ---
 
@@ -81,9 +77,9 @@ Read [references/analysis-rubric.md](references/analysis-rubric.md) and execute 
 Read [references/artifact-template.tsx](references/artifact-template.tsx) and build a single self-contained `App.tsx` by replacing the delimited `PR_REVIEW_DATA` block (`// === PR_REVIEW_DATA (REPLACE THIS BLOCK) ===` … `// === END PR_REVIEW_DATA ===`):
 
 - **`pr`**: real PR metadata (`owner`, `repo`, `number`, `title`, `url`, `state`, `author`, `baseBranch`, `headBranch`, `headSha`, `createdAt`, `stats`, optional `labels` and `ciStatus`).
-- **`executiveSummary`** & **`architectureCallouts`**: TL;DR, recommended review focus, key changes, non-goals, and architectural/blast-radius callouts.
-- **`criticalPaths`**: ordered `CriticalPath[]` entries (`order`, `risk: "high" | "medium" | "low"`, `category`, `summary`, `whyItMatters`, `aiWatchouts`, `files`, focused `snippets` with GitHub `#diff-<sha256>` deep links, and checkable `reviewQuestions`).
-- **`lowPriorityFiles`**: collapsed ledger of mechanical, generated, lockfile, test, and doc files from `filtered-files.txt`.
+- **`overview`**: concise header summary (`tldr`, `blastRadius`, optional `verdictHint`).
+- **`criticalPaths`**: 3–6 ordered `CriticalPath[]` entries (`order`, `title` ≤ 34 chars, `risk: "high" | "medium" | "low"`, `category`, `intent`, `watchouts`, `files`, and focused `snippets` with GitHub `#diff-<sha256>` deep links).
+- **`lowPriorityFiles`**: collapsed ledger of tests, CSS/config, docs, mechanical, generated, and lockfile entries from `filtered-files.txt`.
 - **Sandbox invariant:** Arti preview iframes enforce `connect-src 'none'`. Embed all PR data directly inside `PR_REVIEW_DATA`; never `fetch()` GitHub or external APIs at runtime.
 - **Fast-path compilation:** Keep imports strictly to `"react"` and `"lucide-react"` so `@arti/compiler` uses the fast Sucrase path.
 
@@ -115,13 +111,13 @@ Respond concisely with:
 2. **Direct PR Link:** Clickable link to the GitHub PR (`url`).
 3. **3-Bullet Executive TL;DR:**
    - **Intent & Scope:** What the PR changes and its real blast radius.
-   - **Top Risk / AI Watch-Out:** Highest-severity finding (with symbol + file) or confirmation that critical paths are clean.
+   - **Top Risk / Watch-Out:** Highest-severity finding (with symbol + file) or confirmation that critical paths are clean.
    - **Recommended Action:** Approve, approve after specific checks, or request changes on concrete blockers.
 
 ---
 
 ## Reference Index
 
-- [references/analysis-rubric.md](references/analysis-rubric.md) — `P0–P5` risk taxonomy, AI-authored PR watch-out checklist, hunk sizing, GitHub `#diff-<sha256>` formula, review question heuristics, and large-PR chunking.
+- [references/analysis-rubric.md](references/analysis-rubric.md) — Brevity Budget, Zero-Narration Rule, `P0–P5` risk taxonomy, AI watch-out checklist, hunk sizing, GitHub `#diff-<sha256>` formula, and large-PR chunking.
 - [references/artifact-template.tsx](references/artifact-template.tsx) — Ready-to-populate React 19 + Tailwind v4 interactive PR review workbench template.
-- [scripts/fetch-pr.sh](scripts/fetch-pr.sh) — Multi-fallback PR metadata and filtered diff fetcher (`gh` -> GitHub REST API -> local `git diff`).
+- [scripts/fetch-pr.sh](scripts/fetch-pr.sh) — Multi-fallback PR metadata and net unified diff fetcher (`gh` -> GitHub REST API -> local `git diff`).

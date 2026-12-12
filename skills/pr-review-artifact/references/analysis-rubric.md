@@ -1,10 +1,36 @@
 # PR Critical-Path Analysis Rubric
 
-Use this rubric during **Step 2** to turn raw diffs into high-signal, risk-ordered interactive walkthroughs—especially for AI-authored or AI-assisted PRs where volume and polish can mask subtle defects.
+Use this rubric during **Step 2** to produce a code-first, risk-ordered interactive walkthrough that is genuinely faster to read than GitHub's *Files Changed* tab.
 
 ---
 
-## 1. P0–P5 Critical-Path Risk Taxonomy
+## 1. Brevity Budget (Hard Limits) & Zero-Narration Rule
+
+Every extra word slows the reviewer down. Enforce these hard caps strictly:
+
+| Field | Hard Limit | Guidance |
+|---|---|---|
+| `overview.tldr` | **1 sentence, ≤ 25 words** | State *what* changed, never *how*. |
+| `overview.blastRadius` | **≤ 12 words** | Scope + untouched boundaries (e.g., `UI-only · RetargetingV2 · 0 schema/API changes`). |
+| `overview.verdictHint` | **Optional, 1 line, ≤ 15 words** | Single focus hint for approval or blocking check. |
+| `criticalPaths.length` | **3–6 steps** | Merge trivial/related files; push tests, CSS, and config to `lowPriorityFiles`. |
+| `path.title` | **2–5 words, ≤ 34 chars** | Short enough to never truncate in the sidebar. |
+| `path.intent` | **1 sentence, ≤ 20 words** | High-level purpose of the change only. |
+| `path.watchouts` | **0–3 items, ≤ 18 words each** | `{ severity, tag, finding, checkable }`. Empty `[]` is valid for clean low-risk steps. |
+| `snippet.caption` | **≤ 10 words or omitted** | Omit whenever file path + hunk are self-explanatory. |
+| Diff hunks | **10–28 lines** | Expanded by default in the template; never dump whole files. |
+
+### Zero-Narration Rule
+- **Never narrate the diff:** Do not list prop names, state variables, JSX structure, or CSS classes already visible in the diff hunk below.
+- **Never repeat a risk twice:** State each risk once in `path.watchouts`—no separate `whyItMatters` or `reviewQuestions` duplication.
+- **Symbol + concrete failure mode:** Every watch-out `finding` must name the exact symbol and what breaks under what condition. Set `checkable: true` when the reviewer must verify it before approving.
+
+### Standard `watchouts[].tag` Vocabulary (1–2 words)
+`Auth` · `Tenancy` · `Race` · `Null` · `Migration` · `Leak` · `DOM ID` · `Scope` · `Retry` · `Telemetry` · `Contract` · `Nit`
+
+---
+
+## 2. P0–P5 Critical-Path Risk Taxonomy
 
 Classify every touched file or logical change into the **highest** applicable tier. Order walkthrough steps from `P0` down to `P5`.
 
@@ -19,44 +45,51 @@ Classify every touched file or logical change into the **highest** applicable ti
 
 ---
 
-## 2. AI-Authored PR Watch-Out Checklist
+## 3. AI-Authored PR Watch-Out Checklist
 
-Actively scan every `P0–P3` hunk for these seven common AI-generated defect patterns. Record each confirmed or suspected instance in `aiWatchouts`:
+Scan every `P0–P3` hunk for these seven AI-generated defect patterns. Record confirmed or suspected findings in `path.watchouts` (`{ severity, tag, finding, checkable }`, ≤ 18 words each):
 
-1. **Silent Fallbacks & Unsafe Defaults**
+1. **Silent Fallbacks & Unsafe Defaults** (`Null`, `Auth`)
    - Patterns: `value ?? "default"`, `env.SECRET || ""`, `tenantId ?? "public"`, `return []` on unexpected null/error.
-   - Risk: Masks misconfiguration or turns an authorization/validation failure into a permissive bypass.
-2. **Swallowed `catch` Blocks & Broad Suppression**
-   - Patterns: empty `catch {}`, `catch (err) { console.error(err); return null; }`, overly broad `try/catch` wrapping unrelated mutations.
+   - Risk: Masks misconfiguration or turns an auth/validation failure into a permissive bypass.
+2. **Swallowed `catch` Blocks & Broad Suppression** (`Retry`, `Telemetry`)
+   - Patterns: empty `catch {}`, `catch (err) { console.error(err); return null; }`, broad `try/catch` wrapping unrelated mutations.
    - Risk: Leaves partial writes committed, hides upstream outages, and breaks caller retry semantics.
-3. **Subtle Auth, Permission & Tenancy Boundary Gaps**
-   - Patterns: New queries missing `WHERE tenant_id = ?` / `orgId`, trusting client-supplied `userId`/`role`, adding a new route outside auth middleware, or checking authentication without checking resource ownership.
+3. **Subtle Auth, Permission & Tenancy Boundary Gaps** (`Auth`, `Tenancy`)
+   - Patterns: Queries missing `WHERE tenant_id = ?` / `orgId`, trusting client-supplied `userId`/`role`, routes outside auth middleware, authn without ownership check.
    - Risk: Cross-tenant data exposure or privilege escalation hidden inside clean-looking CRUD code.
-4. **Unverified External API / SDK Assumptions**
-   - Patterns: Invented or outdated SDK options, missing HTTP timeouts, unpaginated list calls (`per_page` ignored), assuming optional webhook/API fields are always present, missing rate-limit/retry handling.
-   - Risk: Works against mocked unit tests, crashes in production.
-5. **Unnecessary Abstractions & Scope Creep**
-   - Patterns: Drive-by refactors of unrelated files, premature generic factories/wrappers used once, dead config flags, renamed exports outside PR scope.
+4. **Unverified External API / SDK Assumptions** (`Contract`, `Retry`)
+   - Patterns: Invented/outdated SDK options, missing HTTP timeouts, unpaginated list calls, assuming optional webhook fields exist, missing rate-limit handling.
+   - Risk: Passes mocked unit tests, crashes in production.
+5. **Unnecessary Abstractions & Scope Creep** (`Scope`, `Nit`)
+   - Patterns: Drive-by refactors of unrelated files, single-use generic wrappers, dead config flags, renamed exports outside PR scope.
    - Risk: Inflates blast radius and reviewer fatigue without delivering the PR's stated goal.
-6. **Missing Negative, Boundary & Error-Path Tests**
-   - Patterns: Only happy-path tests, mocking the exact unit under test, assertions that only check `toHaveBeenCalled()` instead of state/output, no tests for 401/403/404/409/timeout/empty inputs.
-   - Risk: High coverage numbers with zero protection against regressions on failure paths.
-7. **Irreversible DB Migrations & Unsafe Rollouts**
-   - Patterns: `DROP COLUMN` / `RENAME COLUMN` in the same deploy as code removal, `ADD COLUMN ... NOT NULL` without default/backfill, non-concurrent index creation on large tables, missing down-migration or rollback plan.
-   - Risk: Production downtime or unrecoverable data loss during canary/rollback.
+6. **Missing Negative, Boundary & Error-Path Tests** (`Contract`, `Null`)
+   - Patterns: Happy-path-only tests, mocking the unit under test, `toHaveBeenCalled()` without state/output assertions, no 401/403/404/409/timeout coverage.
+   - Risk: High coverage numbers with zero protection against failure-path regressions.
+7. **Irreversible DB Migrations & Unsafe Rollouts** (`Migration`)
+   - Patterns: `DROP`/`RENAME COLUMN` in the same deploy as code removal, `ADD COLUMN ... NOT NULL` without default/backfill, non-concurrent index creation, missing rollback path.
+   - Risk: Downtime or unrecoverable data loss during canary/rollback.
+
+### Watch-Out Writing Examples (≤ 18 Words, Symbol + Concrete Failure Mode)
+- **Avoid:** *"Is the error handling in webhooks okay?"*
+- **Prefer:** `tag: "Auth"`, `finding: "verifySignature falls back to '' when WEBHOOK_SECRET is unset—allows forged HMACs."`
+- **Avoid:** *"Make sure tenant isolation is tested for delete."*
+- **Prefer:** `tag: "Tenancy"`, `finding: "deleteProject checks session.userId without orgId; no 403 cross-tenant test."`
 
 ---
 
-## 3. Focused Diff Hunk Rules & GitHub Deep Links
+## 4. Focused Diff Hunk Rules & GitHub Deep Links
 
 ### Hunk Sizing Rules
-- **Target 10–35 lines per hunk** (hard cap ~40 lines).
-- Include **2–4 lines of surrounding context** so the reviewer can see the enclosing function signature, guard clause, or branch.
-- **Never dump entire files.** If a critical file has multiple distinct concerns, split it into separate targeted hunks tied to specific invariants or watch-outs.
+- **Target 10–28 lines per hunk** (expanded by default in the template; hard cap ~32 lines).
+- Include **2–4 lines of surrounding context** for the enclosing function signature, guard clause, or branch.
+- **Never dump entire files.** Split multi-concern files into separate targeted hunks tied to specific invariants.
 - Preserve exact unified diff prefixes (`+`, `-`, ` `) and accurate starting line numbers.
+- Omit `snippet.caption` when self-explanatory; otherwise keep it **≤ 10 words**.
 
 ### GitHub Diff Anchor URL Formula
-Link every file and hunk directly to GitHub's Files Changed tab:
+Link every file and hunk directly to GitHub's *Files Changed* tab:
 
 ```text
 https://github.com/<owner>/<repo>/pull/<number>/files#diff-<sha256(filePath)>
@@ -74,30 +107,12 @@ https://github.com/<owner>/<repo>/pull/<number>/files#diff-<sha256(filePath)>
 
 ---
 
-## 4. Concrete Review Question Heuristics
-
-Every review question in the artifact must be **actionable and falsifiable**, naming three elements:
-1. **Symbol** (function, route, SQL table, or component)
-2. **File** (repo-relative path)
-3. **Concrete Failure Mode** (what breaks, under what input/state, and why)
-
-| Quality | Example |
-|---|---|
-| **Avoid (vague)** | *"Is the error handling in webhooks okay?"* |
-| **Prefer (concrete)** | *"In `verifySignature` (`src/webhooks/stripe.ts`), `process.env.WEBHOOK_SECRET ?? ''` falls back to an empty string—if the env var is missing in staging, can any caller forge a valid HMAC?"* |
-| **Avoid (vague)** | *"Are there enough tests for the new endpoint?"* |
-| **Prefer (concrete)** | *"`DELETE /api/v1/projects/:id` (`src/routes/projects.ts`) checks `session.userId`, but does `deleteProject` verify `orgId`? There is no 403 cross-tenant test in `projects.test.ts`."* |
-
-Aim for **3–6 questions**, ordered by severity.
-
----
-
 ## 5. Large-PR Chunking Strategy (>100 KB or >30 Files)
 
 When `meta.json` or `filtered.patch` indicates a large PR (`>100 KB` raw diff or `>30` changed files):
 
 1. **Inventory First (`meta.json`):** Classify all files by `P0–P5` and churn (`additions + deletions`) before reading patch bodies.
-2. **Deep-Read `P0–P2` First:** Inspect every `P0`, `P1`, and `P2` file completely. If `filtered.patch` truncated a `P0–P2` file at 300 lines, inspect that specific file directly (`gh pr diff <ref> -- <path>` or `git diff <base>...HEAD -- <path>`).
+2. **Deep-Read `P0–P2` First:** Inspect every `P0`, `P1`, and `P2` file completely. If `filtered.patch` truncated a `P0–P2` file at 300 lines, inspect that file directly (`gh pr diff <ref> -- <path>` or `git diff <base>...HEAD -- <path>`).
 3. **Contract-Scan `P3–P4`:** Focus on exported types, route handlers, validation schemas, and state transitions rather than styling or JSX boilerplate.
-4. **Collapse `P5` & Filtered Assets:** Move lockfiles, snapshots, generated code, formatting-only edits, and pure test/doc additions into the **Low-Priority File Ledger** with a 1-line summary and reason tag.
-5. **Budget the Walkthrough:** Keep the interactive walkthrough to **4–8 critical-path steps** so a human reviewer can complete a thorough risk audit in 5–10 minutes without losing context.
+4. **Collapse `P5` & Filtered Assets:** Move lockfiles, snapshots, generated code, formatting-only edits, CSS tweaks, and pure test/doc additions into `lowPriorityFiles` with a concise `reason` tag.
+5. **Budget the Walkthrough:** Merge related changes so the walkthrough stays within **3–6 critical-path steps**—reviewable in under 5 minutes without losing context.
