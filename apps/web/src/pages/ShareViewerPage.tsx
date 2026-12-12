@@ -9,11 +9,11 @@ import {
   GitFork,
   Image as ImageIcon,
   Moon,
-  Sparkles,
   Sun,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArtiLogoMark } from "../components/ArtiLogo";
 import { Badge, Button, Card, cn } from "../components/ui";
 import { applyOgMetaTags, buildOgMetaTags } from "../features/inspector/og-helpers";
 import { apiClient } from "../lib/api-client";
@@ -242,9 +242,7 @@ export function ShareViewerPage({ slug }: ShareViewerPageProps) {
             to="/"
             className="flex shrink-0 items-center gap-1.5 text-sm font-semibold text-zinc-950 dark:text-zinc-50"
           >
-            <span className="flex h-6 w-6 items-center justify-center rounded-md bg-blue-600 text-white">
-              <Sparkles className="h-3.5 w-3.5" />
-            </span>
+            <ArtiLogoMark className="h-6 w-6" />
             <span className="hidden sm:inline">arti</span>
           </Link>
           <span className="text-zinc-300 dark:text-zinc-700">/</span>

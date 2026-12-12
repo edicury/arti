@@ -1,6 +1,7 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { AlertCircle, CheckCircle2, ShieldCheck, Sparkles } from "lucide-react";
+import { AlertCircle, CheckCircle2, ShieldCheck } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { ArtiLogoMark } from "../components/ArtiLogo";
 import { Badge, Button, Card, Input } from "../components/ui";
 import { ApiClientError, apiClient } from "../lib/api-client";
 import { useAuth } from "../lib/auth";
@@ -18,9 +19,7 @@ function AuthShell({
     <div className="flex min-h-screen items-center justify-center bg-zinc-50 px-4 py-12 dark:bg-zinc-950">
       <div className="w-full max-w-md space-y-6">
         <div className="flex flex-col items-center text-center">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
-            <Sparkles className="h-5 w-5" />
-          </div>
+          <ArtiLogoMark className="h-10 w-10" />
           <h1 className="mt-4 text-xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
             {title}
           </h1>

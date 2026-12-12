@@ -1,8 +1,9 @@
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { Layers, LogOut, Moon, Settings, Sparkles, Sun, User } from "lucide-react";
+import { Layers, LogOut, Moon, Settings, Sun, User } from "lucide-react";
 import type { ReactNode } from "react";
 import { useAuth } from "../lib/auth";
 import { useTheme } from "../lib/theme";
+import { ArtiLogoMark } from "./ArtiLogo";
 import { Badge, Button, cn } from "./ui";
 
 export interface AppShellProps {
@@ -28,11 +29,10 @@ export function AppShell({ children, fullBleed = false }: AppShellProps) {
           <div className="flex items-center gap-6">
             <Link
               to="/"
+              aria-label="arti home"
               className="flex items-center gap-2 text-base font-semibold tracking-tight text-zinc-950 dark:text-zinc-50"
             >
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-600 text-white shadow-xs">
-                <Sparkles className="h-4 w-4" />
-              </span>
+              <ArtiLogoMark className="h-7 w-7" />
               <span>arti</span>
             </Link>
 

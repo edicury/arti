@@ -1,5 +1,6 @@
-import { ExternalLink, Sparkles } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import { useMemo } from "react";
+import { ArtiLogoMark } from "../components/ArtiLogo";
 import { cn } from "../components/ui";
 import type { EmbedChrome, EmbedTheme } from "../features/sharing/embed-helpers";
 import { useAuth } from "../lib/auth";
@@ -60,9 +61,7 @@ export function EmbedViewerPage({ slugOrId, theme, chrome = "none" }: EmbedViewe
           )}
         >
           <span className="inline-flex items-center gap-1.5 font-medium">
-            <span className="flex h-4 w-4 items-center justify-center rounded bg-blue-600 text-white">
-              <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
-            </span>
+            <ArtiLogoMark className="h-4 w-4" />
             <span>Built with arti</span>
           </span>
 
