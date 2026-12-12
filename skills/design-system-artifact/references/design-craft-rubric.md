@@ -69,7 +69,17 @@ Use this rubric before authoring `tokens.json`, `theme.css`, `components/primiti
 {
   "specVersion": "1",
   "name": "Meridian Ledger",
+  "version": "1.0.0",
   "aesthetic": "Warm editorial finance — alabaster paper, deep pine accent, tabular numerals",
+  "releaseNotes": [
+    {
+      "version": "1.0.0",
+      "date": "2026-04-17",
+      "summary": "Initial Meridian Ledger design system and Account Overview mockup.",
+      "changes": ["Added W3C DTCG light/dark tokens", "Built Account Overview with 3 scenarios"],
+      "breaking": []
+    }
+  ],
   "files": {
     "extractable": [
       "design-spec.json", "tokens.json", "theme.css", "tailwind.theme.css",
@@ -86,3 +96,6 @@ Use this rubric before authoring `tokens.json`, `theme.css`, `components/primiti
   ]
 }
 ```
+
+> **Optional versioning & release notes:** `version` (`"1.0.0"`) and `releaseNotes` (`[{ version, date?, summary, changes?, breaking? }]`) are optional.
+> Bump `version` and prepend a `releaseNotes` entry when iterating via `update_artifact` so handovers carry clear change history.

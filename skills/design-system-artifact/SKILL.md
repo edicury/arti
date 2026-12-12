@@ -26,7 +26,7 @@ Every file in the artifact VFS MUST use extensions in `[.tsx, .ts, .css, .json]`
 
 | Layer | VFS Paths | Purpose |
 | --- | --- | --- |
-| **Extractable** | `design-spec.json` | Machine-readable manifest (`extractable`, `fixtures`, `workbenchOnly`, screens, scenarios, tokens). |
+| **Extractable** | `design-spec.json` | Machine-readable manifest (`extractable`, `fixtures`, `workbenchOnly`, screens, scenarios, tokens, optional `version` & `releaseNotes`). |
 | **Extractable** | `tokens.json` | W3C DTCG design tokens (`$value`, `$type`) for color, typography, spacing, radius, and motion. |
 | **Extractable** | `theme.css` | Pure CSS custom properties (`--ds-*`) scoped to `.ds-stage[data-ds-theme="light"\|"dark"]` + motion keyframes. **No `@import "tailwindcss"` or `@theme`.** |
 | **Extractable** | `tailwind.theme.css` | Unimported Tailwind v4 `@theme` drop-in mapping `--color-*`, `--font-*`, `--radius-*` to `var(--ds-*)`. |
@@ -66,13 +66,13 @@ Create `screens/<ScreenName>.tsx` and `data/fixtures.ts`:
 ### Step 4 — Wire Workbench, Entrypoint & Manifest
 
 1. Copy [references/workbench-template.tsx](references/workbench-template.tsx) verbatim to `workbench/Workbench.tsx`.
-2. Write `design-spec.json` declaring `extractable`, `fixtures`, `workbenchOnly`, screens, scenarios, and token groups.
+2. Write `design-spec.json` declaring `extractable`, `fixtures`, `workbenchOnly`, screens, scenarios, token groups, and optional `version` / `releaseNotes` (`DesignSystemSpec`).
 3. Write `App.tsx` importing `./theme.css`, `Workbench`, your screens, primitives showcase, and `design-spec.json`.
 
 ### Step 5 — Validate, Create / Update & Inspect
 
 1. Call `validate_artifact` (`mimeType: "application/vnd.arti.react"`, `entrypoint: "App.tsx"`, `files: [...]`) to confirm zero TypeScript, JSX, or CSS errors.
-2. Call `create_artifact` (new mockup) or `update_artifact` with `upsertFiles` (fast targeted iteration without resending unchanged files).
+2. Call `create_artifact` (new mockup) or `update_artifact` with `upsertFiles` (fast targeted iteration without resending unchanged files; bump `version` and prepend a `releaseNotes` entry in `design-spec.json` on revisions).
 3. Call `inspect_artifact` if available to catch blank renders, runtime exceptions, or horizontal overflow across viewports (fix up to 3 iterations).
 4. **Never call `publish_artifact`** unless the user explicitly asks for a public or unlisted shareable link.
 

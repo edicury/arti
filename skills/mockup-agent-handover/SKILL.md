@@ -59,9 +59,9 @@ bash scripts/package-handover.sh "<artifact-id-or-share-url-or-local-dir>" \
 The script:
 1. Pulls files via `extract-artifact.sh` / `arti pull` / `curl` (or reads directly from a local directory).
 2. Copies only extractable files and fixtures into `<out>/bundle/`, excluding `App.tsx`, `workbench/*`, and `workbenchOnly` paths from `design-spec.json`.
-3. Generates `<out>/bundle/AGENT_HANDOVER.md` with stack mapping instructions and a complete file inventory.
-4. Creates `<out>/<slug>-handover.zip` using `zip -r` (falling back to `python3 -m zipfile`).
-5. Prints a JSON summary (`bundleDir`, `zipPath`, `fileCount`, `files`, `strippedFiles`) to `stdout`.
+3. Generates `<out>/bundle/AGENT_HANDOVER.md` with stack mapping instructions, a complete file inventory, and—when `design-spec.json` includes `version` or `releaseNotes`—a `## Version & Release Notes` section.
+4. Creates `<out>/<slug>-handover.zip` (or `<out>/<slug>-v<version>-handover.zip` when `design-spec.json` includes `version`) using `zip -r` (falling back to `python3 -m zipfile`).
+5. Prints a JSON summary (`bundleDir`, `zipPath`, optional `version`, `fileCount`, `files`, `strippedFiles`) to `stdout`.
 
 ### Step 3 — Deliver the Handover
 

@@ -131,7 +131,7 @@ mkdir -p "$BUNDLE_DIR"
 
 # Copy only extractable + fixture files, strip workbench chrome, and generate AGENT_HANDOVER.md.
 MANIFEST_JSON="$(python3 - "$SRC_DIR" "$BUNDLE_DIR" "$SLUG" <<'PYEOF'
-import json, os, shutil, sys
+import json, os, re, shutil, sys
 
 src_dir, bundle_dir, slug = sys.argv[1:4]
 spec_path = os.path.join(src_dir, "design-spec.json")
@@ -196,6 +196,20 @@ title = str(spec.get("title") or spec.get("name") or slug)
 description = str(spec.get("description") or spec.get("summary") or "Interactive UI mockup and design system exported from Arti.")
 screens = spec.get("screens") if isinstance(spec.get("screens"), list) else []
 
+raw_version = spec.get("version")
+version = str(raw_version).strip() if isinstance(raw_version, (str, int, float)) and str(raw_version).strip() else ""
+version_tag = ""
+if version:
+    sanitized = re.sub(r"[^a-zA-Z0-9._-]+", "-", version).strip("-._")
+    if sanitized:
+        if len(sanitized) > 1 and sanitized[0] in ("v", "V") and sanitized[1].isalnum():
+            version_tag = "v" + sanitized[1:]
+        else:
+            version_tag = "v" + sanitized
+
+raw_release_notes = spec.get("releaseNotes")
+release_notes = [r for r in raw_release_notes if isinstance(r, (dict, str))] if isinstance(raw_release_notes, list) else []
+
 lines = [
     f"# Agent Handover — {title}",
     "",
@@ -203,6 +217,54 @@ lines = [
     "",
     "> **Showcase chrome stripped:** `App.tsx`, `workbench/*`, and all `workbenchOnly` paths have been removed. Every file in this bundle is production-extractable or a typed fixture reference.",
     "",
+]
+
+if version or release_notes:
+    lines.append("## Version & Release Notes")
+    lines.append("")
+    if version:
+        lines.append(f"**Current version:** `{version}`")
+        lines.append("")
+    for entry in release_notes:
+        if isinstance(entry, str):
+            text = entry.strip()
+            if text:
+                lines.append(f"- {text}")
+            continue
+        entry_ver = str(entry.get("version") or "").strip()
+        entry_date = str(entry.get("date") or "").strip()
+        entry_summary = str(entry.get("summary") or "").strip()
+        heading_parts = []
+        if entry_ver:
+            heading_parts.append(entry_ver)
+        if entry_date:
+            heading_parts.append(f"({entry_date})" if heading_parts else entry_date)
+        heading = " ".join(heading_parts) or "Release"
+        lines.append(f"### {heading}")
+        lines.append("")
+        if entry_summary:
+            lines.append(entry_summary)
+            lines.append("")
+        changes = entry.get("changes")
+        if isinstance(changes, list):
+            for c in changes:
+                ctext = str(c).strip()
+                if ctext:
+                    lines.append(f"- {ctext}")
+        elif isinstance(changes, str) and changes.strip():
+            lines.append(f"- {changes.strip()}")
+        breaking = entry.get("breaking")
+        if isinstance(breaking, list):
+            for b in breaking:
+                btext = str(b).strip()
+                if btext:
+                    lines.append(f"- **Breaking:** {btext}")
+        elif isinstance(breaking, str) and breaking.strip():
+            lines.append(f"- **Breaking:** {breaking.strip()}")
+        if lines and lines[-1] != "":
+            lines.append("")
+
+lines.extend([
     "## Stack Integration Checklist",
     "",
     "- [ ] **Tailwind v4:** Drop `tailwind.theme.css` into your main CSS entrypoint (after `@import \"tailwindcss\";`) and import `theme.css`, unwrapping `.ds-stage[data-ds-theme=\"light\"|\"dark\"]` into `:root` and `.dark`.",
@@ -216,7 +278,7 @@ lines = [
     "  - Convert `@sm:` / `@md:` / `@lg:` container queries to viewport breakpoints (`sm:` / `md:` / `lg:`) where appropriate.",
     "  - Run the target repository's typecheck, lint, and build commands to verify a clean integration.",
     "",
-]
+])
 
 if screens:
     lines.append("## Screens in Spec")
@@ -259,11 +321,23 @@ all_bundle_files = sorted(["AGENT_HANDOVER.md"] + copied_extractable + copied_fi
 print(json.dumps({
     "files": all_bundle_files,
     "strippedFiles": stripped,
+    "version": version,
+    "versionTag": version_tag,
 }))
 PYEOF
 )"
 
-ZIP_PATH="${OUT_DIR}/${SLUG}-handover.zip"
+VERSION_TAG="$(python3 - "$MANIFEST_JSON" <<'PYEOF'
+import json, sys
+print(json.loads(sys.argv[1]).get("versionTag") or "")
+PYEOF
+)"
+
+if [ -n "$VERSION_TAG" ]; then
+  ZIP_PATH="${OUT_DIR}/${SLUG}-${VERSION_TAG}-handover.zip"
+else
+  ZIP_PATH="${OUT_DIR}/${SLUG}-handover.zip"
+fi
 rm -f "$ZIP_PATH"
 
 if command -v zip >/dev/null 2>&1; then
@@ -300,5 +374,8 @@ summary = {
     "files": files,
     "strippedFiles": stripped,
 }
+version = manifest.get("version") or ""
+if version:
+    summary["version"] = version
 print(json.dumps(summary, indent=2))
 PYEOF

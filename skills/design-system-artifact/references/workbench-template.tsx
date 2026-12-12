@@ -105,10 +105,20 @@ export interface ScreenDefinition {
   component: React.FC<ScreenProps>;
 }
 
+export interface ReleaseNoteEntry {
+  version: string;
+  date?: string;
+  summary: string;
+  changes?: string[];
+  breaking?: string[];
+}
+
 export interface DesignSystemSpec {
   name: string;
   tagline: string;
   domain: string;
+  version?: string;
+  releaseNotes?: ReleaseNoteEntry[];
   defaultTheme?: StageTheme;
   defaultViewport?: ViewportMode;
   artifactId?: string;
@@ -172,6 +182,12 @@ interface CopyFallbackState {
 
 function normalizeCssVar(raw: string): string {
   return raw.startsWith("--") ? raw : `--${raw}`;
+}
+
+function formatVersionLabel(version: string): string {
+  const trimmed = version.trim();
+  if (!trimmed) return "";
+  return /^v/i.test(trimmed) ? trimmed : `v${trimmed}`;
 }
 
 function parseColorToRgb(input: string): [number, number, number] | null {
@@ -524,11 +540,18 @@ function generateTokensJson(spec: DesignSystemSpec): string {
 }
 
 function generateAgentPrompt(spec: DesignSystemSpec, screens: ScreenDefinition[]): string {
+  const resolvedVersion = spec.version?.trim() || spec.releaseNotes?.[0]?.version?.trim() || "";
+  const versionLabel = resolvedVersion ? formatVersionLabel(resolvedVersion) : "";
+
   const lines: string[] = [
     `Implement the "${spec.name}" UI (${spec.domain}) using the design system specification below.`,
     ``,
     `Summary: ${spec.tagline}`,
   ];
+
+  if (versionLabel) {
+    lines.push(`Version: ${versionLabel}`);
+  }
 
   if (spec.artifactId) {
     lines.push(`Reference Artifact ID: ${spec.artifactId}`);
@@ -575,6 +598,27 @@ function generateAgentPrompt(spec: DesignSystemSpec, screens: ScreenDefinition[]
     `- Respect prefers-reduced-motion for all transitions and micro-interactions.`,
     `- Ensure responsive reflow across mobile (390px), tablet (768px), and desktop (1440px).`,
   );
+
+  if (spec.releaseNotes && spec.releaseNotes.length > 0) {
+    const recentNotes = spec.releaseNotes.slice(0, 3);
+    const latestVersion = formatVersionLabel(recentNotes[0].version) || versionLabel;
+    lines.push(``, `## Release Notes${latestVersion ? ` (Latest: ${latestVersion})` : ""}`);
+    for (const entry of recentNotes) {
+      const entryVersion = formatVersionLabel(entry.version);
+      const dateSuffix = entry.date ? ` (${entry.date})` : "";
+      lines.push(`### ${entryVersion}${dateSuffix} — ${entry.summary}`);
+      if (entry.changes && entry.changes.length > 0) {
+        for (const change of entry.changes) {
+          lines.push(`- ${change}`);
+        }
+      }
+      if (entry.breaking && entry.breaking.length > 0) {
+        for (const breakingItem of entry.breaking) {
+          lines.push(`- [BREAKING] ${breakingItem}`);
+        }
+      }
+    }
+  }
 
   return lines.join("\n");
 }
@@ -855,6 +899,7 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
   // Chrome & Modal state
   const [mobileRailOpen, setMobileRailOpen] = useState<boolean>(false);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
+  const [releaseNotesOpen, setReleaseNotesOpen] = useState<boolean>(false);
   const [copyFallback, setCopyFallback] = useState<CopyFallbackState | null>(null);
   const [promptCopied, setPromptCopied] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -871,6 +916,10 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
   const [measuredDesktopHeight, setMeasuredDesktopHeight] = useState<number>(900);
 
   // Derived data
+  const resolvedVersion = spec.version?.trim() || spec.releaseNotes?.[0]?.version?.trim() || "";
+  const versionLabel = resolvedVersion ? formatVersionLabel(resolvedVersion) : "";
+  const hasReleaseNotes = Boolean(spec.releaseNotes && spec.releaseNotes.length > 0);
+
   const scopedCss = useMemo(() => buildScopedStageCss(spec), [spec]);
   const themeCssText = useMemo(() => generateThemeCss(spec), [spec]);
   const tailwindCssText = useMemo(() => generateTailwindThemeCss(spec), [spec]);
@@ -1124,6 +1173,8 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
       if (e.key === "Escape") {
         if (copyFallback) {
           setCopyFallback(null);
+        } else if (releaseNotesOpen) {
+          setReleaseNotesOpen(false);
         } else if (shortcutsOpen) {
           setShortcutsOpen(false);
         } else if (mobileRailOpen) {
@@ -1193,6 +1244,7 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
     inspectMode,
     mobileRailOpen,
     navigateToScreen,
+    releaseNotesOpen,
     screens,
     selectedBox,
     shortcutsOpen,
@@ -1274,6 +1326,21 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
             <span className="truncate text-sm font-semibold tracking-tight text-[#F5F5F5]">
               {spec.name}
             </span>
+            {versionLabel &&
+              (hasReleaseNotes ? (
+                <button
+                  type="button"
+                  onClick={() => setReleaseNotesOpen(true)}
+                  title="View release notes"
+                  className="shrink-0 rounded border border-[#262626] bg-[#111111] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[#D4D4D4] transition-colors hover:border-[#737373] hover:bg-[#1A1A1A] hover:text-[#F5F5F5]"
+                >
+                  {versionLabel}
+                </button>
+              ) : (
+                <span className="shrink-0 rounded border border-[#262626] bg-[#111111] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[#A3A3A3]">
+                  {versionLabel}
+                </span>
+              ))}
             <span className="hidden rounded border border-[#262626] bg-[#111111] px-1.5 py-0.5 font-mono text-[10px] text-[#737373] sm:inline-block">
               {spec.domain}
             </span>
@@ -2289,6 +2356,101 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
               <pre className="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-[#D4D4D4]">
                 <code>{activeExtractPayload.content}</code>
               </pre>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================== */}
+      {/* MODAL: RELEASE NOTES                                               */}
+      {/* ================================================================== */}
+      {releaseNotesOpen && spec.releaseNotes && spec.releaseNotes.length > 0 && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="wb-release-notes-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+        >
+          <button
+            type="button"
+            aria-label="Close release notes"
+            onClick={() => setReleaseNotesOpen(false)}
+            className="fixed inset-0 bg-[#000000]/80"
+          />
+          <div className="relative z-10 flex max-h-[82vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[#262626] bg-[#0A0A0A] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#262626] px-4 py-3">
+              <div className="flex items-center gap-2">
+                <h2 id="wb-release-notes-title" className="text-sm font-semibold text-[#F5F5F5]">
+                  Release Notes
+                </h2>
+                {versionLabel && (
+                  <span className="rounded border border-[#262626] bg-[#111111] px-1.5 py-0.5 font-mono text-[10.5px] text-[#D4D4D4]">
+                    {versionLabel}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setReleaseNotesOpen(false)}
+                aria-label="Close release notes"
+                className="text-[#737373] hover:text-[#F5F5F5]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="divide-y divide-[#262626] overflow-y-auto px-4 py-2">
+              {spec.releaseNotes.map((entry, idx) => {
+                const entryVersion = formatVersionLabel(entry.version);
+                return (
+                  <div key={`${entry.version}-${idx}`} className="space-y-2.5 py-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium ${
+                            idx === 0
+                              ? "border-[#F5F5F5]/30 bg-[#F5F5F5] text-[#000000]"
+                              : "border-[#262626] bg-[#111111] text-[#F5F5F5]"
+                          }`}
+                        >
+                          {entryVersion}
+                        </span>
+                        {idx === 0 && (
+                          <span className="rounded border border-[#262626] bg-[#111111] px-1.5 py-0.5 text-[10px] font-medium text-[#A3A3A3]">
+                            Latest
+                          </span>
+                        )}
+                      </div>
+                      {entry.date && (
+                        <span className="font-mono text-[11px] text-[#737373]">{entry.date}</span>
+                      )}
+                    </div>
+                    <p className="text-xs leading-relaxed text-[#D4D4D4]">{entry.summary}</p>
+                    {entry.changes && entry.changes.length > 0 && (
+                      <ul className="space-y-1 pl-4 text-xs text-[#D4D4D4] list-disc marker:text-[#737373]">
+                        {entry.changes.map((item) => (
+                          <li key={item} className="leading-relaxed">
+                            {item}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {entry.breaking && entry.breaking.length > 0 && (
+                      <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3">
+                        <div className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-rose-300">
+                          Breaking
+                        </div>
+                        <ul className="space-y-1 pl-4 text-xs text-rose-200 list-disc marker:text-rose-400">
+                          {entry.breaking.map((item) => (
+                            <li key={item} className="leading-relaxed">
+                              {item}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
