@@ -76,6 +76,7 @@ When the user asks to update, expand, or respond to `@agent` stickies on an exis
      node.type === "sticky" && node.author === "human" && !node.resolved
      ```
    - Combine sticky instructions (using `anchorId` / `parentId` for context) with any explicit chat instruction from the user.
+   - **Optional live spinner:** Before applying non-trivial edits, immediately patch `status: "working"` on the targeted stickies via `update_artifact` so the human sees an animated spinner (`AGENT WORKING…`) on the canvas while you work (and bump your `baseVersion` accordingly).
 3. **Patch `diagram.json` Without Clobbering Human Layout**
    - **Preserve every existing node's `id`, `x`, `y`, `w`, `h`, and `locked` verbatim** — never re-layout, re-number, or wipe coordinates the human arranged.
    - Never move or modify `locked: true` nodes unless explicitly instructed by the user.
@@ -83,8 +84,8 @@ When the user asks to update, expand, or respond to `@agent` stickies on an exis
    - Keep `canvas/DiagramCanvas.tsx` and `App.tsx` untouched — only patch `diagram.json`.
 4. **Resolve Addressed `@agent` Stickies**
    - **Never silently delete human stickies.**
-   - For each addressed sticky, append `{ author: "agent", text: "<concise summary of change>", at: "<ISO-8601>" }` to `replies` and set `resolved: true`.
-   - If a sticky is ambiguous or needs a decision, append a clarifying reply and keep `resolved: false`.
+   - For each addressed sticky, append `{ author: "agent", text: "<concise summary of change>", at: "<ISO-8601>" }` to `replies` and set `status: "resolved"` + `resolved: true`.
+   - If a sticky is ambiguous or needs a decision, append a clarifying reply and set `status: "open"` + `resolved: false`.
 5. **Save Atomically via `update_artifact`**
    - Call `update_artifact({ artifactId, baseVersion: latestVersionNumber, upsertFiles: { "diagram.json": JSON.stringify(nextDoc, null, 2) }, changeSummary })`.
    - If `baseVersion` conflicts, re-fetch `diagram.json`, re-apply your diff on top of the newer human layout, and retry.

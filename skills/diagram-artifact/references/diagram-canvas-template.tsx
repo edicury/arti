@@ -14,6 +14,7 @@ import {
   Hand,
   Image as ImageIcon,
   Layers,
+  Loader2,
   Lock,
   Maximize2,
   MessageSquare,
@@ -89,6 +90,7 @@ export interface DiagramNode {
   parentId?: string;
   locked?: boolean;
   author?: "human" | "agent";
+  status?: "open" | "working" | "resolved";
   resolved?: boolean;
   anchorId?: string;
   replies?: StickyReply[];
@@ -1490,6 +1492,7 @@ export function DiagramCanvas({
   const [inlineEdit, setInlineEdit] = useState<InlineEditState | null>(null);
 
   const [saveState, setSaveState] = useState<SaveState>(canSave ? "saved" : "local");
+  const [autoSave, setAutoSave] = useState<boolean>(true);
   const [savedVersion, setSavedVersion] = useState<number>(bridge?.versionNumber ?? 1);
   const [toast, setToast] = useState<string | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -2098,6 +2101,18 @@ export function DiagramCanvas({
     handleSave,
     handleUndo,
   ]);
+
+  // Debounced auto-save when enabled and host supports saving
+  useEffect(() => {
+    if (!autoSave || !canSave || saveState !== "unsaved" || inlineEdit !== null) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (interactionRef.current !== null) return;
+      void handleSave();
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [autoSave, canSave, saveState, inlineEdit, doc, handleSave]);
 
   // Wheel Zoom-to-Cursor (smooth clamped exponential scaling for trackpad & mouse wheel)
   const handleWheel = useCallback((e: React.WheelEvent<SVGSVGElement>) => {
@@ -3044,18 +3059,52 @@ export function DiagramCanvas({
               d={`M ${node.x + node.w - 18} ${node.y} L ${node.x + node.w - 18} ${node.y + 18} L ${node.x + node.w} ${node.y + 18} Z`}
               fill={colors.stickyFold}
             />
-            <text
-              x={node.x + 12}
-              y={node.y + 19}
-              fill={colors.accent}
-              fontSize={9.5}
-              fontWeight={700}
-              letterSpacing="0.04em"
-              className="pointer-events-none"
-            >
-              {node.author === "agent" ? "AGENT REPLY" : "@AGENT NOTE"}
-              {node.resolved ? " · RESOLVED" : ""}
-            </text>
+            {node.status === "working" && !node.resolved ? (
+              <g className="pointer-events-none">
+                <circle
+                  cx={node.x + 17}
+                  cy={node.y + 15.5}
+                  r={4.5}
+                  fill="none"
+                  stroke="#38bdf8"
+                  strokeWidth={1.6}
+                  strokeDasharray="18 10"
+                  strokeLinecap="round"
+                >
+                  <animateTransform
+                    attributeName="transform"
+                    type="rotate"
+                    from={`0 ${node.x + 17} ${node.y + 15.5}`}
+                    to={`360 ${node.x + 17} ${node.y + 15.5}`}
+                    dur="0.85s"
+                    repeatCount="indefinite"
+                  />
+                </circle>
+                <text
+                  x={node.x + 27}
+                  y={node.y + 19}
+                  fill="#38bdf8"
+                  fontSize={9.5}
+                  fontWeight={700}
+                  letterSpacing="0.04em"
+                >
+                  AGENT WORKING…
+                </text>
+              </g>
+            ) : (
+              <text
+                x={node.x + 12}
+                y={node.y + 19}
+                fill={colors.accent}
+                fontSize={9.5}
+                fontWeight={700}
+                letterSpacing="0.04em"
+                className="pointer-events-none"
+              >
+                {node.author === "agent" ? "AGENT REPLY" : "@AGENT NOTE"}
+                {node.resolved || node.status === "resolved" ? " · RESOLVED" : ""}
+              </text>
+            )}
             <text
               x={node.x + 12}
               y={node.y + 38}
@@ -3253,6 +3302,20 @@ export function DiagramCanvas({
               </>
             )}
           </span>
+          {canSave && (
+            <button
+              type="button"
+              onClick={() => setAutoSave((v) => !v)}
+              className={`hidden items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-medium transition md:flex ${
+                autoSave
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                  : "border-[#262626] bg-[#141414] text-zinc-500 hover:text-zinc-300"
+              }`}
+              title="Toggle automatic saving of diagram edits"
+            >
+              <span>Auto-save {autoSave ? "on" : "off"}</span>
+            </button>
+          )}
         </div>
 
         {/* Right Controls */}
@@ -4014,13 +4077,22 @@ export function DiagramCanvas({
                             <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-300">
                               {s.author === "agent" ? "agent" : "human"}
                             </span>
-                            <span
-                              className={`text-[10px] ${
-                                s.resolved ? "text-emerald-400" : "text-zinc-500"
-                              }`}
-                            >
-                              {s.resolved ? "Resolved" : "Open"}
-                            </span>
+                            {s.status === "working" && !s.resolved ? (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-medium text-sky-400">
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                                <span>Working…</span>
+                              </span>
+                            ) : (
+                              <span
+                                className={`text-[10px] ${
+                                  s.resolved || s.status === "resolved"
+                                    ? "text-emerald-400"
+                                    : "text-zinc-500"
+                                }`}
+                              >
+                                {s.resolved || s.status === "resolved" ? "Resolved" : "Open"}
+                              </span>
+                            )}
                           </div>
                           <p className="line-clamp-3 text-[11px] leading-relaxed text-zinc-200">
                             {s.label}

@@ -25,6 +25,7 @@ Apply these rules whenever creating or iterating on interactive Arti diagram art
 
 - Scan `nodes` for open human instructions: `type === "sticky" && author === "human" && !resolved`.
 - Use `anchorId` / `parentId` to identify the target component or zone the sticky refers to.
+- Before applying non-trivial edits, immediately set `status: "working"` on the targeted sticky via `update_artifact` so the human sees a live spinner (`AGENT WORKING…`) on the canvas while you work.
 - **Never silently delete human stickies.**
-- Once addressed, append `{ author: "agent", text: "<concise summary>", at: "<ISO-8601>" }` to `replies` and set `resolved: true`.
-- If a sticky is ambiguous, append a clarifying question to `replies` and leave `resolved: false`.
+- Once addressed, append `{ author: "agent", text: "<concise summary>", at: "<ISO-8601>" }` to `replies` and set `status: "resolved"` and `resolved: true`.
+- If a sticky is ambiguous, append a clarifying question to `replies` and set `status: "open"` and `resolved: false`.
