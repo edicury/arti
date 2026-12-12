@@ -197,6 +197,13 @@ function parseRetryAfter(headerValue: string | null): number | undefined {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
+function encodeVfsPath(vfsPath: string): string {
+  return vfsPath
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+}
+
 function extractApiError(status: number, body: unknown, headers: Headers): McpApiError {
   const retryAfterSeconds = parseRetryAfter(headers.get("retry-after"));
   const wwwAuthenticate = headers.get("www-authenticate") ?? undefined;
@@ -391,6 +398,46 @@ export class McpApiClient {
       `/v1/artifacts/${encodeURIComponent(artifactId)}/versions/${encodeURIComponent(String(version))}`,
       { method: "GET" },
     );
+  }
+
+  async getArtifactFile(
+    artifactId: string,
+    version: number | string,
+    path: string,
+  ): Promise<string> {
+    const headers: Record<string, string> = {
+      Accept: "*/*",
+    };
+
+    const authorization = this.resolveAuthorizationHeader();
+    if (authorization !== undefined) {
+      headers.Authorization = authorization;
+    }
+
+    const encodedPath = encodeVfsPath(path);
+    const url = `${this.apiOrigin}/v1/artifacts/${encodeURIComponent(artifactId)}/versions/${encodeURIComponent(String(version))}/files/${encodedPath}`;
+    const response = await this.fetchFn(url, {
+      method: "GET",
+      headers,
+    });
+
+    if (!response.ok) {
+      const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+      let parsedBody: unknown = null;
+      if (contentType.includes("application/json")) {
+        try {
+          parsedBody = await response.json();
+        } catch {
+          parsedBody = null;
+        }
+      } else {
+        const text = await response.text();
+        parsedBody = text.length > 0 ? text : null;
+      }
+      throw extractApiError(response.status, parsedBody, response.headers);
+    }
+
+    return response.text();
   }
 
   async listArtifacts(params: ListArtifactsQueryInput = {}): Promise<ArtifactListResponse> {

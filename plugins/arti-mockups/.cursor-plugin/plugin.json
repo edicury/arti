@@ -1,0 +1,13 @@
+{
+  "name": "mockups",
+  "displayName": "arti:mockups",
+  "version": "0.1.0",
+  "description": "Create and iterate on interactive animated mockups & W3C DTCG design systems in Arti, and package clean showcase-free agent handover bundles (.zip + extracted files).",
+  "author": {
+    "name": "edicury"
+  },
+  "license": "MIT",
+  "keywords": ["arti", "mockups", "design-system", "ui", "ux", "tokens", "tailwind", "handover"],
+  "skills": "./skills",
+  "mcpServers": "./.mcp.json"
+}

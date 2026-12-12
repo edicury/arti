@@ -403,6 +403,7 @@ export function registerArtiToolsAndResources(
     async (args) =>
       runTool(async () => {
         const includeFiles = args.includeContent !== false;
+        const includeContent = args.includeContent === true;
         const detail = await apiClient.getArtifact(args.artifactId, { includeFiles });
 
         let resolvedVersion: ArtifactVersion = detail.latestVersion;
@@ -412,6 +413,62 @@ export function registerArtiToolsAndResources(
           const versionDetail = await apiClient.getVersion(args.artifactId, args.version);
           resolvedVersion = versionDetail.version;
           files = versionDetail.files;
+        }
+
+        let contents: Record<string, string> | undefined;
+        const fileErrors: string[] = [];
+
+        if (includeContent) {
+          contents = {};
+          const versionRef = resolvedVersion.versionNumber;
+          const concurrency = 8;
+          const fetchedEntries: Array<{
+            readonly path: string;
+            readonly content?: string;
+            readonly error?: string;
+          }> = new Array(files.length);
+
+          let nextIndex = 0;
+          const workerCount = Math.min(concurrency, files.length);
+          const workers = Array.from({ length: workerCount }, async () => {
+            while (nextIndex < files.length) {
+              const currentIndex = nextIndex;
+              nextIndex += 1;
+              const file = files[currentIndex];
+              if (file === undefined) continue;
+              try {
+                const content = await apiClient.getArtifactFile(
+                  args.artifactId,
+                  versionRef,
+                  file.path,
+                );
+                fetchedEntries[currentIndex] = { path: file.path, content };
+              } catch (error) {
+                if (
+                  error instanceof McpApiError &&
+                  (error.status === 401 || error.status === 403)
+                ) {
+                  throw error;
+                }
+                const message = error instanceof Error ? error.message : String(error);
+                fetchedEntries[currentIndex] = {
+                  path: file.path,
+                  error: `Warning: failed to fetch ${file.path}: ${message}`,
+                };
+              }
+            }
+          });
+
+          await Promise.all(workers);
+
+          for (const entry of fetchedEntries) {
+            if (entry === undefined) continue;
+            if (entry.content !== undefined) {
+              contents[entry.path] = entry.content;
+            } else if (entry.error !== undefined) {
+              fileErrors.push(entry.error);
+            }
+          }
         }
 
         const workbenchUrl = buildWorkbenchUrl(
@@ -425,13 +482,27 @@ export function registerArtiToolsAndResources(
           resolvedVersion.versionNumber,
         );
 
-        const text = [
+        const lines = [
           `Artifact "${detail.artifact.title}" (${detail.artifact.id})`,
           `MIME type: ${detail.artifact.mimeType} | Visibility: ${detail.artifact.visibility}`,
           `Version: v${resolvedVersion.versionNumber} (${resolvedVersion.id}) | Files: ${files.length}`,
           `Workbench: ${workbenchUrl}`,
           `Preview: ${previewUrl}`,
-        ].join("\n");
+        ];
+
+        if (contents !== undefined) {
+          for (const file of files) {
+            const fileContent = contents[file.path];
+            if (fileContent !== undefined) {
+              lines.push("", `--- ${file.path} ---`, fileContent);
+            }
+          }
+          if (fileErrors.length > 0) {
+            lines.push("", ...fileErrors);
+          }
+        }
+
+        const text = lines.join("\n");
 
         return {
           content: [{ type: "text", text }],
@@ -439,6 +510,7 @@ export function registerArtiToolsAndResources(
             artifact: detail.artifact,
             version: resolvedVersion,
             files,
+            ...(contents !== undefined ? { contents } : {}),
             workbenchUrl,
             studioUrl: workbenchUrl,
             previewUrl,

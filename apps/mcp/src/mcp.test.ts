@@ -838,4 +838,152 @@ describe("@arti/mcp Streamable HTTP server", () => {
     expect(inspectLiveResult.structuredContent?.screenshotBase64).toBeUndefined();
     expect(inspectLiveResult.content.some((block) => block.type === "image")).toBe(true);
   });
+
+  it("fetches and returns full VFS file contents when get_artifact is called with includeContent: true", async () => {
+    const multiFiles = [
+      SAMPLE_FILE,
+      {
+        versionId: VERSION_1_ID,
+        path: "src/components/Revenue Chart.tsx",
+        blobSha256: SHA,
+        sizeBytes: 92,
+        mimeType: "text/typescript",
+      },
+      {
+        versionId: VERSION_1_ID,
+        path: "data/metrics.json",
+        blobSha256: SHA,
+        sizeBytes: 36,
+        mimeType: "application/json",
+      },
+    ] as const;
+
+    const fileBodyByPath: Record<string, { readonly body: string; readonly contentType: string }> =
+      {
+        "App.tsx": {
+          body: 'import { RevenueChart } from "./src/components/Revenue Chart";\nexport default function App() { return <RevenueChart />; }',
+          contentType: "text/typescript; charset=utf-8",
+        },
+        "src/components/Revenue Chart.tsx": {
+          body: "export function RevenueChart() { return <section>Revenue</section>; }",
+          contentType: "text/typescript; charset=utf-8",
+        },
+        "data/metrics.json": {
+          body: '{"revenue":125000,"currency":"USD"}',
+          contentType: "application/json; charset=utf-8",
+        },
+      };
+
+    const recordedUrls: string[] = [];
+    const fetchFn: FetchFn = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      recordedUrls.push(`${method} ${url}`);
+      const parsedUrl = new URL(url);
+      const pathname = parsedUrl.pathname;
+
+      if (method === "GET" && pathname === `/v1/artifacts/${ARTIFACT_ID}`) {
+        return jsonResponse({
+          artifact: SAMPLE_ARTIFACT,
+          latestVersion: { ...SAMPLE_VERSION_1, fileCount: multiFiles.length },
+          files: multiFiles,
+        });
+      }
+
+      const filePrefix = `/v1/artifacts/${ARTIFACT_ID}/versions/1/files/`;
+      if (method === "GET" && pathname.startsWith(filePrefix)) {
+        const encodedRelPath = pathname.slice(filePrefix.length);
+        const decodedRelPath = encodedRelPath
+          .split("/")
+          .map((seg) => decodeURIComponent(seg))
+          .join("/");
+        const match = fileBodyByPath[decodedRelPath];
+        if (match !== undefined) {
+          return new Response(match.body, {
+            status: 200,
+            headers: { "Content-Type": match.contentType },
+          });
+        }
+      }
+
+      return jsonResponse(
+        { error: { code: "NOT_FOUND", message: `Unhandled mock route: ${method} ${pathname}` } },
+        404,
+      );
+    };
+
+    const app = createMcpApp({ config: makeConfig(), fetchFn });
+    const sessionId = await initializeSession(app);
+    const sessionHeaders = { "Mcp-Session-Id": sessionId };
+
+    // Calling without includeContent should omit contents and not fetch file blobs
+    const withoutContentRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 40,
+        method: "tools/call",
+        params: {
+          name: "get_artifact",
+          arguments: { artifactId: ARTIFACT_ID },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(withoutContentRes.response.status).toBe(200);
+    const withoutContentResult = withoutContentRes.json?.result as {
+      readonly isError?: boolean;
+      readonly structuredContent?: { readonly contents?: unknown };
+    };
+    expect(withoutContentResult.isError).toBeUndefined();
+    expect(withoutContentResult.structuredContent?.contents).toBeUndefined();
+    expect(recordedUrls.some((u) => u.includes("/files/"))).toBe(false);
+
+    // Calling with includeContent: true should fetch every VFS file preserving '/' separators
+    const withContentRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 41,
+        method: "tools/call",
+        params: {
+          name: "get_artifact",
+          arguments: { artifactId: ARTIFACT_ID, includeContent: true },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(withContentRes.response.status).toBe(200);
+    const withContentResult = withContentRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly type: string; readonly text?: string }>;
+      readonly structuredContent?: {
+        readonly files?: readonly { readonly path: string }[];
+        readonly contents?: Record<string, string>;
+      };
+    };
+    expect(withContentResult.isError).toBeUndefined();
+    expect(withContentResult.structuredContent?.files).toHaveLength(3);
+    expect(withContentResult.structuredContent?.contents).toEqual({
+      "App.tsx": fileBodyByPath["App.tsx"]?.body,
+      "src/components/Revenue Chart.tsx": fileBodyByPath["src/components/Revenue Chart.tsx"]?.body,
+      "data/metrics.json": fileBodyByPath["data/metrics.json"]?.body,
+    });
+
+    // Verify URL path encoding preserved '/' and encoded spaces in segments
+    expect(recordedUrls).toContain(
+      `GET http://localhost:4000/v1/artifacts/${ARTIFACT_ID}/versions/1/files/src/components/Revenue%20Chart.tsx`,
+    );
+    expect(recordedUrls).toContain(
+      `GET http://localhost:4000/v1/artifacts/${ARTIFACT_ID}/versions/1/files/data/metrics.json`,
+    );
+
+    // Verify text response includes formatted file contents
+    const text = withContentResult.content[0]?.text ?? "";
+    expect(text).toContain("--- App.tsx ---");
+    expect(text).toContain("--- src/components/Revenue Chart.tsx ---");
+    expect(text).toContain("export function RevenueChart()");
+    expect(text).toContain("--- data/metrics.json ---");
+    expect(text).toContain('{"revenue":125000,"currency":"USD"}');
+  });
 });

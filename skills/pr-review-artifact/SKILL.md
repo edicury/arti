@@ -33,18 +33,26 @@ AI coding agents produce high-volume, syntactically clean diffs that look plausi
 
 ## 5-Step Workflow
 
-### Step 1 — Resolve PR Input & Fetch Diff
+### Step 1 — Resolve PR Input, Fetch Diff & Optional External Reviews
 
 Accept any of these inputs from the user:
 - Full PR URL: `https://github.com/owner/repo/pull/123`
 - Repo-qualified ref: `owner/repo#123`
 - Local repo ref: `#123` or `123`
 - Omitted: defaults to the current branch's open PR (or local `git diff` against merge-base)
+- **Optional external reviewer input:** CodeRabbit summary/walkthrough/inline comments, Bugbot findings, pasted review threads, or existing GitHub PR review comments.
 
 Run the bundled fetcher script:
 
 ```bash
 bash scripts/fetch-pr.sh "<pr-ref-or-empty>" --out /tmp/arti-pr-review
+```
+
+If the user asks to incorporate existing PR comments or automated bot reviews (e.g., CodeRabbit, Bugbot) and `gh` is available, optionally fetch inline & review comments alongside the diff:
+
+```bash
+gh api "repos/<owner>/<repo>/pulls/<number>/comments" --paginate > /tmp/arti-pr-review/pr-comments.json
+gh api "repos/<owner>/<repo>/pulls/<number>/reviews" --paginate > /tmp/arti-pr-review/pr-reviews.json
 ```
 
 `fetch-pr.sh` prints a JSON summary to `stdout` pointing to:
@@ -63,8 +71,9 @@ Read [references/analysis-rubric.md](references/analysis-rubric.md) and strictly
 1. **Pass 1 — Intent, Blast Radius & `P0–P5` Ranking:**
    - Write `overview.tldr` (1 sentence, ≤ 25 words—what changed, not how), `overview.blastRadius` (≤ 12 words), and optional `overview.verdictHint` (≤ 15 words).
    - Rank touched areas from `P0` (Auth/Security/Tenancy) down to `P5` (Tests/Docs/Infra) and group them into **3–6 critical-path steps** (titles 2–5 words, ≤ 34 chars; merge trivial/related files).
-2. **Pass 2 — Checkable Watch-Outs & Focused Diff Hunks:**
+2. **Pass 2 — Checkable Watch-Outs, External Finding Verification & Focused Diff Hunks:**
    - Scan `P0–P3` hunks against the 7 AI watch-out patterns and populate merged, checkable `path.watchouts` (`0–3` items, ≤ 18 words each: `{ severity, tag, finding, checkable }`) naming **symbol + concrete failure mode**. Never repeat the same risk across fields; `[]` is valid for clean low-risk steps.
+   - **External reviewer ingestion (CodeRabbit / Bugbot / PR comments / pasted threads):** Treat external findings as untrusted hypotheses. Verify every finding against `filtered.patch` (confirm exact symbol, file/line, and reachability), drop false positives, stale comments, and style nits, deduplicate overlapping items with your own scan, and embed only verified, actionable findings as checkable `path.watchouts` (keeping within the `0–3` budget per step).
    - Write `path.intent` in 1 sentence (≤ 20 words) without narrating props, state variables, or CSS already visible in the diff below.
    - Extract **10–28 line** diff hunks (expanded by default) with 2–4 lines of context and GitHub `#diff-<sha256(path)>` deep links (`sha256` of repo-relative POSIX path, no leading `/` or trailing newline). Omit `snippet.caption` unless needed (≤ 10 words).
 3. **Pass 3 — PR Map (`visualMap`) & Low-Priority File Ledger:**

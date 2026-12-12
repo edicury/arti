@@ -1,0 +1,23 @@
+{
+  "name": "freeform",
+  "displayName": "arti:freeform",
+  "version": "0.1.0",
+  "description": "Create, update, validate, visually inspect, and publish freeform Arti artifacts (React apps, dashboards, diagrams, slides, SVG, HTML, Markdown, Mermaid, Vega-Lite).",
+  "author": {
+    "name": "edicury"
+  },
+  "license": "MIT",
+  "keywords": [
+    "arti",
+    "artifacts",
+    "react",
+    "dashboards",
+    "diagrams",
+    "mermaid",
+    "vega-lite",
+    "slides",
+    "svg"
+  ],
+  "skills": "./skills",
+  "mcpServers": "./.mcp.json"
+}

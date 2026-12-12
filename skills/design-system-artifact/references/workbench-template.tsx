@@ -1,0 +1,2373 @@
+import {
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  Copy,
+  Crosshair,
+  HelpCircle,
+  Layers,
+  Maximize2,
+  Menu,
+  Monitor,
+  Moon,
+  Play,
+  RotateCcw,
+  Smartphone,
+  Sparkles,
+  Sun,
+  Tablet,
+  X,
+  Zap,
+  ZapOff,
+} from "lucide-react";
+import type React from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+// ============================================================================
+// Exported Contract Types
+// ============================================================================
+
+export type UiState = "default" | "loading" | "empty" | "error";
+export type ViewportMode = "desktop" | "tablet" | "mobile" | "full";
+export type StageTheme = "light" | "dark";
+export type MotionMode = "normal" | "reduced";
+
+export interface TokenColorEntry {
+  key: string;
+  cssVar: string;
+  label: string;
+  role: "surface" | "text" | "brand" | "semantic";
+  light: string;
+  dark: string;
+  pairedBgKey?: string;
+}
+
+export interface TypeScaleEntry {
+  name: string;
+  size: string;
+  lineHeight: string;
+  weight: string;
+  tracking?: string;
+  sample: string;
+  fontFamily?: "sans" | "display" | "mono";
+}
+
+export interface MotionTokenEntry {
+  name: string;
+  duration: string;
+  easing: string;
+  usage: string;
+}
+
+export interface ComponentSpec {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  tokens: string[];
+  variants: string[];
+  sizes?: string[];
+  codeSnippet: string;
+  renderPreview: (props: {
+    variant: string;
+    size: string;
+    disabled: boolean;
+    loading: boolean;
+  }) => React.ReactNode;
+}
+
+export interface MockupScenario {
+  id: string;
+  label: string;
+  description: string;
+  screenId: string;
+  uiState: UiState;
+  theme?: StageTheme;
+  badge?: string;
+}
+
+export interface ScreenProps {
+  uiState: UiState;
+  theme: StageTheme;
+  scenarioId: string;
+  onNavigate: (screenId: string) => void;
+  onNotify?: (message: string) => void;
+}
+
+export interface ScreenDefinition {
+  id: string;
+  title: string;
+  group?: string;
+  route?: string;
+  description?: string;
+  component: React.FC<ScreenProps>;
+}
+
+export interface DesignSystemSpec {
+  name: string;
+  tagline: string;
+  domain: string;
+  defaultTheme?: StageTheme;
+  defaultViewport?: ViewportMode;
+  artifactId?: string;
+  fontStacks: {
+    sans: string;
+    display?: string;
+    mono: string;
+  };
+  colors: TokenColorEntry[];
+  typography: TypeScaleEntry[];
+  spacing: Array<{ name: string; px: number }>;
+  radii: Array<{ name: string; value: string }>;
+  shadows: Array<{ name: string; light: string; dark: string }>;
+  motion: MotionTokenEntry[];
+  components: ComponentSpec[];
+  scenarios?: MockupScenario[];
+  rawFiles?: {
+    themeCss?: string;
+    tailwindThemeCss?: string;
+    tokensJson?: string;
+    designSpecJson?: string;
+  };
+}
+
+export interface WorkbenchProps {
+  spec: DesignSystemSpec;
+  screens: ScreenDefinition[];
+  initialScreenId?: string;
+}
+
+// ============================================================================
+// Internal Types
+// ============================================================================
+
+type ActiveView = "screens" | "system" | "extract";
+type ExtractTab = "prompt" | "theme" | "tailwind" | "tokens" | "components";
+
+interface InspectBox {
+  label: string;
+  tag: string;
+  componentId?: string;
+  tokens: string[];
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  fontSize: string;
+  fontWeight: string;
+  lineHeight: string;
+  borderRadius: string;
+}
+
+interface CopyFallbackState {
+  title: string;
+  content: string;
+}
+
+// ============================================================================
+// Color & WCAG 2.1 Contrast Utilities (Pure TS)
+// ============================================================================
+
+function normalizeCssVar(raw: string): string {
+  return raw.startsWith("--") ? raw : `--${raw}`;
+}
+
+function parseColorToRgb(input: string): [number, number, number] | null {
+  const trimmed = input.trim();
+  if (trimmed.startsWith("#")) {
+    const hex = trimmed.slice(1);
+    if (hex.length === 3 || hex.length === 4) {
+      const r = Number.parseInt(hex[0] + hex[0], 16);
+      const g = Number.parseInt(hex[1] + hex[1], 16);
+      const b = Number.parseInt(hex[2] + hex[2], 16);
+      if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+        return [r, g, b];
+      }
+    }
+    if (hex.length === 6 || hex.length === 8) {
+      const r = Number.parseInt(hex.slice(0, 2), 16);
+      const g = Number.parseInt(hex.slice(2, 4), 16);
+      const b = Number.parseInt(hex.slice(4, 6), 16);
+      if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+        return [r, g, b];
+      }
+    }
+    return null;
+  }
+
+  const rgbMatch = trimmed.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (rgbMatch) {
+    return [Number(rgbMatch[1]), Number(rgbMatch[2]), Number(rgbMatch[3])];
+  }
+  return null;
+}
+
+function relativeLuminance(rgb: [number, number, number]): number {
+  const [r, g, b] = rgb.map((channel) => {
+    const s = channel / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function computeContrastRatio(fg: string, bg: string): number | null {
+  const fgRgb = parseColorToRgb(fg);
+  const bgRgb = parseColorToRgb(bg);
+  if (!fgRgb || !bgRgb) return null;
+  const l1 = relativeLuminance(fgRgb);
+  const l2 = relativeLuminance(bgRgb);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+function getWcagGrade(ratio: number | null): {
+  label: "AAA" | "AA" | "AA Large" | "Fail" | "N/A";
+  tone: "pass" | "warn" | "fail" | "muted";
+} {
+  if (ratio === null) return { label: "N/A", tone: "muted" };
+  if (ratio >= 7) return { label: "AAA", tone: "pass" };
+  if (ratio >= 4.5) return { label: "AA", tone: "pass" };
+  if (ratio >= 3) return { label: "AA Large", tone: "warn" };
+  return { label: "Fail", tone: "fail" };
+}
+
+// ============================================================================
+// Scoped CSS & Extract File Generators
+// ============================================================================
+
+function buildScopedStageCss(spec: DesignSystemSpec): string {
+  const lightVars: string[] = [
+    `  --ds-font-sans: ${spec.fontStacks.sans};`,
+    `  --ds-font-display: ${spec.fontStacks.display ?? spec.fontStacks.sans};`,
+    `  --ds-font-mono: ${spec.fontStacks.mono};`,
+  ];
+  const darkVars: string[] = [
+    `  --ds-font-sans: ${spec.fontStacks.sans};`,
+    `  --ds-font-display: ${spec.fontStacks.display ?? spec.fontStacks.sans};`,
+    `  --ds-font-mono: ${spec.fontStacks.mono};`,
+  ];
+
+  for (const color of spec.colors) {
+    const varName = normalizeCssVar(color.cssVar);
+    lightVars.push(`  ${varName}: ${color.light};`);
+    darkVars.push(`  ${varName}: ${color.dark};`);
+  }
+
+  for (const radius of spec.radii) {
+    const key = radius.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+    lightVars.push(`  --ds-radius-${key}: ${radius.value};`);
+    darkVars.push(`  --ds-radius-${key}: ${radius.value};`);
+  }
+
+  for (const shadow of spec.shadows) {
+    const key = shadow.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+    lightVars.push(`  --ds-shadow-${key}: ${shadow.light};`);
+    darkVars.push(`  --ds-shadow-${key}: ${shadow.dark};`);
+  }
+
+  for (const motion of spec.motion) {
+    const key = motion.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+    lightVars.push(`  --ds-motion-${key}: ${motion.duration} ${motion.easing};`);
+    darkVars.push(`  --ds-motion-${key}: ${motion.duration} ${motion.easing};`);
+  }
+
+  return [
+    `.ds-stage {`,
+    `  container-type: inline-size;`,
+    `  font-family: var(--ds-font-sans);`,
+    `  color: var(--ds-text, inherit);`,
+    `  background-color: var(--ds-bg, transparent);`,
+    `  color-scheme: light;`,
+    `}`,
+    `.ds-stage[data-ds-theme="light"] {`,
+    `  color-scheme: light;`,
+    ...lightVars,
+    `}`,
+    `.ds-stage[data-ds-theme="dark"] {`,
+    `  color-scheme: dark;`,
+    ...darkVars,
+    `}`,
+    `.ds-stage[data-ds-motion="reduced"],`,
+    `.ds-stage[data-ds-motion="reduced"] *,`,
+    `.ds-stage[data-ds-motion="reduced"] *::before,`,
+    `.ds-stage[data-ds-motion="reduced"] *::after {`,
+    `  animation-duration: 0.01ms !important;`,
+    `  animation-iteration-count: 1 !important;`,
+    `  transition-duration: 0.01ms !important;`,
+    `  scroll-behavior: auto !important;`,
+    `}`,
+    `@keyframes ds-screen-enter {`,
+    `  from { opacity: 0; transform: translateY(6px); }`,
+    `  to { opacity: 1; transform: translateY(0); }`,
+    `}`,
+    `.ds-screen-transition {`,
+    `  animation: ds-screen-enter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;`,
+    `}`,
+  ].join("\n");
+}
+
+function generateThemeCss(spec: DesignSystemSpec): string {
+  if (spec.rawFiles?.themeCss) return spec.rawFiles.themeCss;
+
+  const lightLines: string[] = [
+    `  /* Typography */`,
+    `  --ds-font-sans: ${spec.fontStacks.sans};`,
+    `  --ds-font-display: ${spec.fontStacks.display ?? spec.fontStacks.sans};`,
+    `  --ds-font-mono: ${spec.fontStacks.mono};`,
+    ``,
+    `  /* Colors */`,
+  ];
+  for (const c of spec.colors) {
+    lightLines.push(`  ${normalizeCssVar(c.cssVar)}: ${c.light}; /* ${c.label} */`);
+  }
+
+  if (spec.spacing.length > 0) {
+    lightLines.push(``, `  /* Spacing */`);
+    for (const s of spec.spacing) {
+      const key = s.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+      lightLines.push(`  --ds-space-${key}: ${s.px}px;`);
+    }
+  }
+
+  if (spec.radii.length > 0) {
+    lightLines.push(``, `  /* Radii */`);
+    for (const r of spec.radii) {
+      const key = r.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+      lightLines.push(`  --ds-radius-${key}: ${r.value};`);
+    }
+  }
+
+  if (spec.shadows.length > 0) {
+    lightLines.push(``, `  /* Shadows */`);
+    for (const sh of spec.shadows) {
+      const key = sh.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+      lightLines.push(`  --ds-shadow-${key}: ${sh.light};`);
+    }
+  }
+
+  if (spec.motion.length > 0) {
+    lightLines.push(``, `  /* Motion */`);
+    for (const m of spec.motion) {
+      const key = m.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+      lightLines.push(`  --ds-motion-${key}-duration: ${m.duration};`);
+      lightLines.push(`  --ds-motion-${key}-easing: ${m.easing};`);
+    }
+  }
+
+  const darkLines: string[] = [];
+  for (const c of spec.colors) {
+    darkLines.push(`  ${normalizeCssVar(c.cssVar)}: ${c.dark};`);
+  }
+  for (const sh of spec.shadows) {
+    const key = sh.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+    darkLines.push(`  --ds-shadow-${key}: ${sh.dark};`);
+  }
+
+  return [
+    `/* ${spec.name} — Design System Tokens (${spec.domain}) */`,
+    `:root,`,
+    `[data-theme="light"] {`,
+    ...lightLines,
+    `}`,
+    ``,
+    `[data-theme="dark"] {`,
+    ...darkLines,
+    `}`,
+    ``,
+    `@media (prefers-reduced-motion: reduce) {`,
+    `  *, *::before, *::after {`,
+    `    animation-duration: 0.01ms !important;`,
+    `    transition-duration: 0.01ms !important;`,
+    `  }`,
+    `}`,
+  ].join("\n");
+}
+
+function generateTailwindThemeCss(spec: DesignSystemSpec): string {
+  if (spec.rawFiles?.tailwindThemeCss) return spec.rawFiles.tailwindThemeCss;
+
+  const lines: string[] = [
+    `/* ${spec.name} — Tailwind CSS v4 @theme mapping */`,
+    `@import "tailwindcss";`,
+    ``,
+    `@theme {`,
+    `  --font-sans: var(--ds-font-sans);`,
+    `  --font-display: var(--ds-font-display);`,
+    `  --font-mono: var(--ds-font-mono);`,
+  ];
+
+  for (const c of spec.colors) {
+    const tokenSlug = c.key.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+    lines.push(`  --color-ds-${tokenSlug}: var(${normalizeCssVar(c.cssVar)});`);
+  }
+
+  for (const r of spec.radii) {
+    const key = r.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+    lines.push(`  --radius-ds-${key}: ${r.value};`);
+  }
+
+  for (const sh of spec.shadows) {
+    const key = sh.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+    lines.push(`  --shadow-ds-${key}: var(--ds-shadow-${key});`);
+  }
+
+  lines.push(`}`);
+  return lines.join("\n");
+}
+
+function generateTokensJson(spec: DesignSystemSpec): string {
+  if (spec.rawFiles?.tokensJson) return spec.rawFiles.tokensJson;
+
+  const colorLight: Record<string, { $value: string; $type: string; $description: string }> = {};
+  const colorDark: Record<string, { $value: string; $type: string; $description: string }> = {};
+  for (const c of spec.colors) {
+    colorLight[c.key] = {
+      $value: c.light,
+      $type: "color",
+      $description: `${c.label} (${c.role}) — ${normalizeCssVar(c.cssVar)}`,
+    };
+    colorDark[c.key] = {
+      $value: c.dark,
+      $type: "color",
+      $description: `${c.label} (${c.role}) — ${normalizeCssVar(c.cssVar)}`,
+    };
+  }
+
+  const typography: Record<
+    string,
+    {
+      $type: string;
+      $value: {
+        fontFamily: string;
+        fontSize: string;
+        fontWeight: string;
+        lineHeight: string;
+        letterSpacing?: string;
+      };
+    }
+  > = {};
+  for (const t of spec.typography) {
+    const family =
+      t.fontFamily === "mono"
+        ? spec.fontStacks.mono
+        : t.fontFamily === "display"
+          ? (spec.fontStacks.display ?? spec.fontStacks.sans)
+          : spec.fontStacks.sans;
+    typography[t.name] = {
+      $type: "typography",
+      $value: {
+        fontFamily: family,
+        fontSize: t.size,
+        fontWeight: t.weight,
+        lineHeight: t.lineHeight,
+        ...(t.tracking ? { letterSpacing: t.tracking } : {}),
+      },
+    };
+  }
+
+  const spacing: Record<string, { $value: string; $type: string }> = {};
+  for (const s of spec.spacing) {
+    spacing[s.name] = { $value: `${s.px}px`, $type: "dimension" };
+  }
+
+  const radius: Record<string, { $value: string; $type: string }> = {};
+  for (const r of spec.radii) {
+    radius[r.name] = { $value: r.value, $type: "dimension" };
+  }
+
+  const shadow: Record<
+    string,
+    { light: { $value: string; $type: string }; dark: { $value: string; $type: string } }
+  > = {};
+  for (const sh of spec.shadows) {
+    shadow[sh.name] = {
+      light: { $value: sh.light, $type: "shadow" },
+      dark: { $value: sh.dark, $type: "shadow" },
+    };
+  }
+
+  const motion: Record<
+    string,
+    {
+      duration: { $value: string; $type: string };
+      easing: { $value: string; $type: string };
+      $description: string;
+    }
+  > = {};
+  for (const m of spec.motion) {
+    motion[m.name] = {
+      duration: { $value: m.duration, $type: "duration" },
+      easing: { $value: m.easing, $type: "cubicBezier" },
+      $description: m.usage,
+    };
+  }
+
+  const doc = {
+    $schema: "https://tr.designtokens.org/format/",
+    $metadata: {
+      name: spec.name,
+      domain: spec.domain,
+      tagline: spec.tagline,
+    },
+    color: { light: colorLight, dark: colorDark },
+    typography,
+    spacing,
+    radius,
+    shadow,
+    motion,
+  };
+
+  return JSON.stringify(doc, null, 2);
+}
+
+function generateAgentPrompt(spec: DesignSystemSpec, screens: ScreenDefinition[]): string {
+  const lines: string[] = [
+    `Implement the "${spec.name}" UI (${spec.domain}) using the design system specification below.`,
+    ``,
+    `Summary: ${spec.tagline}`,
+  ];
+
+  if (spec.artifactId) {
+    lines.push(`Reference Artifact ID: ${spec.artifactId}`);
+  }
+
+  lines.push(
+    ``,
+    `## 1. Typography`,
+    `- Sans: ${spec.fontStacks.sans}`,
+    ...(spec.fontStacks.display ? [`- Display: ${spec.fontStacks.display}`] : []),
+    `- Mono: ${spec.fontStacks.mono}`,
+    ``,
+    `## 2. Core Color Tokens (Light / Dark)`,
+    ...spec.colors.map(
+      (c) =>
+        `- ${normalizeCssVar(c.cssVar)} (${c.role}): light ${c.light} / dark ${c.dark} — ${c.label}`,
+    ),
+    ``,
+    `## 3. Screens to Build (${screens.length})`,
+    ...screens.map(
+      (s) =>
+        `- ${s.title}${s.route ? ` (${s.route})` : ""}${s.description ? ` — ${s.description}` : ""}`,
+    ),
+  );
+
+  if (spec.components.length > 0) {
+    lines.push(
+      ``,
+      `## 4. Reusable Components (${spec.components.length})`,
+      ...spec.components.map(
+        (comp) =>
+          `- ${comp.name} [${comp.category}]: variants (${comp.variants.join(", ")})${
+            comp.sizes?.length ? `, sizes (${comp.sizes.join(", ")})` : ""
+          } — tokens: ${comp.tokens.join(", ")}`,
+      ),
+    );
+  }
+
+  lines.push(
+    ``,
+    `## 5. Implementation Requirements`,
+    `- Use semantic CSS custom properties (--ds-*) from theme.css so light and dark themes switch without hardcoding hex values.`,
+    `- Support default, loading, empty, and error states on data-driven screens.`,
+    `- Respect prefers-reduced-motion for all transitions and micro-interactions.`,
+    `- Ensure responsive reflow across mobile (390px), tablet (768px), and desktop (1440px).`,
+  );
+
+  return lines.join("\n");
+}
+
+// ============================================================================
+// Clipboard Helper (Zero-network, iframe-safe)
+// ============================================================================
+
+async function tryCopyText(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to execCommand fallback
+  }
+
+  try {
+    if (typeof document !== "undefined") {
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.top = "-9999px";
+      textarea.style.left = "-9999px";
+      document.body.appendChild(textarea);
+      textarea.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(textarea);
+      return ok;
+    }
+  } catch {
+    return false;
+  }
+
+  return false;
+}
+
+// ============================================================================
+// Sub-Components (System View Helpers)
+// ============================================================================
+
+function MotionPreviewRow({ token }: { token: MotionTokenEntry }) {
+  const [playing, setPlaying] = useState(false);
+
+  const handlePlay = () => {
+    setPlaying(false);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        setPlaying(true);
+      });
+    });
+  };
+
+  useEffect(() => {
+    if (!playing) return;
+    const ms = Number.parseFloat(token.duration) * (token.duration.endsWith("ms") ? 1 : 1000);
+    const resetDelay = Number.isFinite(ms) ? Math.max(ms + 450, 750) : 900;
+    const timer = window.setTimeout(() => setPlaying(false), resetDelay);
+    return () => window.clearTimeout(timer);
+  }, [playing, token.duration]);
+
+  return (
+    <div className="grid grid-cols-1 gap-3 border-b border-[#262626] px-4 py-3 last:border-b-0 md:grid-cols-[140px_90px_180px_1fr_170px] md:items-center">
+      <div className="font-mono text-xs font-medium text-[#F5F5F5]">{token.name}</div>
+      <div className="font-mono text-xs text-[#D4D4D4]">{token.duration}</div>
+      <div className="truncate font-mono text-xs text-[#737373]" title={token.easing}>
+        {token.easing}
+      </div>
+      <div className="text-xs text-[#D4D4D4]">{token.usage}</div>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={handlePlay}
+          className="inline-flex h-7 items-center gap-1 rounded border border-[#262626] bg-[#111111] px-2 text-[11px] font-medium text-[#F5F5F5] hover:border-[#737373] hover:bg-[#1A1A1A]"
+        >
+          <Play className="h-3 w-3" />
+          Play
+        </button>
+        <div className="relative h-5 flex-1 overflow-hidden rounded-full border border-[#262626] bg-[#0A0A0A]">
+          <div
+            className="absolute top-0.5 left-0.5 h-3.5 w-3.5 rounded-full bg-[#F5F5F5]"
+            style={{
+              transform: playing ? "translateX(calc(100% + 44px))" : "translateX(0px)",
+              transition: playing ? `transform ${token.duration} ${token.easing}` : "none",
+            }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ComponentMatrixCard({
+  comp,
+  previewTheme,
+  highlighted,
+  onCopy,
+}: {
+  comp: ComponentSpec;
+  previewTheme: StageTheme;
+  highlighted: boolean;
+  onCopy: (label: string, text: string) => void;
+}) {
+  const [variant, setVariant] = useState(comp.variants[0] ?? "default");
+  const [size, setSize] = useState(comp.sizes?.[0] ?? "md");
+  const [disabled, setDisabled] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [showCode, setShowCode] = useState(false);
+
+  return (
+    <div
+      id={`ds-comp-${comp.id}`}
+      className={`overflow-hidden rounded-lg border bg-[#0A0A0A] transition-colors ${
+        highlighted ? "border-[#F5F5F5]" : "border-[#262626]"
+      }`}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#262626] bg-[#111111] px-4 py-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <h4 className="text-sm font-semibold text-[#F5F5F5]">{comp.name}</h4>
+            <span className="rounded border border-[#262626] bg-[#0A0A0A] px-1.5 py-0.5 font-mono text-[10px] text-[#737373]">
+              {comp.category}
+            </span>
+          </div>
+          <p className="mt-0.5 text-xs text-[#737373]">{comp.description}</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowCode((v) => !v)}
+          className="inline-flex h-7 items-center gap-1.5 rounded border border-[#262626] bg-[#0A0A0A] px-2.5 text-xs text-[#D4D4D4] hover:border-[#737373] hover:text-[#F5F5F5]"
+        >
+          <Code2 className="h-3.5 w-3.5" />
+          {showCode ? "Hide TSX" : "TSX"}
+        </button>
+      </div>
+
+      {/* Controls Bar */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-[#262626] bg-[#0A0A0A] px-4 py-2 text-xs">
+        {comp.variants.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="mr-1 text-[11px] text-[#737373]">Variant</span>
+            {comp.variants.map((v) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => setVariant(v)}
+                className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                  variant === v
+                    ? "bg-[#F5F5F5] text-[#000000]"
+                    : "border border-[#262626] bg-[#111111] text-[#D4D4D4] hover:border-[#737373]"
+                }`}
+              >
+                {v}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {comp.sizes && comp.sizes.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="mr-1 text-[11px] text-[#737373]">Size</span>
+            {comp.sizes.map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => setSize(s)}
+                className={`rounded px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                  size === s
+                    ? "bg-[#F5F5F5] text-[#000000]"
+                    : "border border-[#262626] bg-[#111111] text-[#D4D4D4] hover:border-[#737373]"
+                }`}
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="ml-auto flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setDisabled((d) => !d)}
+            className={`rounded border px-2 py-0.5 text-[11px] ${
+              disabled
+                ? "border-[#F5F5F5] bg-[#F5F5F5] text-[#000000]"
+                : "border-[#262626] bg-[#111111] text-[#D4D4D4] hover:border-[#737373]"
+            }`}
+          >
+            Disabled
+          </button>
+          <button
+            type="button"
+            onClick={() => setLoading((l) => !l)}
+            className={`rounded border px-2 py-0.5 text-[11px] ${
+              loading
+                ? "border-[#F5F5F5] bg-[#F5F5F5] text-[#000000]"
+                : "border-[#262626] bg-[#111111] text-[#D4D4D4] hover:border-[#737373]"
+            }`}
+          >
+            Loading
+          </button>
+        </div>
+      </div>
+
+      {/* Mini Theme-Scoped Stage */}
+      <div
+        className="ds-stage flex min-h-[120px] items-center justify-center p-6"
+        data-ds-theme={previewTheme}
+      >
+        {comp.renderPreview({ variant, size, disabled, loading })}
+      </div>
+
+      {/* Token Footer */}
+      {comp.tokens.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-[#262626] bg-[#0A0A0A] px-4 py-2">
+          <span className="text-[10px] uppercase tracking-wider text-[#737373]">Tokens</span>
+          {comp.tokens.map((tok) => (
+            <span
+              key={tok}
+              className="rounded border border-[#262626] bg-[#111111] px-1.5 py-0.5 font-mono text-[10px] text-[#D4D4D4]"
+            >
+              {tok}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Collapsible TSX Snippet */}
+      {showCode && (
+        <div className="border-t border-[#262626] bg-[#000000]">
+          <div className="flex items-center justify-between border-b border-[#262626] px-4 py-1.5">
+            <span className="font-mono text-[11px] text-[#737373]">{comp.name}.tsx</span>
+            <button
+              type="button"
+              onClick={() => onCopy(`${comp.name}.tsx`, comp.codeSnippet)}
+              className="inline-flex items-center gap-1 rounded border border-[#262626] bg-[#111111] px-2 py-0.5 text-[11px] text-[#D4D4D4] hover:border-[#737373] hover:text-[#F5F5F5]"
+            >
+              <Copy className="h-3 w-3" />
+              Copy
+            </button>
+          </div>
+          <pre className="max-h-72 overflow-auto p-4 font-mono text-xs leading-relaxed text-[#D4D4D4]">
+            <code>{comp.codeSnippet}</code>
+          </pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// Main Workbench Shell
+// ============================================================================
+
+export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
+  const firstScreenId = initialScreenId ?? screens[0]?.id ?? "";
+
+  // Core workbench state
+  const [activeView, setActiveView] = useState<ActiveView>("screens");
+  const [activeScreenId, setActiveScreenId] = useState<string>(firstScreenId);
+  const [navHistory, setNavHistory] = useState<string[]>(firstScreenId ? [firstScreenId] : []);
+  const [viewport, setViewport] = useState<ViewportMode>(spec.defaultViewport ?? "desktop");
+  const [stageTheme, setStageTheme] = useState<StageTheme>(spec.defaultTheme ?? "light");
+  const [systemTheme, setSystemTheme] = useState<StageTheme>(spec.defaultTheme ?? "light");
+  const [uiState, setUiState] = useState<UiState>("default");
+  const [motionMode, setMotionMode] = useState<MotionMode>("normal");
+  const [activeScenarioId, setActiveScenarioId] = useState<string>("");
+  const [resetKey, setResetKey] = useState<number>(0);
+
+  // Inspect / Redline state
+  const [inspectMode, setInspectMode] = useState<boolean>(false);
+  const [hoveredBox, setHoveredBox] = useState<InspectBox | null>(null);
+  const [selectedBox, setSelectedBox] = useState<InspectBox | null>(null);
+  const [highlightedComponentId, setHighlightedComponentId] = useState<string | null>(null);
+
+  // Chrome & Modal state
+  const [mobileRailOpen, setMobileRailOpen] = useState<boolean>(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
+  const [copyFallback, setCopyFallback] = useState<CopyFallbackState | null>(null);
+  const [promptCopied, setPromptCopied] = useState<boolean>(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [extractTab, setExtractTab] = useState<ExtractTab>("prompt");
+  const [selectedExtractCompId, setSelectedExtractCompId] = useState<string>(
+    spec.components[0]?.id ?? "",
+  );
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Responsive desktop 1440 scaling measurement
+  const stageContainerRef = useRef<HTMLDivElement | null>(null);
+  const dsStageRef = useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = useState<number>(1440);
+  const [measuredDesktopHeight, setMeasuredDesktopHeight] = useState<number>(900);
+
+  // Derived data
+  const scopedCss = useMemo(() => buildScopedStageCss(spec), [spec]);
+  const themeCssText = useMemo(() => generateThemeCss(spec), [spec]);
+  const tailwindCssText = useMemo(() => generateTailwindThemeCss(spec), [spec]);
+  const tokensJsonText = useMemo(() => generateTokensJson(spec), [spec]);
+  const agentPromptText = useMemo(() => generateAgentPrompt(spec, screens), [spec, screens]);
+
+  const activeScreen = useMemo(
+    () => screens.find((s) => s.id === activeScreenId) ?? screens[0],
+    [screens, activeScreenId],
+  );
+
+  const activeScenario = useMemo(
+    () => spec.scenarios?.find((sc) => sc.id === activeScenarioId) ?? null,
+    [spec.scenarios, activeScenarioId],
+  );
+
+  const groupedScreens = useMemo(() => {
+    const groups = new Map<string, ScreenDefinition[]>();
+    for (const screen of screens) {
+      const groupName = screen.group ?? "Screens";
+      const list = groups.get(groupName) ?? [];
+      list.push(screen);
+      groups.set(groupName, list);
+    }
+    return Array.from(groups.entries());
+  }, [screens]);
+
+  const fitRatio = useMemo(() => {
+    if (viewport !== "desktop") return 1;
+    const available = Math.max(320, containerWidth - 48);
+    return Math.min(1, available / 1440);
+  }, [viewport, containerWidth]);
+
+  // Measure outer stage container width for Desktop 1440 scaling
+  useEffect(() => {
+    const el = stageContainerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setContainerWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [activeView]);
+
+  // Measure inner desktop stage height so scaled wrapper avoids excessive whitespace
+  useEffect(() => {
+    if (viewport !== "desktop") return;
+    const el = dsStageRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setMeasuredDesktopHeight(Math.max(720, Math.ceil(entry.contentRect.height)));
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [viewport, activeScreenId, resetKey, activeView]);
+
+  // Toast auto-dismiss
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = window.setTimeout(() => setToastMessage(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [toastMessage]);
+
+  // Clipboard action with sandbox fallback modal
+  const handleCopy = useCallback(async (label: string, content: string, badgeId?: string) => {
+    const ok = await tryCopyText(content);
+    if (ok) {
+      if (badgeId) {
+        setCopiedId(badgeId);
+        window.setTimeout(() => setCopiedId((prev) => (prev === badgeId ? null : prev)), 2000);
+      }
+      setToastMessage(`Copied ${label}`);
+    } else {
+      setCopyFallback({ title: label, content });
+    }
+  }, []);
+
+  const handleCopyPrompt = useCallback(async () => {
+    const ok = await tryCopyText(agentPromptText);
+    if (ok) {
+      setPromptCopied(true);
+      window.setTimeout(() => setPromptCopied(false), 2000);
+    } else {
+      setCopyFallback({ title: "Agent Prompt", content: agentPromptText });
+    }
+  }, [agentPromptText]);
+
+  // Screen navigation
+  const navigateToScreen = useCallback(
+    (screenId: string, pushHistory = true) => {
+      if (!screens.some((s) => s.id === screenId)) return;
+      setActiveScreenId(screenId);
+      setHoveredBox(null);
+      setSelectedBox(null);
+      setMobileRailOpen(false);
+      if (pushHistory) {
+        setNavHistory((prev) => (prev[prev.length - 1] === screenId ? prev : [...prev, screenId]));
+      }
+    },
+    [screens],
+  );
+
+  const handleGoBack = useCallback(() => {
+    setNavHistory((prev) => {
+      if (prev.length <= 1) return prev;
+      const next = prev.slice(0, -1);
+      const targetId = next[next.length - 1];
+      if (targetId) {
+        setActiveScreenId(targetId);
+        setHoveredBox(null);
+        setSelectedBox(null);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleSelectScenario = useCallback(
+    (scenarioId: string) => {
+      setActiveScenarioId(scenarioId);
+      if (!scenarioId) return;
+      const found = spec.scenarios?.find((sc) => sc.id === scenarioId);
+      if (!found) return;
+      setUiState(found.uiState);
+      if (found.theme) setStageTheme(found.theme);
+      navigateToScreen(found.screenId, true);
+      setResetKey((k) => k + 1);
+    },
+    [spec.scenarios, navigateToScreen],
+  );
+
+  const handleResetFlow = useCallback(() => {
+    setResetKey((k) => k + 1);
+    setHoveredBox(null);
+    setSelectedBox(null);
+    setToastMessage("Flow reset");
+  }, []);
+
+  // Inspect / Redline extraction
+  const readInspectBox = useCallback(
+    (el: HTMLElement): InspectBox | null => {
+      const stageEl = dsStageRef.current;
+      if (!stageEl) return null;
+      const stageRect = stageEl.getBoundingClientRect();
+      const rect = el.getBoundingClientRect();
+      const scale = viewport === "desktop" ? fitRatio : 1;
+      const styles = window.getComputedStyle(el);
+      const rawTokens = el.getAttribute("data-tokens") ?? "";
+      const tokens = rawTokens
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const label = el.getAttribute("data-inspect") ?? el.tagName.toLowerCase();
+      const explicitCompId = el.getAttribute("data-component-id") ?? undefined;
+      const matchedComp =
+        spec.components.find((c) => c.id === explicitCompId) ??
+        spec.components.find(
+          (c) =>
+            c.id.toLowerCase() === label.toLowerCase() ||
+            c.name.toLowerCase() === label.toLowerCase(),
+        );
+
+      return {
+        label,
+        tag: el.tagName.toLowerCase(),
+        componentId: matchedComp?.id,
+        tokens: tokens.length > 0 ? tokens : (matchedComp?.tokens ?? []),
+        top: (rect.top - stageRect.top) / scale,
+        left: (rect.left - stageRect.left) / scale,
+        width: rect.width / scale,
+        height: rect.height / scale,
+        fontSize: styles.fontSize,
+        fontWeight: styles.fontWeight,
+        lineHeight: styles.lineHeight,
+        borderRadius: styles.borderRadius,
+      };
+    },
+    [viewport, fitRatio, spec.components],
+  );
+
+  // Inspect / Redline event delegation (only attached when inspectMode is active)
+  useEffect(() => {
+    if (!inspectMode) return;
+    const stageEl = dsStageRef.current;
+    if (!stageEl) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inspectable = target?.closest("[data-inspect]") as HTMLElement | null;
+      if (!inspectable || !stageEl.contains(inspectable)) {
+        setHoveredBox(null);
+        return;
+      }
+      setHoveredBox(readInspectBox(inspectable));
+    };
+
+    const handleMouseLeave = () => {
+      setHoveredBox(null);
+    };
+
+    const handleClickCapture = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inspectable = target?.closest("[data-inspect]") as HTMLElement | null;
+      if (!inspectable || !stageEl.contains(inspectable)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setSelectedBox(readInspectBox(inspectable));
+    };
+
+    stageEl.addEventListener("mousemove", handleMouseMove);
+    stageEl.addEventListener("mouseleave", handleMouseLeave);
+    stageEl.addEventListener("click", handleClickCapture, true);
+
+    return () => {
+      stageEl.removeEventListener("mousemove", handleMouseMove);
+      stageEl.removeEventListener("mouseleave", handleMouseLeave);
+      stageEl.removeEventListener("click", handleClickCapture, true);
+    };
+  }, [inspectMode, readInspectBox]);
+
+  const handleJumpToSystemComponent = useCallback((componentId?: string) => {
+    setActiveView("system");
+    if (componentId) {
+      setHighlightedComponentId(componentId);
+      requestAnimationFrame(() => {
+        const el = document.getElementById(`ds-comp-${componentId}`);
+        el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+      window.setTimeout(() => setHighlightedComponentId(null), 2400);
+    }
+  }, []);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === "Escape") {
+        if (copyFallback) {
+          setCopyFallback(null);
+        } else if (shortcutsOpen) {
+          setShortcutsOpen(false);
+        } else if (mobileRailOpen) {
+          setMobileRailOpen(false);
+        } else if (selectedBox) {
+          setSelectedBox(null);
+        } else if (inspectMode) {
+          setInspectMode(false);
+          setHoveredBox(null);
+        }
+        return;
+      }
+
+      if (e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+      if (e.key === "1") {
+        setActiveView("screens");
+        return;
+      }
+      if (e.key === "2") {
+        setActiveView("system");
+        return;
+      }
+      if (e.key === "3") {
+        setActiveView("extract");
+        return;
+      }
+      if (e.key === "d" || e.key === "D") {
+        setStageTheme((t) => (t === "light" ? "dark" : "light"));
+        setSystemTheme((t) => (t === "light" ? "dark" : "light"));
+        return;
+      }
+      if (e.key === "i" || e.key === "I") {
+        setActiveView("screens");
+        setInspectMode((v) => {
+          if (v) {
+            setHoveredBox(null);
+            setSelectedBox(null);
+          }
+          return !v;
+        });
+        return;
+      }
+      if (e.key === "r" || e.key === "R") {
+        handleResetFlow();
+        return;
+      }
+      if ((e.key === "[" || e.key === "]") && screens.length > 1) {
+        const idx = screens.findIndex((s) => s.id === activeScreenId);
+        if (idx === -1) return;
+        const nextIdx =
+          e.key === "]" ? (idx + 1) % screens.length : (idx - 1 + screens.length) % screens.length;
+        const nextScreen = screens[nextIdx];
+        if (nextScreen) navigateToScreen(nextScreen.id, true);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    activeScreenId,
+    copyFallback,
+    handleResetFlow,
+    inspectMode,
+    mobileRailOpen,
+    navigateToScreen,
+    screens,
+    selectedBox,
+    shortcutsOpen,
+  ]);
+
+  // Helper to resolve paired background color for WCAG computation
+  const resolvePairedBg = useCallback(
+    (entry: TokenColorEntry, theme: StageTheme): { value: string; label: string } => {
+      if (entry.pairedBgKey) {
+        const found = spec.colors.find((c) => c.key === entry.pairedBgKey);
+        if (found) return { value: found[theme], label: found.key };
+      }
+      const defaultBg =
+        spec.colors.find((c) => c.key === "bg" || c.key === "background" || c.key === "surface") ??
+        spec.colors.find((c) => c.role === "surface");
+      if (defaultBg && defaultBg.key !== entry.key) {
+        return { value: defaultBg[theme], label: defaultBg.key };
+      }
+      return { value: theme === "light" ? "#FFFFFF" : "#000000", label: theme };
+    },
+    [spec.colors],
+  );
+
+  // Extract tab active payload
+  const activeExtractPayload = useMemo(() => {
+    if (extractTab === "prompt") {
+      return { filename: "agent-prompt.md", content: agentPromptText };
+    }
+    if (extractTab === "theme") {
+      return { filename: "theme.css", content: themeCssText };
+    }
+    if (extractTab === "tailwind") {
+      return { filename: "tailwind.theme.css", content: tailwindCssText };
+    }
+    if (extractTab === "tokens") {
+      return { filename: "tokens.json", content: tokensJsonText };
+    }
+    const comp = spec.components.find((c) => c.id === selectedExtractCompId) ?? spec.components[0];
+    return {
+      filename: comp ? `${comp.name}.tsx` : "Component.tsx",
+      content: comp?.codeSnippet ?? "// No components defined in DesignSystemSpec.",
+    };
+  }, [
+    extractTab,
+    agentPromptText,
+    themeCssText,
+    tailwindCssText,
+    tokensJsonText,
+    spec.components,
+    selectedExtractCompId,
+  ]);
+
+  const ActiveScreenComponent = activeScreen?.component;
+
+  return (
+    <div className="flex h-screen w-full flex-col overflow-hidden bg-[#000000] text-[#F5F5F5] antialiased">
+      {/* Scoped Stage CSS Variables (strictly isolated to .ds-stage) */}
+      <style>{scopedCss}</style>
+
+      {/* ================================================================== */}
+      {/* Top Command Bar (h-12)                                             */}
+      {/* ================================================================== */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[#262626] bg-[#0A0A0A] px-3">
+        <div className="flex min-w-0 items-center gap-2">
+          {activeView === "screens" && (
+            <button
+              type="button"
+              onClick={() => setMobileRailOpen((v) => !v)}
+              aria-label="Toggle screens rail"
+              className="inline-flex h-8 w-8 items-center justify-center rounded border border-[#262626] bg-[#111111] text-[#D4D4D4] hover:border-[#737373] hover:text-[#F5F5F5] lg:hidden"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+          )}
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded bg-[#F5F5F5] text-[#000000]">
+              <Layers className="h-3.5 w-3.5" />
+            </span>
+            <span className="truncate text-sm font-semibold tracking-tight text-[#F5F5F5]">
+              {spec.name}
+            </span>
+            <span className="hidden rounded border border-[#262626] bg-[#111111] px-1.5 py-0.5 font-mono text-[10px] text-[#737373] sm:inline-block">
+              {spec.domain}
+            </span>
+          </div>
+        </div>
+
+        {/* 3-Tab Switcher */}
+        <nav
+          aria-label="Workbench views"
+          className="flex items-center rounded-md border border-[#262626] bg-[#000000] p-0.5"
+        >
+          {(
+            [
+              { id: "screens", label: "Screens", keyHint: "1" },
+              { id: "system", label: "System", keyHint: "2" },
+              { id: "extract", label: "Extract", keyHint: "3" },
+            ] as const
+          ).map((tab) => {
+            const active = activeView === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveView(tab.id)}
+                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                  active
+                    ? "bg-[#F5F5F5] text-[#000000]"
+                    : "text-[#D4D4D4] hover:bg-[#111111] hover:text-[#F5F5F5]"
+                }`}
+              >
+                <span>{tab.label}</span>
+                <kbd
+                  className={`hidden rounded px-1 font-mono text-[10px] sm:inline-block ${
+                    active ? "bg-[#000000]/15 text-[#000000]" : "bg-[#111111] text-[#737373]"
+                  }`}
+                >
+                  {tab.keyHint}
+                </kbd>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Right Actions */}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleCopyPrompt}
+            className="inline-flex h-8 items-center gap-1.5 rounded border border-[#262626] bg-[#F5F5F5] px-2.5 text-xs font-medium text-[#000000] transition-colors hover:bg-[#D4D4D4]"
+          >
+            {promptCopied ? (
+              <>
+                <Check className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Copied</span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Copy Agent Prompt</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen(true)}
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+            className="inline-flex h-8 w-8 items-center justify-center rounded border border-[#262626] bg-[#111111] text-[#D4D4D4] hover:border-[#737373] hover:text-[#F5F5F5]"
+          >
+            <HelpCircle className="h-4 w-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* ================================================================== */}
+      {/* VIEW 1: SCREENS                                                    */}
+      {/* ================================================================== */}
+      {activeView === "screens" && (
+        <div className="flex min-h-0 flex-1 flex-col">
+          {/* Sub-Toolbar */}
+          <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-2 border-b border-[#262626] bg-[#0A0A0A] px-3 py-1.5 text-xs">
+            {/* Scenario Switcher */}
+            {spec.scenarios && spec.scenarios.length > 0 && (
+              <div className="flex items-center gap-1.5">
+                <label htmlFor="wb-scenario-select" className="text-[11px] text-[#737373]">
+                  Scenario
+                </label>
+                <div className="relative">
+                  <select
+                    id="wb-scenario-select"
+                    value={activeScenarioId}
+                    onChange={(e) => handleSelectScenario(e.target.value)}
+                    className="h-7 appearance-none rounded border border-[#262626] bg-[#111111] pr-6 pl-2 text-xs text-[#F5F5F5] focus:border-[#737373] focus:outline-none"
+                  >
+                    <option value="">Free Explore</option>
+                    {spec.scenarios.map((sc) => (
+                      <option key={sc.id} value={sc.id}>
+                        {sc.label}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute top-1.5 right-1.5 h-3.5 w-3.5 text-[#737373]" />
+                </div>
+              </div>
+            )}
+
+            {/* Viewport Switcher */}
+            <div className="flex items-center rounded border border-[#262626] bg-[#000000] p-0.5">
+              {(
+                [
+                  { id: "desktop", label: "1440", icon: Monitor },
+                  { id: "tablet", label: "768", icon: Tablet },
+                  { id: "mobile", label: "390", icon: Smartphone },
+                  { id: "full", label: "Full", icon: Maximize2 },
+                ] as const
+              ).map((vp) => {
+                const Icon = vp.icon;
+                const active = viewport === vp.id;
+                return (
+                  <button
+                    key={vp.id}
+                    type="button"
+                    onClick={() => setViewport(vp.id)}
+                    className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors ${
+                      active ? "bg-[#262626] text-[#F5F5F5]" : "text-[#737373] hover:text-[#D4D4D4]"
+                    }`}
+                  >
+                    <Icon className="h-3 w-3" />
+                    <span>{vp.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {viewport === "desktop" && fitRatio < 1 && (
+              <span className="rounded border border-[#262626] bg-[#111111] px-1.5 py-0.5 font-mono text-[10px] text-[#D4D4D4]">
+                {Math.round(fitRatio * 100)}%
+              </span>
+            )}
+
+            {/* Stage Theme */}
+            <div className="flex items-center rounded border border-[#262626] bg-[#000000] p-0.5">
+              <button
+                type="button"
+                onClick={() => setStageTheme("light")}
+                title="Light stage theme (d)"
+                className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium ${
+                  stageTheme === "light"
+                    ? "bg-[#262626] text-[#F5F5F5]"
+                    : "text-[#737373] hover:text-[#D4D4D4]"
+                }`}
+              >
+                <Sun className="h-3 w-3" />
+                <span>Light</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStageTheme("dark")}
+                title="Dark stage theme (d)"
+                className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium ${
+                  stageTheme === "dark"
+                    ? "bg-[#262626] text-[#F5F5F5]"
+                    : "text-[#737373] hover:text-[#D4D4D4]"
+                }`}
+              >
+                <Moon className="h-3 w-3" />
+                <span>Dark</span>
+              </button>
+            </div>
+
+            {/* UI State */}
+            <div className="flex items-center rounded border border-[#262626] bg-[#000000] p-0.5">
+              {(["default", "loading", "empty", "error"] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setUiState(st)}
+                  className={`h-6 rounded px-2 text-[11px] font-medium capitalize ${
+                    uiState === st
+                      ? "bg-[#262626] text-[#F5F5F5]"
+                      : "text-[#737373] hover:text-[#D4D4D4]"
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
+
+            {/* Motion Toggle */}
+            <button
+              type="button"
+              onClick={() => setMotionMode((m) => (m === "normal" ? "reduced" : "normal"))}
+              title="Toggle reduced motion"
+              className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[11px] font-medium ${
+                motionMode === "reduced"
+                  ? "border-[#F5F5F5] bg-[#F5F5F5] text-[#000000]"
+                  : "border-[#262626] bg-[#111111] text-[#D4D4D4] hover:border-[#737373]"
+              }`}
+            >
+              {motionMode === "reduced" ? (
+                <ZapOff className="h-3 w-3" />
+              ) : (
+                <Zap className="h-3 w-3" />
+              )}
+              <span>{motionMode === "reduced" ? "Reduced" : "Motion"}</span>
+            </button>
+
+            {/* Right-aligned Inspect + Reset */}
+            <div className="ml-auto flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectMode((v) => {
+                    if (v) {
+                      setHoveredBox(null);
+                      setSelectedBox(null);
+                    }
+                    return !v;
+                  });
+                }}
+                title="Toggle Inspect / Redline mode (i)"
+                className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[11px] font-medium ${
+                  inspectMode
+                    ? "border-[#F5F5F5] bg-[#F5F5F5] text-[#000000]"
+                    : "border-[#262626] bg-[#111111] text-[#D4D4D4] hover:border-[#737373]"
+                }`}
+              >
+                <Crosshair className="h-3 w-3" />
+                <span>Inspect</span>
+                <kbd
+                  className={`rounded px-1 font-mono text-[10px] ${
+                    inspectMode ? "bg-[#000000]/15 text-[#000000]" : "bg-[#000000] text-[#737373]"
+                  }`}
+                >
+                  i
+                </kbd>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleResetFlow}
+                title="Reset active screen flow (r)"
+                className="inline-flex h-7 items-center gap-1 rounded border border-[#262626] bg-[#111111] px-2 text-[11px] font-medium text-[#D4D4D4] hover:border-[#737373] hover:text-[#F5F5F5]"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Reset</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Main Workspace Area */}
+          <div className="relative flex min-h-0 flex-1 overflow-hidden">
+            {/* Mobile Drawer Backdrop */}
+            {mobileRailOpen && (
+              <button
+                type="button"
+                aria-label="Close screens rail"
+                onClick={() => setMobileRailOpen(false)}
+                className="fixed inset-0 z-30 bg-[#000000]/70 lg:hidden"
+              />
+            )}
+
+            {/* Left Screen Rail */}
+            <aside
+              className={`z-40 flex w-52 shrink-0 flex-col border-r border-[#262626] bg-[#0A0A0A] transition-transform lg:static lg:translate-x-0 ${
+                mobileRailOpen
+                  ? "fixed inset-y-12 left-0 translate-x-0"
+                  : "fixed inset-y-12 left-0 -translate-x-full lg:flex"
+              }`}
+            >
+              <div className="flex items-center justify-between border-b border-[#262626] px-3 py-2">
+                <span className="text-[11px] font-medium uppercase tracking-wider text-[#737373]">
+                  Screens ({screens.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMobileRailOpen(false)}
+                  aria-label="Close rail"
+                  className="text-[#737373] hover:text-[#F5F5F5] lg:hidden"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-2">
+                {groupedScreens.map(([groupName, groupItems]) => (
+                  <div key={groupName} className="mb-3 last:mb-0">
+                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#737373]">
+                      {groupName}
+                    </div>
+                    <div className="space-y-0.5">
+                      {groupItems.map((screen) => {
+                        const isActive = screen.id === activeScreen?.id;
+                        return (
+                          <button
+                            key={screen.id}
+                            type="button"
+                            onClick={() => navigateToScreen(screen.id, true)}
+                            className={`flex w-full flex-col items-start rounded-md px-2.5 py-1.5 text-left transition-colors ${
+                              isActive
+                                ? "bg-[#111111] text-[#F5F5F5] ring-1 ring-[#262626]"
+                                : "text-[#D4D4D4] hover:bg-[#111111]/60 hover:text-[#F5F5F5]"
+                            }`}
+                          >
+                            <div className="flex w-full items-center gap-1.5">
+                              <span
+                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                  isActive ? "bg-[#F5F5F5]" : "bg-[#262626]"
+                                }`}
+                              />
+                              <span className="truncate text-xs font-medium">{screen.title}</span>
+                            </div>
+                            {screen.route && (
+                              <span className="mt-0.5 pl-3 font-mono text-[10px] text-[#737373]">
+                                {screen.route}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </aside>
+
+            {/* Center Studio Stage */}
+            <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[#000000]">
+              {/* Breadcrumb + Scenario + Toast Bar */}
+              <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#262626] bg-[#0A0A0A]/80 px-3 py-1 text-xs">
+                <div className="flex min-w-0 items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={navHistory.length <= 1}
+                    onClick={handleGoBack}
+                    className="inline-flex h-6 items-center gap-1 rounded border border-[#262626] bg-[#111111] px-2 text-[11px] text-[#D4D4D4] hover:border-[#737373] hover:text-[#F5F5F5] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <ArrowLeft className="h-3 w-3" />
+                    <span>Back</span>
+                  </button>
+                  <span className="truncate font-medium text-[#F5F5F5]">
+                    {activeScreen?.title ?? "Untitled Screen"}
+                  </span>
+                  {activeScreen?.route && (
+                    <span className="hidden rounded bg-[#111111] px-1.5 py-0.5 font-mono text-[10px] text-[#737373] sm:inline">
+                      {activeScreen.route}
+                    </span>
+                  )}
+                  {activeScenario && (
+                    <span className="inline-flex items-center gap-1 rounded border border-[#262626] bg-[#111111] px-1.5 py-0.5 text-[10px] font-medium text-[#D4D4D4]">
+                      <span>{activeScenario.badge ?? "Scenario"}:</span>
+                      <span className="text-[#F5F5F5]">{activeScenario.label}</span>
+                    </span>
+                  )}
+                </div>
+
+                {toastMessage && (
+                  <div className="inline-flex items-center gap-2 rounded border border-[#262626] bg-[#111111] px-2.5 py-0.5 text-[11px] text-[#F5F5F5]">
+                    <span>{toastMessage}</span>
+                    <button
+                      type="button"
+                      onClick={() => setToastMessage(null)}
+                      aria-label="Dismiss notification"
+                      className="text-[#737373] hover:text-[#F5F5F5]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Dot-Grid Stage Canvas */}
+              <div
+                ref={stageContainerRef}
+                className="relative flex-1 overflow-auto"
+                style={{
+                  backgroundImage: "radial-gradient(#262626 1px, transparent 1px)",
+                  backgroundSize: "20px 20px",
+                }}
+              >
+                <div
+                  className={
+                    viewport === "full"
+                      ? "h-full min-h-full w-full"
+                      : "flex min-h-full w-full justify-center p-6"
+                  }
+                >
+                  {/* Scaled / Device Frame Outer Box */}
+                  <div
+                    style={
+                      viewport === "desktop"
+                        ? {
+                            width: `${Math.round(1440 * fitRatio)}px`,
+                            height: `${Math.round(measuredDesktopHeight * fitRatio)}px`,
+                            position: "relative",
+                            flexShrink: 0,
+                          }
+                        : viewport === "tablet"
+                          ? { width: "768px", flexShrink: 0 }
+                          : viewport === "mobile"
+                            ? { width: "390px", flexShrink: 0 }
+                            : { width: "100%", minHeight: "100%" }
+                    }
+                  >
+                    {/* Transform-Isolated Device Frame (traps position: fixed) */}
+                    <div
+                      className={
+                        viewport === "full"
+                          ? "relative min-h-full w-full overflow-x-clip"
+                          : "relative overflow-hidden rounded-xl border border-[#262626] shadow-2xl"
+                      }
+                      style={{
+                        width:
+                          viewport === "desktop"
+                            ? "1440px"
+                            : viewport === "tablet"
+                              ? "768px"
+                              : viewport === "mobile"
+                                ? "390px"
+                                : "100%",
+                        minHeight:
+                          viewport === "mobile"
+                            ? "844px"
+                            : viewport === "tablet"
+                              ? "900px"
+                              : viewport === "desktop"
+                                ? "900px"
+                                : "100%",
+                        transform:
+                          viewport === "desktop" && fitRatio < 1
+                            ? `scale(${fitRatio}) translateZ(0)`
+                            : "translateZ(0)",
+                        transformOrigin: "top left",
+                      }}
+                    >
+                      {/* Scoped Design System Stage */}
+                      <div
+                        ref={dsStageRef}
+                        className={`ds-stage relative min-h-full w-full ${
+                          inspectMode ? "cursor-crosshair" : ""
+                        }`}
+                        data-ds-theme={stageTheme}
+                        data-ds-motion={motionMode}
+                      >
+                        <div
+                          key={`${activeScreen?.id ?? "none"}-${resetKey}`}
+                          className="ds-screen-transition min-h-full w-full"
+                        >
+                          {ActiveScreenComponent ? (
+                            <ActiveScreenComponent
+                              uiState={uiState}
+                              theme={stageTheme}
+                              scenarioId={activeScenarioId}
+                              onNavigate={(id) => navigateToScreen(id, true)}
+                              onNotify={(msg) => setToastMessage(msg)}
+                            />
+                          ) : (
+                            <div className="flex min-h-[400px] items-center justify-center text-sm text-[#737373]">
+                              No screen registered.
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Inspect Hover Overlay */}
+                        {inspectMode && hoveredBox && (
+                          <div
+                            className="pointer-events-none absolute z-50 border border-dashed border-[#3B82F6] bg-[#3B82F6]/10"
+                            style={{
+                              top: `${hoveredBox.top}px`,
+                              left: `${hoveredBox.left}px`,
+                              width: `${hoveredBox.width}px`,
+                              height: `${hoveredBox.height}px`,
+                            }}
+                          >
+                            <div className="absolute -top-5 left-0 flex items-center gap-1 whitespace-nowrap rounded bg-[#3B82F6] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#FFFFFF]">
+                              <span>{hoveredBox.label}</span>
+                              <span className="opacity-80">
+                                {Math.round(hoveredBox.width)}×{Math.round(hoveredBox.height)}
+                              </span>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Inspect Selected Overlay */}
+                        {inspectMode && selectedBox && (
+                          <div
+                            className="pointer-events-none absolute z-50 border-2 border-[#10B981] bg-[#10B981]/10"
+                            style={{
+                              top: `${selectedBox.top}px`,
+                              left: `${selectedBox.left}px`,
+                              width: `${selectedBox.width}px`,
+                              height: `${selectedBox.height}px`,
+                            }}
+                          >
+                            <div className="absolute -top-5 left-0 flex items-center gap-1 whitespace-nowrap rounded bg-[#10B981] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#000000]">
+                              <span>{selectedBox.label}</span>
+                              <span>
+                                {Math.round(selectedBox.width)}×{Math.round(selectedBox.height)}
+                              </span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </main>
+
+            {/* Right-hand Inspector Drawer */}
+            {inspectMode && (
+              <aside className="flex w-[272px] shrink-0 flex-col border-l border-[#262626] bg-[#0A0A0A]">
+                <div className="flex items-center justify-between border-b border-[#262626] px-3 py-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#F5F5F5]">
+                    <Crosshair className="h-3.5 w-3.5" />
+                    <span>Inspector</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectMode(false);
+                      setHoveredBox(null);
+                      setSelectedBox(null);
+                    }}
+                    aria-label="Close inspector"
+                    className="text-[#737373] hover:text-[#F5F5F5]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {!selectedBox ? (
+                  <div className="p-4 text-xs leading-relaxed text-[#737373]">
+                    Hover and click any element tagged with{" "}
+                    <code className="rounded bg-[#111111] px-1 py-0.5 font-mono text-[#D4D4D4]">
+                      data-inspect
+                    </code>{" "}
+                    on the stage to inspect its dimensions, typography, and design tokens.
+                  </div>
+                ) : (
+                  <div className="flex-1 space-y-4 overflow-y-auto p-3 text-xs">
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-[#737373]">
+                        Element
+                      </div>
+                      <div className="mt-1 flex items-center justify-between">
+                        <span className="font-semibold text-[#F5F5F5]">{selectedBox.label}</span>
+                        <span className="rounded bg-[#111111] px-1.5 py-0.5 font-mono text-[10px] text-[#737373]">
+                          &lt;{selectedBox.tag}&gt;
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="rounded border border-[#262626] bg-[#111111] p-2">
+                        <div className="text-[10px] text-[#737373]">Dimensions</div>
+                        <div className="mt-0.5 font-mono text-xs text-[#F5F5F5]">
+                          {Math.round(selectedBox.width)} × {Math.round(selectedBox.height)}
+                        </div>
+                      </div>
+                      <div className="rounded border border-[#262626] bg-[#111111] p-2">
+                        <div className="text-[10px] text-[#737373]">Radius</div>
+                        <div className="mt-0.5 truncate font-mono text-xs text-[#F5F5F5]">
+                          {selectedBox.borderRadius}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="rounded border border-[#262626] bg-[#111111] p-2.5">
+                      <div className="text-[10px] uppercase tracking-wider text-[#737373]">
+                        Computed Type
+                      </div>
+                      <div className="mt-1.5 space-y-1 font-mono text-[11px] text-[#D4D4D4]">
+                        <div className="flex justify-between">
+                          <span className="text-[#737373]">size</span>
+                          <span>{selectedBox.fontSize}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[#737373]">weight</span>
+                          <span>{selectedBox.fontWeight}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[#737373]">line-height</span>
+                          <span>{selectedBox.lineHeight}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="mb-1.5 text-[10px] uppercase tracking-wider text-[#737373]">
+                        Tokens ({selectedBox.tokens.length})
+                      </div>
+                      {selectedBox.tokens.length === 0 ? (
+                        <div className="text-[11px] text-[#737373]">No tokens annotated.</div>
+                      ) : (
+                        <div className="space-y-1">
+                          {selectedBox.tokens.map((tok) => {
+                            const matchedColor = spec.colors.find(
+                              (c) =>
+                                normalizeCssVar(c.cssVar) === normalizeCssVar(tok) || c.key === tok,
+                            );
+                            return (
+                              <button
+                                key={tok}
+                                type="button"
+                                onClick={() => handleCopy(tok, tok)}
+                                className="flex w-full items-center justify-between rounded border border-[#262626] bg-[#111111] px-2 py-1.5 text-left font-mono text-[11px] text-[#D4D4D4] hover:border-[#737373]"
+                              >
+                                <span className="flex items-center gap-1.5 truncate">
+                                  {matchedColor && (
+                                    <span
+                                      className="h-3 w-3 shrink-0 rounded-sm border border-[#262626]"
+                                      style={{ backgroundColor: matchedColor[stageTheme] }}
+                                    />
+                                  )}
+                                  <span className="truncate">{tok}</span>
+                                </span>
+                                <Copy className="h-3 w-3 shrink-0 text-[#737373]" />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleJumpToSystemComponent(selectedBox.componentId)}
+                      className="flex w-full items-center justify-center gap-1.5 rounded bg-[#F5F5F5] px-3 py-2 text-xs font-medium text-[#000000] hover:bg-[#D4D4D4]"
+                    >
+                      <span>View in System</span>
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+              </aside>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================== */}
+      {/* VIEW 2: SYSTEM                                                     */}
+      {/* ================================================================== */}
+      {activeView === "system" && (
+        <div className="flex-1 overflow-y-auto bg-[#000000]">
+          {/* Sticky Sub-Header */}
+          <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-[#262626] bg-[#0A0A0A]/95 px-6 py-2.5 backdrop-blur">
+            <div>
+              <h1 className="text-sm font-semibold text-[#F5F5F5]">{spec.name} Design System</h1>
+              <p className="text-xs text-[#737373]">{spec.tagline}</p>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="flex items-center rounded border border-[#262626] bg-[#000000] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setSystemTheme("light")}
+                  className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium ${
+                    systemTheme === "light"
+                      ? "bg-[#262626] text-[#F5F5F5]"
+                      : "text-[#737373] hover:text-[#D4D4D4]"
+                  }`}
+                >
+                  <Sun className="h-3 w-3" />
+                  <span>Light</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSystemTheme("dark")}
+                  className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium ${
+                    systemTheme === "dark"
+                      ? "bg-[#262626] text-[#F5F5F5]"
+                      : "text-[#737373] hover:text-[#D4D4D4]"
+                  }`}
+                >
+                  <Moon className="h-3 w-3" />
+                  <span>Dark</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="mx-auto max-w-6xl space-y-10 px-6 py-8">
+            {/* Colors with Auto WCAG 2.1 Contrast Badges */}
+            <section>
+              <div className="mb-4 flex items-baseline justify-between">
+                <h2 className="text-base font-semibold text-[#F5F5F5]">Color Tokens</h2>
+                <span className="text-xs text-[#737373]">
+                  Click swatch or token to copy · Auto WCAG 2.1 contrast ({systemTheme})
+                </span>
+              </div>
+
+              {(["surface", "text", "brand", "semantic"] as const).map((role) => {
+                const items = spec.colors.filter((c) => c.role === role);
+                if (items.length === 0) return null;
+                return (
+                  <div key={role} className="mb-6 last:mb-0">
+                    <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-[#737373]">
+                      {role}
+                    </h3>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                      {items.map((color) => {
+                        const hexVal = color[systemTheme];
+                        const cssVar = normalizeCssVar(color.cssVar);
+                        const paired = resolvePairedBg(color, systemTheme);
+                        const ratio = computeContrastRatio(hexVal, paired.value);
+                        const grade = getWcagGrade(ratio);
+                        const badgeClass =
+                          grade.tone === "pass"
+                            ? "border-[#10B981]/40 bg-[#10B981]/15 text-[#10B981]"
+                            : grade.tone === "warn"
+                              ? "border-[#F59E0B]/40 bg-[#F59E0B]/15 text-[#F59E0B]"
+                              : grade.tone === "fail"
+                                ? "border-[#EF4444]/40 bg-[#EF4444]/15 text-[#EF4444]"
+                                : "border-[#262626] bg-[#111111] text-[#737373]";
+
+                        return (
+                          <div
+                            key={color.key}
+                            className="overflow-hidden rounded-lg border border-[#262626] bg-[#0A0A0A]"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(color.label, hexVal, `hex-${color.key}`)}
+                              className="group relative block h-16 w-full border-b border-[#262626]"
+                              style={{ backgroundColor: hexVal }}
+                              title={`Copy ${hexVal}`}
+                            >
+                              <span className="absolute right-2 bottom-1.5 rounded bg-[#000000]/75 px-1.5 py-0.5 font-mono text-[10px] text-[#F5F5F5] opacity-0 transition-opacity group-hover:opacity-100">
+                                {copiedId === `hex-${color.key}` ? "Copied" : hexVal}
+                              </span>
+                            </button>
+                            <div className="space-y-1.5 p-3">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="truncate text-xs font-medium text-[#F5F5F5]">
+                                  {color.label}
+                                </span>
+                                <span
+                                  title={`Contrast vs ${paired.label} (${paired.value})`}
+                                  className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium ${badgeClass}`}
+                                >
+                                  {ratio ? `${ratio.toFixed(1)} ${grade.label}` : grade.label}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-1 font-mono text-[11px]">
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopy(cssVar, cssVar, `var-${color.key}`)}
+                                  className="truncate text-[#737373] hover:text-[#F5F5F5]"
+                                  title={`Copy ${cssVar}`}
+                                >
+                                  {copiedId === `var-${color.key}` ? "Copied!" : cssVar}
+                                </button>
+                                <span className="shrink-0 text-[#D4D4D4]">{hexVal}</span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </section>
+
+            {/* Typography Scale */}
+            {spec.typography.length > 0 && (
+              <section>
+                <div className="mb-4 flex items-baseline justify-between">
+                  <h2 className="text-base font-semibold text-[#F5F5F5]">Typography Scale</h2>
+                  <span className="font-mono text-[11px] text-[#737373]">
+                    {spec.fontStacks.sans.split(",")[0]}
+                  </span>
+                </div>
+                <div className="divide-y divide-[#262626] overflow-hidden rounded-lg border border-[#262626] bg-[#0A0A0A]">
+                  {spec.typography.map((entry) => {
+                    const family =
+                      entry.fontFamily === "mono"
+                        ? spec.fontStacks.mono
+                        : entry.fontFamily === "display"
+                          ? (spec.fontStacks.display ?? spec.fontStacks.sans)
+                          : spec.fontStacks.sans;
+                    return (
+                      <div
+                        key={entry.name}
+                        className="grid grid-cols-1 gap-2 px-4 py-4 md:grid-cols-[200px_1fr] md:items-baseline"
+                      >
+                        <div>
+                          <div className="font-mono text-xs font-medium text-[#F5F5F5]">
+                            {entry.name}
+                          </div>
+                          <div className="mt-0.5 font-mono text-[11px] text-[#737373]">
+                            {entry.size} / {entry.lineHeight} · w{entry.weight}
+                            {entry.tracking ? ` · ${entry.tracking}` : ""}
+                          </div>
+                        </div>
+                        <div
+                          className="truncate text-[#F5F5F5]"
+                          style={{
+                            fontFamily: family,
+                            fontSize: entry.size,
+                            lineHeight: entry.lineHeight,
+                            fontWeight: entry.weight,
+                            letterSpacing: entry.tracking,
+                          }}
+                        >
+                          {entry.sample}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* Spacing & Radius Ramps */}
+            {(spec.spacing.length > 0 || spec.radii.length > 0) && (
+              <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                {spec.spacing.length > 0 && (
+                  <div>
+                    <h2 className="mb-4 text-base font-semibold text-[#F5F5F5]">Spacing Ramp</h2>
+                    <div className="space-y-2 rounded-lg border border-[#262626] bg-[#0A0A0A] p-4">
+                      {spec.spacing.map((sp) => (
+                        <div key={sp.name} className="flex items-center gap-3 text-xs">
+                          <span className="w-16 shrink-0 font-mono text-[#D4D4D4]">{sp.name}</span>
+                          <span className="w-12 shrink-0 font-mono text-[#737373]">{sp.px}px</span>
+                          <div className="flex-1">
+                            <div
+                              className="h-3 rounded-sm bg-[#F5F5F5]"
+                              style={{ width: `${Math.min(sp.px * 2, 260)}px` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {spec.radii.length > 0 && (
+                  <div>
+                    <h2 className="mb-4 text-base font-semibold text-[#F5F5F5]">Border Radii</h2>
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                      {spec.radii.map((rad) => (
+                        <div
+                          key={rad.name}
+                          className="flex flex-col items-center justify-center rounded-lg border border-[#262626] bg-[#0A0A0A] p-4"
+                        >
+                          <div
+                            className="h-12 w-12 border border-[#737373] bg-[#111111]"
+                            style={{ borderRadius: rad.value }}
+                          />
+                          <div className="mt-2 font-mono text-xs text-[#F5F5F5]">{rad.name}</div>
+                          <div className="font-mono text-[10px] text-[#737373]">{rad.value}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Shadows */}
+            {spec.shadows.length > 0 && (
+              <section>
+                <h2 className="mb-4 text-base font-semibold text-[#F5F5F5]">Elevation & Shadows</h2>
+                <div
+                  className="ds-stage grid grid-cols-1 gap-4 rounded-lg border border-[#262626] p-6 sm:grid-cols-2 lg:grid-cols-4"
+                  data-ds-theme={systemTheme}
+                >
+                  {spec.shadows.map((sh) => (
+                    <div
+                      key={sh.name}
+                      className="rounded-lg p-4"
+                      style={{
+                        backgroundColor: "var(--ds-surface, var(--ds-bg, #ffffff))",
+                        boxShadow: sh[systemTheme],
+                      }}
+                    >
+                      <div className="font-mono text-xs font-semibold">{sh.name}</div>
+                      <div className="mt-1 truncate font-mono text-[10px] opacity-65">
+                        {sh[systemTheme]}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* Motion Tokens */}
+            {spec.motion.length > 0 && (
+              <section>
+                <h2 className="mb-4 text-base font-semibold text-[#F5F5F5]">Motion Tokens</h2>
+                <div className="overflow-hidden rounded-lg border border-[#262626] bg-[#0A0A0A]">
+                  {spec.motion.map((tok) => (
+                    <MotionPreviewRow key={tok.name} token={tok} />
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* Interactive Component Matrix */}
+            {spec.components.length > 0 && (
+              <section>
+                <div className="mb-4 flex items-baseline justify-between">
+                  <h2 className="text-base font-semibold text-[#F5F5F5]">
+                    Component Matrix ({spec.components.length})
+                  </h2>
+                  <span className="text-xs text-[#737373]">
+                    Interactive previews scoped to {systemTheme} theme
+                  </span>
+                </div>
+                <div className="space-y-4">
+                  {spec.components.map((comp) => (
+                    <ComponentMatrixCard
+                      key={comp.id}
+                      comp={comp}
+                      previewTheme={systemTheme}
+                      highlighted={highlightedComponentId === comp.id}
+                      onCopy={(label, text) => handleCopy(label, text)}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================== */}
+      {/* VIEW 3: EXTRACT                                                    */}
+      {/* ================================================================== */}
+      {activeView === "extract" && (
+        <div className="flex min-h-0 flex-1 flex-col bg-[#000000]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262626] bg-[#0A0A0A] px-4 py-2">
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { id: "prompt", label: "Agent Prompt" },
+                  { id: "theme", label: "theme.css" },
+                  { id: "tailwind", label: "tailwind.theme.css" },
+                  { id: "tokens", label: "tokens.json" },
+                  { id: "components", label: "Components" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setExtractTab(tab.id)}
+                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                    extractTab === tab.id
+                      ? "bg-[#F5F5F5] text-[#000000]"
+                      : "text-[#D4D4D4] hover:bg-[#111111] hover:text-[#F5F5F5]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                handleCopy(
+                  activeExtractPayload.filename,
+                  activeExtractPayload.content,
+                  `extract-${extractTab}`,
+                )
+              }
+              className="inline-flex h-7 items-center gap-1.5 rounded border border-[#262626] bg-[#F5F5F5] px-2.5 text-xs font-medium text-[#000000] hover:bg-[#D4D4D4]"
+            >
+              {copiedId === `extract-${extractTab}` ? (
+                <>
+                  <Check className="h-3.5 w-3.5" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Copy {activeExtractPayload.filename}</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {extractTab === "components" && spec.components.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-[#262626] bg-[#0A0A0A] px-4 py-2">
+              {spec.components.map((comp) => (
+                <button
+                  key={comp.id}
+                  type="button"
+                  onClick={() => setSelectedExtractCompId(comp.id)}
+                  className={`rounded border px-2 py-1 text-xs font-medium ${
+                    selectedExtractCompId === comp.id
+                      ? "border-[#F5F5F5] bg-[#111111] text-[#F5F5F5]"
+                      : "border-[#262626] bg-[#000000] text-[#737373] hover:text-[#D4D4D4]"
+                  }`}
+                >
+                  {comp.name}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="flex-1 overflow-auto p-4">
+            <div className="mx-auto max-w-5xl overflow-hidden rounded-lg border border-[#262626] bg-[#0A0A0A]">
+              <div className="flex items-center justify-between border-b border-[#262626] bg-[#111111] px-4 py-2 text-xs">
+                <span className="font-mono text-[#D4D4D4]">{activeExtractPayload.filename}</span>
+                <span className="font-mono text-[11px] text-[#737373]">
+                  {activeExtractPayload.content.split("\n").length} lines ·{" "}
+                  {activeExtractPayload.content.length} chars
+                </span>
+              </div>
+              <pre className="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-[#D4D4D4]">
+                <code>{activeExtractPayload.content}</code>
+              </pre>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================== */}
+      {/* MODAL: KEYBOARD SHORTCUTS                                          */}
+      {/* ================================================================== */}
+      {shortcutsOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#000000]/80 p-4">
+          <div className="w-full max-w-md overflow-hidden rounded-xl border border-[#262626] bg-[#0A0A0A] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#262626] px-4 py-3">
+              <h2 className="text-sm font-semibold text-[#F5F5F5]">Keyboard Shortcuts</h2>
+              <button
+                type="button"
+                onClick={() => setShortcutsOpen(false)}
+                aria-label="Close shortcuts"
+                className="text-[#737373] hover:text-[#F5F5F5]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="divide-y divide-[#262626] px-4 py-2 text-xs">
+              {[
+                { keys: "1 / 2 / 3", desc: "Switch Screens / System / Extract" },
+                { keys: "d", desc: "Toggle Light / Dark stage theme" },
+                { keys: "i", desc: "Toggle Inspect / Redline mode" },
+                { keys: "r", desc: "Reset active screen flow" },
+                { keys: "[ / ]", desc: "Previous / Next screen" },
+                { keys: "?", desc: "Toggle shortcuts dialog" },
+                { keys: "Esc", desc: "Close modals or inspector" },
+              ].map((row) => (
+                <div key={row.keys} className="flex items-center justify-between py-2">
+                  <span className="text-[#D4D4D4]">{row.desc}</span>
+                  <kbd className="rounded border border-[#262626] bg-[#111111] px-2 py-0.5 font-mono text-[11px] text-[#F5F5F5]">
+                    {row.keys}
+                  </kbd>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================== */}
+      {/* MODAL: CLIPBOARD FALLBACK (sandbox-safe)                           */}
+      {/* ================================================================== */}
+      {copyFallback && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#000000]/80 p-4">
+          <div className="w-full max-w-2xl overflow-hidden rounded-xl border border-[#262626] bg-[#0A0A0A] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#262626] px-4 py-3">
+              <div>
+                <h2 className="text-sm font-semibold text-[#F5F5F5]">Copy {copyFallback.title}</h2>
+                <p className="text-[11px] text-[#737373]">
+                  Clipboard access is restricted in this sandbox. Press Cmd/Ctrl+C to copy.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCopyFallback(null)}
+                aria-label="Close copy dialog"
+                className="text-[#737373] hover:text-[#F5F5F5]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-4">
+              <textarea
+                readOnly
+                value={copyFallback.content}
+                onFocus={(e) => e.currentTarget.select()}
+                className="h-72 w-full rounded border border-[#262626] bg-[#000000] p-3 font-mono text-xs text-[#D4D4D4] focus:border-[#737373] focus:outline-none"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default Workbench;

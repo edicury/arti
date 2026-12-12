@@ -1,0 +1,14 @@
+{
+  "name": "reviews",
+  "displayName": "arti:reviews",
+  "version": "0.1.0",
+  "description": "PR review standards, interactive risk-ranked walkthrough artifacts, and verified ingestion of external code reviewer feedback (CodeRabbit, Bugbot, GitHub PR comments).",
+  "author": {
+    "name": "edicury"
+  },
+  "license": "MIT",
+  "keywords": ["arti", "code-review", "pr-review", "coderabbit", "bugbot", "walkthrough", "diff"],
+  "rules": "./rules",
+  "skills": "./skills",
+  "mcpServers": "./.mcp.json"
+}
