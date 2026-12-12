@@ -32,6 +32,7 @@ import {
   Type,
   Undo2,
   Unlock,
+  User,
   X,
 } from "lucide-react";
 import type React from "react";
@@ -1493,6 +1494,23 @@ export function DiagramCanvas({
   const [toast, setToast] = useState<string | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
+  const [cursorMenuOpen, setCursorMenuOpen] = useState(false);
+  const [cursorName, setCursorName] = useState<string>(() => {
+    if (typeof window === "undefined") return "";
+    try {
+      return window.localStorage.getItem("arti:diagram:cursor-name") ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const [cursorColor, setCursorColor] = useState<string>(() => {
+    if (typeof window === "undefined") return "#38bdf8";
+    try {
+      return window.localStorage.getItem("arti:diagram:cursor-color") ?? "#38bdf8";
+    } catch {
+      return "#38bdf8";
+    }
+  });
   const [mermaidModal, setMermaidModal] = useState<string | null>(null);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
 
@@ -1502,6 +1520,7 @@ export function DiagramCanvas({
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const cursorBadgeRef = useRef<HTMLDivElement | null>(null);
   const inlineInputRef = useRef<HTMLInputElement | null>(null);
   const inlineTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const docRef = useRef(doc);
@@ -1510,6 +1529,20 @@ export function DiagramCanvas({
   themeRef.current = theme;
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      if (cursorName.trim()) {
+        window.localStorage.setItem("arti:diagram:cursor-name", cursorName.trim());
+      } else {
+        window.localStorage.removeItem("arti:diagram:cursor-name");
+      }
+      window.localStorage.setItem("arti:diagram:cursor-color", cursorColor);
+    } catch {
+      // Ignore sandboxed storage restrictions
+    }
+  }, [cursorName, cursorColor]);
 
   // Pointer interaction ref
   const interactionRef = useRef<
@@ -2066,7 +2099,7 @@ export function DiagramCanvas({
     handleUndo,
   ]);
 
-  // Wheel Zoom-to-Cursor
+  // Wheel Zoom-to-Cursor (smooth clamped exponential scaling for trackpad & mouse wheel)
   const handleWheel = useCallback((e: React.WheelEvent<SVGSVGElement>) => {
     e.preventDefault();
     const rect = svgRef.current?.getBoundingClientRect();
@@ -2074,8 +2107,14 @@ export function DiagramCanvas({
     const pointerX = e.clientX - rect.left;
     const pointerY = e.clientY - rect.top;
 
+    const rawDelta =
+      e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 100 : e.deltaY;
+    if (rawDelta === 0) return;
+    const clampedDelta = Math.max(-60, Math.min(60, rawDelta));
+    const sensitivity = e.ctrlKey || e.metaKey ? 0.0045 : 0.0018;
+    const factor = Math.exp(-clampedDelta * sensitivity);
+
     setViewport((prev) => {
-      const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
       const nextZoom = Math.min(Math.max(prev.zoom * factor, MIN_ZOOM), MAX_ZOOM);
       const scaleRatio = nextZoom / prev.zoom;
       return {
@@ -3253,6 +3292,72 @@ export function DiagramCanvas({
             <span>{copiedPrompt ? "Copied" : "Agent Prompt"}</span>
           </button>
 
+          {/* Cursor Name Tag Popover */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setCursorMenuOpen((v) => !v);
+                setLayoutMenuOpen(false);
+                setExportMenuOpen(false);
+              }}
+              className="flex h-7 items-center gap-1.5 rounded-md border border-[#262626] bg-[#111111] px-2 text-xs font-medium text-zinc-300 transition hover:bg-[#1a1a1a]"
+              title="Set your cursor name tag"
+            >
+              {cursorName.trim() ? (
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: cursorColor }} />
+              ) : (
+                <User className="h-3.5 w-3.5 text-zinc-400" />
+              )}
+              <span className="max-w-[96px] truncate">{cursorName.trim() || "Your name"}</span>
+            </button>
+            {cursorMenuOpen && (
+              <div className="absolute right-0 top-8 z-50 w-56 rounded-lg border border-[#262626] bg-[#111111] p-2.5 shadow-xl">
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-zinc-300">Cursor name tag</span>
+                  {cursorName.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setCursorName("")}
+                      className="text-[10px] text-zinc-500 hover:text-zinc-200"
+                    >
+                      Hide
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  value={cursorName}
+                  onChange={(e) => setCursorName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === "Escape") {
+                      setCursorMenuOpen(false);
+                    }
+                  }}
+                  placeholder="e.g. Edison"
+                  maxLength={24}
+                  className="w-full rounded-md border border-[#262626] bg-[#0a0a0a] px-2 py-1 text-xs text-zinc-100 placeholder-zinc-500 outline-none focus:border-sky-500/60"
+                />
+                <div className="mt-2 flex items-center gap-1.5">
+                  {["#38bdf8", "#34d399", "#a78bfa", "#fbbf24", "#fb7185", "#f97316"].map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() => setCursorColor(hex)}
+                      className={`h-4 w-4 rounded-full transition ${
+                        cursorColor === hex
+                          ? "ring-2 ring-white ring-offset-1 ring-offset-[#111111]"
+                          : "opacity-75 hover:opacity-100"
+                      }`}
+                      style={{ backgroundColor: hex }}
+                      title={`Cursor color ${hex}`}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Auto-Layout Dropdown */}
           <div className="relative">
             <button
@@ -3260,6 +3365,7 @@ export function DiagramCanvas({
               onClick={() => {
                 setLayoutMenuOpen((v) => !v);
                 setExportMenuOpen(false);
+                setCursorMenuOpen(false);
               }}
               className="flex h-7 items-center gap-1 rounded-md border border-[#262626] bg-[#111111] px-2 text-xs font-medium text-zinc-300 transition hover:bg-[#1a1a1a]"
             >
@@ -3385,7 +3491,36 @@ export function DiagramCanvas({
           ref={containerRef}
           className="relative flex-1 overflow-hidden"
           style={{ backgroundColor: canvasBg }}
+          onPointerMove={(e) => {
+            const badge = cursorBadgeRef.current;
+            const box = containerRef.current;
+            if (!badge || !box || !cursorName.trim()) return;
+            const rect = box.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
+            badge.style.transform = `translate3d(${Math.round(x + 14)}px, ${Math.round(y + 18)}px, 0)`;
+            badge.style.opacity = "1";
+          }}
+          onPointerLeave={() => {
+            if (cursorBadgeRef.current) {
+              cursorBadgeRef.current.style.opacity = "0";
+            }
+          }}
         >
+          {cursorName.trim() ? (
+            <div
+              ref={cursorBadgeRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute left-0 top-0 z-40 select-none whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold text-zinc-950 shadow-md transition-opacity duration-100"
+              style={{
+                backgroundColor: cursorColor,
+                opacity: 0,
+                willChange: "transform",
+              }}
+            >
+              {cursorName.trim()}
+            </div>
+          ) : null}
           <svg
             ref={svgRef}
             className={`h-full w-full touch-none ${cursorClass}`}
