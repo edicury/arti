@@ -2,6 +2,7 @@ import {
   BRIDGE_PROTOCOL_VERSION,
   type HostToPreviewMessage,
   MIME_REGISTRY,
+  type PreviewSaveFileMessage,
   VISIBILITIES,
   type Visibility,
 } from "@arti/shared";
@@ -46,7 +47,11 @@ import {
   downloadBytes,
   downloadDataUrl,
 } from "../lib/exporter";
-import { usePreviewBridge } from "../lib/preview-bridge";
+import {
+  type BridgeHostCapabilities,
+  type BridgeSaveFileResult,
+  usePreviewBridge,
+} from "../lib/preview-bridge";
 import { useTheme } from "../lib/theme";
 
 export interface StudioPageProps {
@@ -94,6 +99,12 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [iframeReloadCounter, setIframeReloadCounter] = useState(0);
+  const [iframeVersionState, setIframeVersionState] = useState<{
+    readonly artifactId: string;
+    readonly version: number;
+  } | null>(pinnedVersion !== undefined ? { artifactId, version: pinnedVersion } : null);
+  const [bridgeSaveToast, setBridgeSaveToast] = useState<string | null>(null);
+  const bridgeSaveToastTimerRef = useRef<number | null>(null);
   const [followLive, setFollowLive] = useState(true);
   const followLiveRef = useRef(followLive);
 
@@ -138,6 +149,36 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
 
   const artifact = artifactQuery.data?.artifact;
   const activeVersion = pinnedVersion ?? artifact?.latestVersionNumber ?? 1;
+  const iframeVersion =
+    iframeVersionState !== null && iframeVersionState.artifactId === artifactId
+      ? iframeVersionState.version
+      : null;
+  const effectiveIframeVersion = iframeVersion ?? activeVersion;
+
+  const setIframeVersion = useCallback(
+    (nextVersion: number | null): void => {
+      setIframeVersionState(nextVersion !== null ? { artifactId, version: nextVersion } : null);
+    },
+    [artifactId],
+  );
+
+  useEffect(() => {
+    setIframeVersion(pinnedVersion ?? null);
+  }, [pinnedVersion, setIframeVersion]);
+
+  useEffect(() => {
+    if (artifact !== undefined && iframeVersion === null) {
+      setIframeVersion(pinnedVersion ?? artifact.latestVersionNumber);
+    }
+  }, [artifact, iframeVersion, pinnedVersion, setIframeVersion]);
+
+  useEffect(() => {
+    return () => {
+      if (bridgeSaveToastTimerRef.current !== null) {
+        window.clearTimeout(bridgeSaveToastTimerRef.current);
+      }
+    };
+  }, []);
 
   const versionDetailQuery = useQuery({
     queryKey: ["artifact-version", artifactId, activeVersion],
@@ -146,8 +187,8 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
   });
 
   const previewTokenQuery = useQuery({
-    queryKey: ["preview-token", artifactId, activeVersion, iframeReloadCounter],
-    queryFn: () => apiClient.mintPreviewToken(artifactId, { version: activeVersion }),
+    queryKey: ["preview-token", artifactId, effectiveIframeVersion, iframeReloadCounter],
+    queryFn: () => apiClient.mintPreviewToken(artifactId, { version: effectiveIframeVersion }),
     enabled: artifact !== undefined,
     staleTime: 60_000,
   });
@@ -227,10 +268,105 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
     }
   }, [previewTokenQuery.data, theme]);
 
+  const forkMutation = useMutation({
+    mutationFn: () => apiClient.forkArtifact(artifactId, { version: activeVersion }),
+    onSuccess: (forked) => {
+      void queryClient.invalidateQueries({ queryKey: ["artifacts"] });
+      void navigate({ to: "/a/$id", params: { id: forked.artifact.id } });
+    },
+  });
+
+  const hostCapabilities = useMemo<BridgeHostCapabilities>(
+    () => ({
+      mode: "studio",
+      canSave: pinnedVersion === undefined,
+      canFork: true,
+      versionNumber: activeVersion,
+    }),
+    [activeVersion, pinnedVersion],
+  );
+
+  const handleBridgeSaveFile = useCallback(
+    async (msg: PreviewSaveFileMessage): Promise<BridgeSaveFileResult> => {
+      if (pinnedVersion !== undefined) {
+        return {
+          ok: false,
+          code: "FORBIDDEN",
+          error: "Cannot save while viewing a pinned version",
+        };
+      }
+
+      const baseVersion = msg.baseVersion ?? activeVersion;
+      try {
+        const created = await apiClient.createVersion(
+          artifactId,
+          {
+            baseVersion,
+            upsertFiles: { [msg.path]: msg.content },
+            changeSummary: msg.changeSummary ?? "Updated file in preview",
+          },
+          { ifMatch: baseVersion },
+        );
+
+        setOriginalFiles((prev) => ({ ...prev, [msg.path]: msg.content }));
+        setDraftFiles((prev) => ({ ...prev, [msg.path]: msg.content }));
+        setConflictMessage(null);
+        setSaveError(null);
+
+        void queryClient.invalidateQueries({ queryKey: ["artifact", artifactId] });
+        void queryClient.invalidateQueries({ queryKey: ["artifact-versions", artifactId] });
+
+        const nextVersionNumber = created.version.versionNumber;
+        setBridgeSaveToast(`Saved v${nextVersionNumber}`);
+        if (bridgeSaveToastTimerRef.current !== null) {
+          window.clearTimeout(bridgeSaveToastTimerRef.current);
+        }
+        bridgeSaveToastTimerRef.current = window.setTimeout(() => {
+          setBridgeSaveToast(null);
+          bridgeSaveToastTimerRef.current = null;
+        }, 2400);
+
+        return { ok: true, versionNumber: nextVersionNumber };
+      } catch (err) {
+        if (err instanceof ApiClientError) {
+          if (err.status === 409) {
+            const message =
+              err.message ||
+              "409 Conflict: A newer version of this artifact was saved concurrently. Reload the latest version to avoid overwriting changes.";
+            setConflictMessage(message);
+            return { ok: false, code: "CONFLICT", error: message };
+          }
+          if (err.status === 401 || err.status === 403) {
+            return { ok: false, code: "FORBIDDEN", error: err.message };
+          }
+          if (err.status === 400 || err.status === 422) {
+            return { ok: false, code: "VALIDATION_ERROR", error: err.message };
+          }
+          return { ok: false, code: "NETWORK_ERROR", error: err.message };
+        }
+        return {
+          ok: false,
+          code: "NETWORK_ERROR",
+          error: err instanceof Error ? err.message : "Failed to save file",
+        };
+      }
+    },
+    [activeVersion, artifactId, pinnedVersion, queryClient],
+  );
+
+  const handleBridgeRequestFork = useCallback((): void => {
+    if (!forkMutation.isPending) {
+      forkMutation.mutate();
+    }
+  }, [forkMutation]);
+
   const bridge = usePreviewBridge({
     iframeRef,
     expectedOrigin: previewOrigin,
     theme,
+    hostCapabilities,
+    onSaveFile: handleBridgeSaveFile,
+    onRequestFork: handleBridgeRequestFork,
   });
 
   const handleStreamHotSwap = useCallback(
@@ -267,10 +403,11 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
       });
       void queryClient.invalidateQueries({ queryKey: ["preview-token", artifactId] });
       if (followLiveRef.current) {
+        setIframeVersion(event.versionNumber);
         setIframeReloadCounter((c) => c + 1);
       }
     },
-    [artifactId, queryClient],
+    [artifactId, queryClient, setIframeVersion],
   );
 
   const stream = useArtifactStream({
@@ -340,6 +477,7 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
       void queryClient.invalidateQueries({ queryKey: ["artifact", artifactId] });
       void queryClient.invalidateQueries({ queryKey: ["artifact-versions", artifactId] });
       void queryClient.invalidateQueries({ queryKey: ["preview-token", artifactId] });
+      setIframeVersion(created.version.versionNumber);
       if (pinnedVersion !== undefined) {
         void navigate({ to: "/a/$id", params: { id: artifactId } });
       } else {
@@ -425,14 +563,6 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
     },
   });
 
-  const forkMutation = useMutation({
-    mutationFn: () => apiClient.forkArtifact(artifactId, { version: activeVersion }),
-    onSuccess: (forked) => {
-      void queryClient.invalidateQueries({ queryKey: ["artifacts"] });
-      void navigate({ to: "/a/$id", params: { id: forked.artifact.id } });
-    },
-  });
-
   const deleteMutation = useMutation({
     mutationFn: () => apiClient.deleteArtifact(artifactId),
     onSuccess: () => {
@@ -445,6 +575,8 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
   const handleReloadLatest = async (): Promise<void> => {
     setConflictMessage(null);
     setSaveError(null);
+    setIframeVersion(null);
+    setIframeReloadCounter((c) => c + 1);
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["artifact", artifactId] }),
       queryClient.invalidateQueries({ queryKey: ["artifact-versions", artifactId] }),
@@ -608,6 +740,7 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
             value={activeVersion}
             onChange={(e) => {
               const nextVersion = Number(e.target.value);
+              setIframeVersion(nextVersion);
               if (nextVersion === artifact.latestVersionNumber) {
                 void navigate({ to: "/a/$id", params: { id: artifactId } });
               } else {
@@ -1067,6 +1200,16 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
               </div>
 
               <div className="flex items-center gap-1.5">
+                {bridgeSaveToast !== null && (
+                  <span
+                    role="status"
+                    className="inline-flex h-6 items-center gap-1 rounded-[3px] border border-emerald-200 bg-emerald-50 px-2 font-mono text-[10.5px] font-medium text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  >
+                    <Check className="h-3 w-3" />
+                    {bridgeSaveToast}
+                  </span>
+                )}
+
                 <span className="inline-flex h-6 items-center gap-1.5 rounded-[3px] border border-zinc-200 bg-white px-2 font-mono text-[10.5px] text-zinc-600 dark:border-[#262626] dark:bg-[#111111] dark:text-[#A3A3A3]">
                   <span
                     className={cn(
@@ -1082,6 +1225,7 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
                 <button
                   type="button"
                   onClick={() => {
+                    setIframeVersion(activeVersion);
                     bridge.reload();
                     setIframeReloadCounter((c) => c + 1);
                   }}

@@ -38,8 +38,13 @@ export function buildBridgeScript(opts: BridgeScriptOptions): string {
   var ARTIFACT_ID = ${artifactIdLiteral};
   var VERSION_NUMBER = ${versionNumberLiteral};
   var MAX_ARG_LENGTH = 4096;
+  var SAVE_TIMEOUT_MS = 15000;
   var customExporter = null;
   var hotSwapHandlers = [];
+  var capabilitiesHandlers = [];
+  var hostCapabilities = null;
+  var pendingSaves = Object.create(null);
+  var saveRequestCounter = 0;
 
   function post(payload) {
     if (!window.parent || window.parent === window) {
@@ -114,6 +119,93 @@ export function buildBridgeScript(opts: BridgeScriptOptions): string {
           hotSwapHandlers.splice(idx, 1);
         }
       };
+    },
+    getCapabilities: function () {
+      return hostCapabilities;
+    },
+    onCapabilities: function (fn) {
+      if (typeof fn !== "function") {
+        return function () {};
+      }
+      capabilitiesHandlers.push(fn);
+      if (hostCapabilities !== null) {
+        try {
+          fn(hostCapabilities);
+        } catch (err) {
+          emitError(err instanceof Error ? err.message : String(err), {
+            stack: err instanceof Error && err.stack ? String(err.stack) : undefined
+          });
+        }
+      }
+      return function () {
+        var idx = capabilitiesHandlers.indexOf(fn);
+        if (idx !== -1) {
+          capabilitiesHandlers.splice(idx, 1);
+        }
+      };
+    },
+    saveFile: function (path, content, opts) {
+      return new Promise(function (resolve) {
+        if (!window.parent || window.parent === window) {
+          resolve({
+            ok: false,
+            code: "FORBIDDEN",
+            error: "No host window available"
+          });
+          return;
+        }
+        if (typeof path !== "string" || path.length === 0 || typeof content !== "string") {
+          resolve({
+            ok: false,
+            code: "VALIDATION_ERROR",
+            error: "saveFile requires a non-empty string path and string content"
+          });
+          return;
+        }
+        saveRequestCounter += 1;
+        var requestId = "save_" + Date.now() + "_" + saveRequestCounter;
+        var timer = setTimeout(function () {
+          if (pendingSaves[requestId]) {
+            delete pendingSaves[requestId];
+            resolve({
+              ok: false,
+              code: "NETWORK_ERROR",
+              error: "Save request timed out"
+            });
+          }
+        }, SAVE_TIMEOUT_MS);
+
+        pendingSaves[requestId] = {
+          resolve: resolve,
+          timer: timer
+        };
+
+        var payload = {
+          protocol: PROTOCOL,
+          type: "arti:save-file",
+          requestId: requestId,
+          path: path,
+          content: content
+        };
+        if (opts && typeof opts === "object") {
+          if (typeof opts.changeSummary === "string" && opts.changeSummary.length > 0) {
+            payload.changeSummary = opts.changeSummary;
+          }
+          if (typeof opts.baseVersion === "number" && isFinite(opts.baseVersion) && opts.baseVersion > 0) {
+            payload.baseVersion = opts.baseVersion;
+          }
+        }
+        if (payload.baseVersion === undefined && typeof VERSION_NUMBER === "number" && VERSION_NUMBER > 0) {
+          payload.baseVersion = VERSION_NUMBER;
+        }
+        post(payload);
+      });
+    },
+    requestFork: function () {
+      post({
+        protocol: PROTOCOL,
+        type: "arti:request-fork"
+      });
     }
   };
 
@@ -245,6 +337,81 @@ export function buildBridgeScript(opts: BridgeScriptOptions): string {
 
     if (data.type === "arti:reload") {
       window.location.reload();
+      return;
+    }
+
+    if (data.type === "arti:host-capabilities") {
+      var mode =
+        data.mode === "studio" || data.mode === "share" || data.mode === "embed"
+          ? data.mode
+          : "embed";
+      var nextVersion =
+        typeof data.versionNumber === "number" && isFinite(data.versionNumber) && data.versionNumber > 0
+          ? Math.floor(data.versionNumber)
+          : VERSION_NUMBER;
+      VERSION_NUMBER = nextVersion;
+      if (window.__artiBridge) {
+        window.__artiBridge.versionNumber = VERSION_NUMBER;
+      }
+      hostCapabilities = {
+        mode: mode,
+        canSave: Boolean(data.canSave),
+        canFork: Boolean(data.canFork),
+        versionNumber: VERSION_NUMBER
+      };
+      try {
+        window.dispatchEvent(
+          new CustomEvent("arti:host-capabilities", { detail: hostCapabilities })
+        );
+      } catch (_err) {
+        // Ignore CustomEvent failures.
+      }
+      var capHandlersSnapshot = capabilitiesHandlers.slice();
+      for (var c = 0; c < capHandlersSnapshot.length; c++) {
+        try {
+          capHandlersSnapshot[c](hostCapabilities);
+        } catch (err) {
+          emitError(err instanceof Error ? err.message : String(err), {
+            stack: err instanceof Error && err.stack ? String(err.stack) : undefined
+          });
+        }
+      }
+      return;
+    }
+
+    if (data.type === "arti:save-result") {
+      var saveReqId = typeof data.requestId === "string" ? data.requestId : "";
+      var saveOk = Boolean(data.ok);
+      var saveResult = { ok: saveOk };
+      if (typeof data.versionNumber === "number" && isFinite(data.versionNumber) && data.versionNumber > 0) {
+        saveResult.versionNumber = Math.floor(data.versionNumber);
+        if (saveOk) {
+          VERSION_NUMBER = saveResult.versionNumber;
+          if (window.__artiBridge) {
+            window.__artiBridge.versionNumber = VERSION_NUMBER;
+          }
+          if (hostCapabilities !== null) {
+            hostCapabilities = {
+              mode: hostCapabilities.mode,
+              canSave: hostCapabilities.canSave,
+              canFork: hostCapabilities.canFork,
+              versionNumber: VERSION_NUMBER
+            };
+          }
+        }
+      }
+      if (typeof data.error === "string") {
+        saveResult.error = data.error;
+      }
+      if (typeof data.code === "string") {
+        saveResult.code = data.code;
+      }
+      var pending = saveReqId ? pendingSaves[saveReqId] : null;
+      if (pending) {
+        clearTimeout(pending.timer);
+        delete pendingSaves[saveReqId];
+        pending.resolve(saveResult);
+      }
       return;
     }
 

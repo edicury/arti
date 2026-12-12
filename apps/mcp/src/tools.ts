@@ -12,6 +12,7 @@ import {
   sortOrderSchema,
   type VersionDetailResponse,
   versionRefSchema,
+  vfsPathSchema,
   viewportPresetSchema,
   visibilitySchema,
 } from "@arti/shared";
@@ -391,6 +392,7 @@ export function registerArtiToolsAndResources(
         artifactId: z.string().min(1),
         version: versionRefSchema.optional(),
         includeContent: z.boolean().optional(),
+        paths: z.array(vfsPathSchema).optional(),
       },
       annotations: {
         readOnlyHint: true,
@@ -421,20 +423,23 @@ export function registerArtiToolsAndResources(
         if (includeContent) {
           contents = {};
           const versionRef = resolvedVersion.versionNumber;
+          const pathFilter = args.paths !== undefined ? new Set(args.paths) : null;
+          const filesToFetch =
+            pathFilter !== null ? files.filter((file) => pathFilter.has(file.path)) : files;
           const concurrency = 8;
           const fetchedEntries: Array<{
             readonly path: string;
             readonly content?: string;
             readonly error?: string;
-          }> = new Array(files.length);
+          }> = new Array(filesToFetch.length);
 
           let nextIndex = 0;
-          const workerCount = Math.min(concurrency, files.length);
+          const workerCount = Math.min(concurrency, filesToFetch.length);
           const workers = Array.from({ length: workerCount }, async () => {
-            while (nextIndex < files.length) {
+            while (nextIndex < filesToFetch.length) {
               const currentIndex = nextIndex;
               nextIndex += 1;
-              const file = files[currentIndex];
+              const file = filesToFetch[currentIndex];
               if (file === undefined) continue;
               try {
                 const content = await apiClient.getArtifactFile(

@@ -103,6 +103,14 @@ describe("apps/preview", () => {
       const body = await res.text();
       expect(body).toContain("arti.bridge.v1");
       expect(body).toContain(TEST_WEB_ORIGIN);
+      expect(body).toContain("getCapabilities");
+      expect(body).toContain("onCapabilities");
+      expect(body).toContain("saveFile");
+      expect(body).toContain("requestFork");
+      expect(body).toContain("arti:host-capabilities");
+      expect(body).toContain("arti:save-file");
+      expect(body).toContain("arti:save-result");
+      expect(body).toContain("arti:request-fork");
     });
   });
 

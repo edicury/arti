@@ -2,13 +2,16 @@ import {
   BRIDGE_PROTOCOL_VERSION,
   type BridgeConsoleLevel,
   type BridgeExportFormat,
+  type BridgeHostMode,
+  type BridgeSaveErrorCode,
   type BridgeTheme,
   type HostToPreviewMessage,
   isAllowedOrigin,
+  type PreviewSaveFileMessage,
   type PreviewToHostMessage,
   parsePreviewToHostMessage,
 } from "@arti/shared";
-import { type RefObject, useCallback, useEffect, useState } from "react";
+import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
 export interface ConsoleEntry {
   readonly id: string;
@@ -40,10 +43,29 @@ export interface PreviewBridgeState {
   readonly lastExport: BridgeExportResult | null;
 }
 
+export interface BridgeHostCapabilities {
+  readonly mode: BridgeHostMode;
+  readonly canSave: boolean;
+  readonly canFork: boolean;
+  readonly versionNumber: number;
+}
+
+export interface BridgeSaveFileResult {
+  readonly ok: boolean;
+  readonly versionNumber?: number | undefined;
+  readonly error?: string | undefined;
+  readonly code?: BridgeSaveErrorCode | undefined;
+}
+
 export interface UsePreviewBridgeOptions {
   readonly iframeRef: RefObject<HTMLIFrameElement | null>;
   readonly expectedOrigin: string;
   readonly theme: BridgeTheme;
+  readonly hostCapabilities?: BridgeHostCapabilities | undefined;
+  readonly onSaveFile?:
+    | ((message: PreviewSaveFileMessage) => Promise<BridgeSaveFileResult> | BridgeSaveFileResult)
+    | undefined;
+  readonly onRequestFork?: (() => void) | undefined;
 }
 
 export interface UsePreviewBridgeResult extends PreviewBridgeState {
@@ -80,10 +102,23 @@ function normalizeTargetOrigin(rawOrigin: string): string | null {
 }
 
 export function filterBridgeEvent(
-  event: { readonly origin: string; readonly data: unknown },
+  event: {
+    readonly origin: string;
+    readonly data: unknown;
+    readonly source?: MessageEventSource | null | undefined;
+  },
   expectedOrigin: string,
+  expectedSource?: MessageEventSource | null | undefined,
 ): PreviewToHostMessage | null {
-  if (!isAllowedOrigin(event.origin, [expectedOrigin])) {
+  if (event.origin === "null") {
+    if (
+      expectedSource === null ||
+      expectedSource === undefined ||
+      event.source !== expectedSource
+    ) {
+      return null;
+    }
+  } else if (!isAllowedOrigin(event.origin, [expectedOrigin])) {
     return null;
   }
   return parsePreviewToHostMessage(event.data);
@@ -93,22 +128,68 @@ export function usePreviewBridge({
   iframeRef,
   expectedOrigin,
   theme,
+  hostCapabilities,
+  onSaveFile,
+  onRequestFork,
 }: UsePreviewBridgeOptions): UsePreviewBridgeResult {
   const [ready, setReady] = useState(false);
   const [logs, setLogs] = useState<readonly ConsoleEntry[]>([]);
   const [errors, setErrors] = useState<readonly BridgeErrorEntry[]>([]);
   const [lastExport, setLastExport] = useState<BridgeExportResult | null>(null);
 
+  const iframeOriginIsOpaqueRef = useRef(false);
+  const hostCapabilitiesRef = useRef(hostCapabilities);
+  const onSaveFileRef = useRef(onSaveFile);
+  const onRequestForkRef = useRef(onRequestFork);
+
+  useEffect(() => {
+    hostCapabilitiesRef.current = hostCapabilities;
+  }, [hostCapabilities]);
+
+  useEffect(() => {
+    onSaveFileRef.current = onSaveFile;
+  }, [onSaveFile]);
+
+  useEffect(() => {
+    onRequestForkRef.current = onRequestFork;
+  }, [onRequestFork]);
+
   const postToIframe = useCallback(
     (message: HostToPreviewMessage): void => {
       const targetWindow = iframeRef.current?.contentWindow;
-      const targetOrigin = normalizeTargetOrigin(expectedOrigin);
-      if (targetWindow === null || targetWindow === undefined || targetOrigin === null) {
+      if (targetWindow === null || targetWindow === undefined) {
         return;
       }
-      targetWindow.postMessage(message, targetOrigin);
+      const normalizedOrigin = normalizeTargetOrigin(expectedOrigin);
+      const targetOrigin =
+        iframeOriginIsOpaqueRef.current || normalizedOrigin === null ? "*" : normalizedOrigin;
+      try {
+        targetWindow.postMessage(message, targetOrigin);
+      } catch {
+        if (targetOrigin !== "*") {
+          try {
+            targetWindow.postMessage(message, "*");
+          } catch {
+            // Ignore postMessage failures when iframe is unreachable.
+          }
+        }
+      }
     },
     [iframeRef, expectedOrigin],
+  );
+
+  const sendHostCapabilities = useCallback(
+    (caps: BridgeHostCapabilities): void => {
+      postToIframe({
+        protocol: BRIDGE_PROTOCOL_VERSION,
+        type: "arti:host-capabilities",
+        mode: caps.mode,
+        canSave: caps.canSave,
+        canFork: caps.canFork,
+        versionNumber: caps.versionNumber,
+      });
+    },
+    [postToIframe],
   );
 
   const sendTheme = useCallback(
@@ -135,6 +216,7 @@ export function usePreviewBridge({
 
   const reload = useCallback((): void => {
     setReady(false);
+    iframeOriginIsOpaqueRef.current = false;
     postToIframe({
       protocol: BRIDGE_PROTOCOL_VERSION,
       type: "arti:reload",
@@ -155,15 +237,26 @@ export function usePreviewBridge({
         }
       }
 
-      const message = filterBridgeEvent({ origin: event.origin, data: event.data }, expectedOrigin);
+      const message = filterBridgeEvent(
+        { origin: event.origin, data: event.data, source: event.source },
+        expectedOrigin,
+        iframeWindow,
+      );
       if (message === null) {
         return;
+      }
+
+      if (event.origin === "null" && iframeWindow !== null && event.source === iframeWindow) {
+        iframeOriginIsOpaqueRef.current = true;
       }
 
       switch (message.type) {
         case "arti:ready":
           setReady(true);
           sendTheme(theme);
+          if (hostCapabilitiesRef.current !== undefined) {
+            sendHostCapabilities(hostCapabilitiesRef.current);
+          }
           break;
         case "arti:console":
           setLogs((prev) => {
@@ -203,6 +296,53 @@ export function usePreviewBridge({
             timestamp: Date.now(),
           });
           break;
+        case "arti:save-file": {
+          const caps = hostCapabilitiesRef.current;
+          const saveHandler = onSaveFileRef.current;
+          if (!caps?.canSave || saveHandler === undefined) {
+            postToIframe({
+              protocol: BRIDGE_PROTOCOL_VERSION,
+              type: "arti:save-result",
+              requestId: message.requestId,
+              ok: false,
+              code: "FORBIDDEN",
+              error: "Saving is not permitted in this view",
+            });
+            break;
+          }
+
+          void Promise.resolve()
+            .then(() => saveHandler(message))
+            .then(
+              (result) => {
+                postToIframe({
+                  protocol: BRIDGE_PROTOCOL_VERSION,
+                  type: "arti:save-result",
+                  requestId: message.requestId,
+                  ok: result.ok,
+                  ...(result.versionNumber !== undefined
+                    ? { versionNumber: result.versionNumber }
+                    : {}),
+                  ...(result.error !== undefined ? { error: result.error } : {}),
+                  ...(result.code !== undefined ? { code: result.code } : {}),
+                });
+              },
+              (err: unknown) => {
+                postToIframe({
+                  protocol: BRIDGE_PROTOCOL_VERSION,
+                  type: "arti:save-result",
+                  requestId: message.requestId,
+                  ok: false,
+                  code: "NETWORK_ERROR",
+                  error: err instanceof Error ? err.message : "Failed to save file",
+                });
+              },
+            );
+          break;
+        }
+        case "arti:request-fork":
+          onRequestForkRef.current?.();
+          break;
         case "arti:resize":
           break;
       }
@@ -212,13 +352,27 @@ export function usePreviewBridge({
     return () => {
       window.removeEventListener("message", handleMessage);
     };
-  }, [expectedOrigin, iframeRef, sendTheme, theme]);
+  }, [expectedOrigin, iframeRef, postToIframe, sendHostCapabilities, sendTheme, theme]);
 
   useEffect(() => {
     if (ready) {
       sendTheme(theme);
     }
   }, [ready, sendTheme, theme]);
+
+  useEffect(() => {
+    if (ready && hostCapabilities !== undefined) {
+      sendHostCapabilities(hostCapabilities);
+    }
+  }, [
+    ready,
+    hostCapabilities?.mode,
+    hostCapabilities?.canSave,
+    hostCapabilities?.canFork,
+    hostCapabilities?.versionNumber,
+    hostCapabilities,
+    sendHostCapabilities,
+  ]);
 
   return {
     ready,

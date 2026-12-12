@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { isoTimestampSchema } from "./domain.js";
 import { artifactIdSchema } from "./ids.js";
+import { vfsPathSchema } from "./vfs.js";
 
 export const BRIDGE_PROTOCOL_VERSION = "arti.bridge.v1" as const;
 
@@ -17,6 +18,21 @@ export type BridgeExportFormat = z.infer<typeof bridgeExportFormatSchema>;
 export const BRIDGE_THEMES = ["light", "dark"] as const;
 export const bridgeThemeSchema = z.enum(BRIDGE_THEMES);
 export type BridgeTheme = z.infer<typeof bridgeThemeSchema>;
+
+export const BRIDGE_HOST_MODES = ["studio", "share", "embed"] as const;
+export const bridgeHostModeSchema = z.enum(BRIDGE_HOST_MODES);
+export type BridgeHostMode = z.infer<typeof bridgeHostModeSchema>;
+
+export const BRIDGE_SAVE_ERROR_CODES = [
+  "CONFLICT",
+  "FORBIDDEN",
+  "VALIDATION_ERROR",
+  "NETWORK_ERROR",
+] as const;
+export const bridgeSaveErrorCodeSchema = z.enum(BRIDGE_SAVE_ERROR_CODES);
+export type BridgeSaveErrorCode = z.infer<typeof bridgeSaveErrorCodeSchema>;
+
+export const MAX_BRIDGE_SAVE_FILE_BYTES = 2 * 1024 * 1024;
 
 export const previewReadyMessageSchema = z.object({
   protocol: bridgeProtocolSchema,
@@ -56,12 +72,38 @@ export const previewExportResultMessageSchema = z.object({
   error: z.string().optional(),
 });
 
+export const previewSaveFileMessageSchema = z.object({
+  protocol: bridgeProtocolSchema,
+  type: z.literal("arti:save-file"),
+  requestId: z.string().min(1),
+  path: vfsPathSchema,
+  content: z
+    .string()
+    .max(MAX_BRIDGE_SAVE_FILE_BYTES)
+    .refine((value) => new TextEncoder().encode(value).byteLength <= MAX_BRIDGE_SAVE_FILE_BYTES, {
+      message: `File content exceeds maximum size of ${MAX_BRIDGE_SAVE_FILE_BYTES} bytes`,
+    }),
+  changeSummary: z.string().max(500).optional(),
+  baseVersion: z.number().int().positive().optional(),
+});
+
+export type PreviewSaveFileMessage = z.infer<typeof previewSaveFileMessageSchema>;
+
+export const previewRequestForkMessageSchema = z.object({
+  protocol: bridgeProtocolSchema,
+  type: z.literal("arti:request-fork"),
+});
+
+export type PreviewRequestForkMessage = z.infer<typeof previewRequestForkMessageSchema>;
+
 export const previewToHostMessageSchema = z.discriminatedUnion("type", [
   previewReadyMessageSchema,
   previewResizeMessageSchema,
   previewErrorMessageSchema,
   previewConsoleMessageSchema,
   previewExportResultMessageSchema,
+  previewSaveFileMessageSchema,
+  previewRequestForkMessageSchema,
 ]);
 
 export type PreviewToHostMessage = z.infer<typeof previewToHostMessageSchema>;
@@ -92,11 +134,36 @@ export const hostPreviewHotSwapMessageSchema = z.object({
 
 export type HostPreviewHotSwapMessage = z.infer<typeof hostPreviewHotSwapMessageSchema>;
 
+export const hostCapabilitiesMessageSchema = z.object({
+  protocol: bridgeProtocolSchema,
+  type: z.literal("arti:host-capabilities"),
+  mode: bridgeHostModeSchema,
+  canSave: z.boolean(),
+  canFork: z.boolean(),
+  versionNumber: z.number().int().positive(),
+});
+
+export type HostCapabilitiesMessage = z.infer<typeof hostCapabilitiesMessageSchema>;
+
+export const hostSaveResultMessageSchema = z.object({
+  protocol: bridgeProtocolSchema,
+  type: z.literal("arti:save-result"),
+  requestId: z.string().min(1),
+  ok: z.boolean(),
+  versionNumber: z.number().int().positive().optional(),
+  error: z.string().optional(),
+  code: bridgeSaveErrorCodeSchema.optional(),
+});
+
+export type HostSaveResultMessage = z.infer<typeof hostSaveResultMessageSchema>;
+
 export const hostToPreviewMessageSchema = z.discriminatedUnion("type", [
   hostSetThemeMessageSchema,
   hostRequestExportMessageSchema,
   hostReloadMessageSchema,
   hostPreviewHotSwapMessageSchema,
+  hostCapabilitiesMessageSchema,
+  hostSaveResultMessageSchema,
 ]);
 
 export type HostToPreviewMessage = z.infer<typeof hostToPreviewMessageSchema>;

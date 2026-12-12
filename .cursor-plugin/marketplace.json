@@ -46,6 +46,22 @@
       "description": "Create and iterate on interactive animated mockups & W3C DTCG design systems in Arti, and package clean showcase-free agent handover bundles (.zip + extracted files).",
       "version": "0.1.0",
       "keywords": ["arti", "mockups", "design-system", "ui", "ux", "tokens", "tailwind", "handover"]
+    },
+    {
+      "name": "diagrams",
+      "source": "./plugins/arti-diagrams",
+      "description": "Create freeform interactive diagrams in Arti with human+agent co-editing via diagram.json, @agent stickies, smart auto-layout, and SVG/PNG/Mermaid export.",
+      "version": "0.1.0",
+      "keywords": [
+        "arti",
+        "diagrams",
+        "architecture",
+        "flowchart",
+        "mermaid",
+        "canvas",
+        "co-editing",
+        "svg"
+      ]
     }
   ]
 }

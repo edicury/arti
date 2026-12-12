@@ -24,7 +24,7 @@ import {
   downloadBytes,
   downloadDataUrl,
 } from "../lib/exporter";
-import { usePreviewBridge } from "../lib/preview-bridge";
+import { type BridgeHostCapabilities, usePreviewBridge } from "../lib/preview-bridge";
 import { useTheme } from "../lib/theme";
 
 export interface ShareViewerPageProps {
@@ -78,10 +78,42 @@ export function ShareViewerPage({ slug }: ShareViewerPageProps) {
     return applyOgMetaTags(document, `${data.artifact.title} — Arti`, tags);
   }, [shareQuery.data]);
 
+  const forkMutation = useMutation({
+    mutationFn: () => {
+      if (shareQuery.data === undefined) {
+        throw new Error("Share not loaded");
+      }
+      return apiClient.forkArtifact(shareQuery.data.artifact.id, {
+        version: shareQuery.data.version.versionNumber,
+      });
+    },
+    onSuccess: (forked) => {
+      void navigate({ to: "/a/$id", params: { id: forked.artifact.id } });
+    },
+  });
+
+  const hostCapabilities = useMemo<BridgeHostCapabilities>(
+    () => ({
+      mode: "share",
+      canSave: false,
+      canFork: true,
+      versionNumber: shareQuery.data?.version.versionNumber ?? 1,
+    }),
+    [shareQuery.data?.version.versionNumber],
+  );
+
+  const handleRequestFork = useCallback((): void => {
+    if (isAuthenticated && shareQuery.data !== undefined && !forkMutation.isPending) {
+      forkMutation.mutate();
+    }
+  }, [forkMutation, isAuthenticated, shareQuery.data]);
+
   const bridge = usePreviewBridge({
     iframeRef,
     expectedOrigin: previewOrigin,
     theme,
+    hostCapabilities,
+    onRequestFork: handleRequestFork,
   });
 
   useEffect(() => {
@@ -137,20 +169,6 @@ export function ShareViewerPage({ slug }: ShareViewerPageProps) {
       void ensureFilesLoaded();
     }
   }, [ensureFilesLoaded, shareQuery.data, sourceOpen]);
-
-  const forkMutation = useMutation({
-    mutationFn: () => {
-      if (shareQuery.data === undefined) {
-        throw new Error("Share not loaded");
-      }
-      return apiClient.forkArtifact(shareQuery.data.artifact.id, {
-        version: shareQuery.data.version.versionNumber,
-      });
-    },
-    onSuccess: (forked) => {
-      void navigate({ to: "/a/$id", params: { id: forked.artifact.id } });
-    },
-  });
 
   const handleDownloadRaw = async (): Promise<void> => {
     const data = shareQuery.data;

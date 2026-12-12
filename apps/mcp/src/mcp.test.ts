@@ -985,5 +985,46 @@ describe("@arti/mcp Streamable HTTP server", () => {
     expect(text).toContain("export function RevenueChart()");
     expect(text).toContain("--- data/metrics.json ---");
     expect(text).toContain('{"revenue":125000,"currency":"USD"}');
+
+    // Calling with includeContent: true and paths should fetch and return only matching paths
+    recordedUrls.length = 0;
+    const filteredRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 42,
+        method: "tools/call",
+        params: {
+          name: "get_artifact",
+          arguments: {
+            artifactId: ARTIFACT_ID,
+            includeContent: true,
+            paths: ["data/metrics.json"],
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(filteredRes.response.status).toBe(200);
+    const filteredResult = filteredRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly type: string; readonly text?: string }>;
+      readonly structuredContent?: {
+        readonly files?: readonly { readonly path: string }[];
+        readonly contents?: Record<string, string>;
+      };
+    };
+    expect(filteredResult.isError).toBeUndefined();
+    expect(filteredResult.structuredContent?.files).toHaveLength(3);
+    expect(filteredResult.structuredContent?.contents).toEqual({
+      "data/metrics.json": fileBodyByPath["data/metrics.json"]?.body,
+    });
+    const fileFetchCalls = recordedUrls.filter((u) => u.includes("/files/"));
+    expect(fileFetchCalls).toEqual([
+      `GET http://localhost:4000/v1/artifacts/${ARTIFACT_ID}/versions/1/files/data/metrics.json`,
+    ]);
+    const filteredText = filteredResult.content[0]?.text ?? "";
+    expect(filteredText).toContain("--- data/metrics.json ---");
+    expect(filteredText).not.toContain("--- App.tsx ---");
   });
 });

@@ -115,6 +115,38 @@ describe("@arti/web unit tests", () => {
       expect(filterBridgeEvent({ origin: "*", data: validData }, previewOrigin)).toBeNull();
     });
 
+    it("accepts opaque 'null' origin ONLY when event.source matches expectedSource", () => {
+      const iframeWindow = {} as MessageEventSource;
+      const otherWindow = {} as MessageEventSource;
+      const savePayload = {
+        protocol: BRIDGE_PROTOCOL_VERSION,
+        type: "arti:save-file",
+        requestId: "save_1",
+        path: "data.json",
+        content: '{"ok":true}',
+      };
+
+      expect(
+        filterBridgeEvent(
+          { origin: "null", data: savePayload, source: iframeWindow },
+          previewOrigin,
+          iframeWindow,
+        ),
+      ).toEqual(savePayload);
+
+      expect(
+        filterBridgeEvent(
+          { origin: "null", data: savePayload, source: otherWindow },
+          previewOrigin,
+          iframeWindow,
+        ),
+      ).toBeNull();
+
+      expect(
+        filterBridgeEvent({ origin: "null", data: savePayload, source: null }, previewOrigin, null),
+      ).toBeNull();
+    });
+
     it("rejects malformed payloads even from a matching origin", () => {
       expect(
         filterBridgeEvent({ origin: previewOrigin, data: { type: "arti:ready" } }, previewOrigin),

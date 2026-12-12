@@ -1,0 +1,19 @@
+{
+  "name": "arti:diagrams",
+  "version": "0.1.0",
+  "description": "Create freeform interactive diagrams in Arti with human+agent co-editing via diagram.json, @agent stickies, smart auto-layout, and SVG/PNG/Mermaid export.",
+  "author": {
+    "name": "edicury"
+  },
+  "license": "MIT",
+  "keywords": [
+    "arti",
+    "diagrams",
+    "architecture",
+    "flowchart",
+    "mermaid",
+    "canvas",
+    "co-editing",
+    "svg"
+  ]
+}

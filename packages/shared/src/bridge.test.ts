@@ -78,6 +78,34 @@ describe("bridge protocol schemas and helpers", () => {
         format: "svg",
         text: "<svg></svg>",
       });
+
+      const saveFile = parsePreviewToHostMessage({
+        protocol: BRIDGE_PROTOCOL_VERSION,
+        type: "arti:save-file",
+        requestId: "save_1",
+        path: "data//items.json",
+        content: '{"count":1}',
+        changeSummary: "Updated count",
+        baseVersion: 2,
+      });
+      expect(saveFile).toEqual({
+        protocol: BRIDGE_PROTOCOL_VERSION,
+        type: "arti:save-file",
+        requestId: "save_1",
+        path: "data/items.json",
+        content: '{"count":1}',
+        changeSummary: "Updated count",
+        baseVersion: 2,
+      });
+
+      const requestFork = parsePreviewToHostMessage({
+        protocol: BRIDGE_PROTOCOL_VERSION,
+        type: "arti:request-fork",
+      });
+      expect(requestFork).toEqual({
+        protocol: BRIDGE_PROTOCOL_VERSION,
+        type: "arti:request-fork",
+      });
     });
 
     it("rejects invalid preview→host messages", () => {
@@ -128,6 +156,24 @@ describe("bridge protocol schemas and helpers", () => {
           type: "arti:unknown",
         }),
       ).toBeNull();
+      expect(
+        parsePreviewToHostMessage({
+          protocol: BRIDGE_PROTOCOL_VERSION,
+          type: "arti:save-file",
+          requestId: "save_bad_path",
+          path: "../secrets.json",
+          content: "{}",
+        }),
+      ).toBeNull();
+      expect(
+        parsePreviewToHostMessage({
+          protocol: BRIDGE_PROTOCOL_VERSION,
+          type: "arti:save-file",
+          requestId: "save_too_big",
+          path: "big.txt",
+          content: "a".repeat(2 * 1024 * 1024 + 1),
+        }),
+      ).toBeNull();
     });
   });
 
@@ -166,6 +212,58 @@ describe("bridge protocol schemas and helpers", () => {
         protocol: BRIDGE_PROTOCOL_VERSION,
         type: "arti:reload",
       });
+
+      expect(
+        parseHostToPreviewMessage({
+          protocol: BRIDGE_PROTOCOL_VERSION,
+          type: "arti:host-capabilities",
+          mode: "studio",
+          canSave: true,
+          canFork: true,
+          versionNumber: 3,
+        }),
+      ).toEqual({
+        protocol: BRIDGE_PROTOCOL_VERSION,
+        type: "arti:host-capabilities",
+        mode: "studio",
+        canSave: true,
+        canFork: true,
+        versionNumber: 3,
+      });
+
+      expect(
+        parseHostToPreviewMessage({
+          protocol: BRIDGE_PROTOCOL_VERSION,
+          type: "arti:save-result",
+          requestId: "save_1",
+          ok: true,
+          versionNumber: 4,
+        }),
+      ).toEqual({
+        protocol: BRIDGE_PROTOCOL_VERSION,
+        type: "arti:save-result",
+        requestId: "save_1",
+        ok: true,
+        versionNumber: 4,
+      });
+
+      expect(
+        parseHostToPreviewMessage({
+          protocol: BRIDGE_PROTOCOL_VERSION,
+          type: "arti:save-result",
+          requestId: "save_2",
+          ok: false,
+          code: "CONFLICT",
+          error: "Version conflict",
+        }),
+      ).toEqual({
+        protocol: BRIDGE_PROTOCOL_VERSION,
+        type: "arti:save-result",
+        requestId: "save_2",
+        ok: false,
+        code: "CONFLICT",
+        error: "Version conflict",
+      });
     });
 
     it("rejects invalid host→preview messages", () => {
@@ -188,6 +286,25 @@ describe("bridge protocol schemas and helpers", () => {
         parseHostToPreviewMessage({
           protocol: "wrong",
           type: "arti:reload",
+        }),
+      ).toBeNull();
+      expect(
+        parseHostToPreviewMessage({
+          protocol: BRIDGE_PROTOCOL_VERSION,
+          type: "arti:host-capabilities",
+          mode: "unknown",
+          canSave: true,
+          canFork: true,
+          versionNumber: 1,
+        }),
+      ).toBeNull();
+      expect(
+        parseHostToPreviewMessage({
+          protocol: BRIDGE_PROTOCOL_VERSION,
+          type: "arti:save-result",
+          requestId: "save_1",
+          ok: false,
+          code: "UNKNOWN_CODE",
         }),
       ).toBeNull();
     });

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "arti": {
+      "type": "http",
+      "url": "${ARTI_MCP_URL:-http://localhost:4002/mcp}"
+    }
+  }
+}
