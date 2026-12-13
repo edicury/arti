@@ -10,9 +10,11 @@ import {
   Layers,
   Maximize2,
   Menu,
+  Minus,
   Monitor,
   Moon,
   Play,
+  Plus,
   RotateCcw,
   Smartphone,
   Sparkles,
@@ -909,11 +911,12 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
   );
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // Responsive desktop 1440 scaling measurement
+  // Responsive stage scaling & zoom/pinch state
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const dsStageRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(1440);
-  const [measuredDesktopHeight, setMeasuredDesktopHeight] = useState<number>(900);
+  const [measuredStageHeight, setMeasuredStageHeight] = useState<number>(900);
+  const [manualZoom, setManualZoom] = useState<number | null>(null);
 
   // Derived data
   const resolvedVersion = spec.version?.trim() || spec.releaseNotes?.[0]?.version?.trim() || "";
@@ -947,13 +950,39 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
     return Array.from(groups.entries());
   }, [screens]);
 
-  const fitRatio = useMemo(() => {
-    if (viewport !== "desktop") return 1;
-    const available = Math.max(320, containerWidth - 48);
-    return Math.min(1, available / 1440);
-  }, [viewport, containerWidth]);
+  const baseFrameWidth =
+    viewport === "desktop" ? 1440 : viewport === "tablet" ? 768 : viewport === "mobile" ? 390 : 0;
 
-  // Measure outer stage container width for Desktop 1440 scaling
+  const fitRatio = useMemo(() => {
+    if (viewport === "full" || baseFrameWidth === 0) return 1;
+    const available = Math.max(320, containerWidth - 48);
+    return Math.min(1, available / baseFrameWidth);
+  }, [viewport, baseFrameWidth, containerWidth]);
+
+  const effectiveZoom = useMemo(() => {
+    const raw = manualZoom ?? fitRatio;
+    return Math.min(2, Math.max(0.35, Number(raw.toFixed(4))));
+  }, [manualZoom, fitRatio]);
+
+  const zoomIn = useCallback(() => {
+    setManualZoom((prev) => {
+      const base = prev ?? fitRatio;
+      return Math.min(2, Number((base + 0.1).toFixed(2)));
+    });
+  }, [fitRatio]);
+
+  const zoomOut = useCallback(() => {
+    setManualZoom((prev) => {
+      const base = prev ?? fitRatio;
+      return Math.max(0.35, Number((base - 0.1).toFixed(2)));
+    });
+  }, [fitRatio]);
+
+  const resetZoomToFit = useCallback(() => {
+    setManualZoom(null);
+  }, []);
+
+  // Measure outer stage container width for scaling
   useEffect(() => {
     const el = stageContainerRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -966,19 +995,41 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
     return () => observer.disconnect();
   }, [activeView]);
 
-  // Measure inner desktop stage height so scaled wrapper avoids excessive whitespace
+  // Measure inner stage height so scaled wrapper avoids excessive whitespace or clipping
   useEffect(() => {
-    if (viewport !== "desktop") return;
+    if (viewport === "full") return;
     const el = dsStageRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
+    const minH = viewport === "mobile" ? 844 : 900;
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        setMeasuredDesktopHeight(Math.max(720, Math.ceil(entry.contentRect.height)));
+        setMeasuredStageHeight(Math.max(minH, Math.ceil(entry.contentRect.height)));
       }
     });
     observer.observe(el);
     return () => observer.disconnect();
   }, [viewport, activeScreenId, resetKey, activeView]);
+
+  // Smooth trackpad pinch & Ctrl/Cmd+Wheel zoom on the studio stage
+  useEffect(() => {
+    const el = stageContainerRef.current;
+    if (!el || activeView !== "screens") return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const rawDelta =
+        e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 100 : e.deltaY;
+      if (rawDelta === 0) return;
+      const clamped = Math.max(-60, Math.min(60, rawDelta));
+      const factor = Math.exp(-clamped * 0.0045);
+      setManualZoom((prev) => {
+        const base = prev ?? fitRatio;
+        return Math.min(2, Math.max(0.35, Number((base * factor).toFixed(4))));
+      });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [activeView, fitRatio]);
 
   // Toast auto-dismiss
   useEffect(() => {
@@ -1068,7 +1119,7 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
       if (!stageEl) return null;
       const stageRect = stageEl.getBoundingClientRect();
       const rect = el.getBoundingClientRect();
-      const scale = viewport === "desktop" ? fitRatio : 1;
+      const scale = effectiveZoom;
       const styles = window.getComputedStyle(el);
       const rawTokens = el.getAttribute("data-tokens") ?? "";
       const tokens = rawTokens
@@ -1100,7 +1151,7 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
         borderRadius: styles.borderRadius,
       };
     },
-    [viewport, fitRatio, spec.components],
+    [effectiveZoom, spec.components],
   );
 
   // Inspect / Redline event delegation (only attached when inspectMode is active)
@@ -1203,6 +1254,21 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
       }
       if (e.key === "3") {
         setActiveView("extract");
+        return;
+      }
+      if (e.key === "=" || e.key === "+") {
+        e.preventDefault();
+        zoomIn();
+        return;
+      }
+      if (e.key === "-") {
+        e.preventDefault();
+        zoomOut();
+        return;
+      }
+      if (e.key === "0") {
+        e.preventDefault();
+        resetZoomToFit();
         return;
       }
       if (e.key === "d" || e.key === "D") {
@@ -1475,11 +1541,47 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
               })}
             </div>
 
-            {viewport === "desktop" && fitRatio < 1 && (
-              <span className="rounded border border-[#262626] bg-[#111111] px-1.5 py-0.5 font-mono text-[10px] text-[#D4D4D4]">
-                {Math.round(fitRatio * 100)}%
-              </span>
-            )}
+            {/* Zoom Controls (pinch / Ctrl+scroll / + / - / 0) */}
+            <div className="flex items-center rounded border border-[#262626] bg-[#000000] p-0.5">
+              <button
+                type="button"
+                onClick={zoomOut}
+                disabled={effectiveZoom <= 0.35}
+                title="Zoom out (-)"
+                aria-label="Zoom out"
+                className="inline-flex h-6 w-6 items-center justify-center rounded text-[#A3A3A3] transition-colors hover:bg-[#1A1A1A] hover:text-[#F5F5F5] disabled:opacity-35"
+              >
+                <Minus className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setManualZoom((prev) => (prev === 1 ? null : 1))}
+                title="Click to toggle 100% / Fit (0)"
+                className="h-6 min-w-[44px] rounded px-1.5 font-mono text-[10.5px] font-medium text-[#D4D4D4] transition-colors hover:bg-[#1A1A1A] hover:text-[#F5F5F5]"
+              >
+                {Math.round(effectiveZoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={zoomIn}
+                disabled={effectiveZoom >= 2}
+                title="Zoom in (+)"
+                aria-label="Zoom in"
+                className="inline-flex h-6 w-6 items-center justify-center rounded text-[#A3A3A3] transition-colors hover:bg-[#1A1A1A] hover:text-[#F5F5F5] disabled:opacity-35"
+              >
+                <Plus className="h-3 w-3" />
+              </button>
+              {manualZoom !== null && (
+                <button
+                  type="button"
+                  onClick={resetZoomToFit}
+                  title="Reset zoom to Fit (0)"
+                  className="ml-0.5 h-6 rounded px-1.5 text-[10.5px] font-medium text-[#A3A3A3] transition-colors hover:bg-[#1A1A1A] hover:text-[#F5F5F5]"
+                >
+                  Fit
+                </button>
+              )}
+            </div>
 
             {/* Stage Theme */}
             <div className="flex items-center rounded border border-[#262626] bg-[#000000] p-0.5">
@@ -1731,18 +1833,17 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
                   {/* Scaled / Device Frame Outer Box */}
                   <div
                     style={
-                      viewport === "desktop"
+                      viewport === "full"
                         ? {
-                            width: `${Math.round(1440 * fitRatio)}px`,
-                            height: `${Math.round(measuredDesktopHeight * fitRatio)}px`,
+                            width: `${Math.round(100 * effectiveZoom)}%`,
+                            minHeight: "100%",
+                          }
+                        : {
+                            width: `${Math.round(baseFrameWidth * effectiveZoom)}px`,
+                            height: `${Math.round(measuredStageHeight * effectiveZoom)}px`,
                             position: "relative",
                             flexShrink: 0,
                           }
-                        : viewport === "tablet"
-                          ? { width: "768px", flexShrink: 0 }
-                          : viewport === "mobile"
-                            ? { width: "390px", flexShrink: 0 }
-                            : { width: "100%", minHeight: "100%" }
                     }
                   >
                     {/* Transform-Isolated Device Frame (traps position: fixed) */}
@@ -1754,13 +1855,9 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
                       }
                       style={{
                         width:
-                          viewport === "desktop"
-                            ? "1440px"
-                            : viewport === "tablet"
-                              ? "768px"
-                              : viewport === "mobile"
-                                ? "390px"
-                                : "100%",
+                          viewport === "full"
+                            ? `${(100 / effectiveZoom).toFixed(4)}%`
+                            : `${baseFrameWidth}px`,
                         minHeight:
                           viewport === "mobile"
                             ? "844px"
@@ -1770,8 +1867,8 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
                                 ? "900px"
                                 : "100%",
                         transform:
-                          viewport === "desktop" && fitRatio < 1
-                            ? `scale(${fitRatio}) translateZ(0)`
+                          effectiveZoom !== 1
+                            ? `scale(${effectiveZoom}) translateZ(0)`
                             : "translateZ(0)",
                         transformOrigin: "top left",
                       }}
