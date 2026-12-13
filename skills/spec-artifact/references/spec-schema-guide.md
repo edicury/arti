@@ -9,6 +9,7 @@ export type SpecKind = "prd" | "rfc" | "tech-spec" | "adr";
 export type SpecStatus = "draft" | "in-review" | "approved" | "implemented" | "superseded";
 export type DecisionStatus = "proposed" | "accepted" | "rejected" | "superseded";
 export type CommentStatus = "open" | "working" | "resolved";
+export type PhaseStatus = "todo" | "in-progress" | "in-review" | "done" | "blocked";
 
 export interface SpecDocEntry {
   id: string;                 // Stable slug, e.g. "overview", "requirements"
@@ -63,6 +64,25 @@ export interface SpecLink {
   kind?: "diagram" | "mockup" | "review" | "pr" | "folder" | "doc";
 }
 
+export interface SpecPhaseLink {
+  label: string;              // e.g. "PR #142 Walkthrough", "Linear Ticket"
+  url: string;                // Arti review/diagram/mockup URL, PR, or ticket URL
+  kind?: "pr" | "ticket" | "review" | "diagram" | "mockup" | "doc";
+}
+
+export interface SpecPhase {
+  id: string;                 // Stable phase ID, e.g. "phase-1" or "P1"
+  title: string;              // Concise phase title, e.g. "DLQ Schema & Persistence"
+  status: PhaseStatus;        // "todo" -> "in-progress" -> "in-review" -> "done" (or "blocked")
+  summary?: string;           // Scope and deliverables for this phase
+  owner?: string;             // Engineer or team owning execution
+  ticket?: string;            // Issue key, e.g. "ENG-412"
+  ticketUrl?: string;         // Direct URL to the tracking ticket
+  prUrl?: string;             // Primary PR URL implementing this phase
+  links?: SpecPhaseLink[];    // Additional links (e.g. arti:reviews walkthrough URL)
+  completedAt?: string;       // ISO-8601 date or timestamp when marked "done"
+}
+
 export interface SpecMeta {
   version: 1;
   title: string;
@@ -77,6 +97,7 @@ export interface SpecMeta {
   decisions: SpecDecision[];
   openQuestions: SpecOpenQuestion[];
   comments: SectionComment[];
+  phases?: SpecPhase[];       // Optional phased rollout & completion ticket tracker
 }
 ```
 
@@ -142,6 +163,31 @@ export const SPEC_DOCS: Record<string, string> = {
       "resolved": false
     }
   ],
-  "comments": []
+  "comments": [],
+  "phases": [
+    {
+      "id": "phase-1",
+      "title": "DLQ Schema & Worker Persistence",
+      "status": "done",
+      "summary": "Add Postgres DLQ table with 14-day TTL, RLS policies, and retry worker dead-lettering.",
+      "owner": "@platform-eng",
+      "ticket": "ENG-412",
+      "ticketUrl": "https://linear.app/acme/issue/ENG-412",
+      "prUrl": "https://github.com/acme/webhooks/pull/142",
+      "links": [
+        { "label": "PR #142 Walkthrough", "url": "https://arti.local/a/rev-142", "kind": "review" }
+      ],
+      "completedAt": "2026-04-14T16:30:00Z"
+    },
+    {
+      "id": "phase-2",
+      "title": "Tenant-Scoped Replay API & Rate Limits",
+      "status": "in-progress",
+      "summary": "Implement cursor-paginated bulk replay endpoint (500/req cap) and integration tests.",
+      "owner": "@platform-eng",
+      "ticket": "ENG-418",
+      "ticketUrl": "https://linear.app/acme/issue/ENG-418"
+    }
+  ]
 }
 ```

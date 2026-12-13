@@ -52,6 +52,25 @@ export type SpecKind = "PRD" | "RFC" | "Tech Spec" | "ADR";
 export type SpecStatus = "Draft" | "In Review" | "Approved" | "Shipped";
 export type ViewMode = "read" | "edit" | "split";
 export type CommentStatus = "open" | "working" | "resolved";
+export type PhaseStatus = "not-started" | "in-progress" | "in-review" | "done" | "blocked";
+
+export interface SpecPhaseLink {
+  label: string;
+  href: string;
+  kind?: "pr" | "ticket" | "review" | "diagram" | "mockup" | "doc";
+}
+
+export interface SpecPhase {
+  id: string;
+  title: string;
+  status: PhaseStatus;
+  owner?: string;
+  ticket?: string;
+  prUrl?: string;
+  summary?: string;
+  completedAt?: string;
+  links?: SpecPhaseLink[];
+}
 
 export interface SpecDocEntry {
   id: string;
@@ -116,6 +135,7 @@ export interface SpecMeta {
   decisions: SpecDecision[];
   openQuestions: SpecOpenQuestion[];
   comments: SectionComment[];
+  phases?: SpecPhase[];
 }
 
 export interface SpecWorkbenchProps {
@@ -481,7 +501,8 @@ function parseMarkdown(md: string): ParsedMarkdown {
 
 function isSafeHref(url: string): boolean {
   const trimmed = url.trim();
-  if (trimmed.startsWith("#")) return true;
+  if (trimmed.startsWith("#") || (trimmed.startsWith("/") && !trimmed.startsWith("//")))
+    return true;
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === "http:" || parsed.protocol === "https:";
@@ -620,6 +641,20 @@ function toggleTaskLine(md: string, lineIndex: number): string {
 // ============================================================================
 
 const STATUS_CYCLE: SpecStatus[] = ["Draft", "In Review", "Approved", "Shipped"];
+const PHASE_STATUS_CYCLE: PhaseStatus[] = [
+  "not-started",
+  "in-progress",
+  "in-review",
+  "done",
+  "blocked",
+];
+const PHASE_STATUS_LABELS: Record<PhaseStatus, string> = {
+  "not-started": "Not Started",
+  "in-progress": "In Progress",
+  "in-review": "In Review",
+  done: "Done",
+  blocked: "Blocked",
+};
 
 function normalizeCommentStatus(comment: SectionComment): CommentStatus {
   if (comment.status) return comment.status;
@@ -666,6 +701,21 @@ function buildCombinedMarkdown(meta: SpecMeta, docs: Record<string, string>): st
     .map((d) => `<!-- ${d.filePath} -->\n\n${docs[d.filePath] ?? ""}`)
     .join("\n\n---\n\n");
 
+  const phasesSection =
+    meta.phases && meta.phases.length > 0
+      ? `\n\n---\n\n## Phases & Completion\n\n| Phase | Status | Ticket | PR | Summary |\n| --- | --- | --- | --- | --- |\n${meta.phases
+          .map((p) => {
+            const esc = (v: string) => v.replace(/\|/g, "\\|").replace(/\n/g, " ");
+            const phaseLabel = `${esc(p.id)}: ${esc(p.title)}`;
+            const statusLabel = `${PHASE_STATUS_LABELS[p.status]}${p.completedAt ? ` (${esc(p.completedAt)})` : ""}`;
+            const ticketCell = p.ticket ? esc(p.ticket) : "—";
+            const prCell = p.prUrl && isSafeHref(p.prUrl) ? `[PR](${p.prUrl.trim()})` : "—";
+            const summaryCell = p.summary ? esc(p.summary) : "—";
+            return `| ${phaseLabel} | ${statusLabel} | ${ticketCell} | ${prCell} | ${summaryCell} |`;
+          })
+          .join("\n")}`
+      : "";
+
   const decisionsSection =
     meta.decisions.length > 0
       ? `\n\n---\n\n## Decision Log\n\n| ID | Date | Decision | Rationale | Status |\n| --- | --- | --- | --- | --- |\n${meta.decisions
@@ -686,7 +736,7 @@ function buildCombinedMarkdown(meta: SpecMeta, docs: Record<string, string>): st
           .join("\n")}`
       : "";
 
-  return `${header}\n---\n\n${docSections}${decisionsSection}${questionsSection}\n`;
+  return `${header}\n---\n\n${docSections}${phasesSection}${decisionsSection}${questionsSection}\n`;
 }
 
 function buildAgentPrompt(meta: SpecMeta): string {
@@ -966,8 +1016,19 @@ export function SpecWorkbench({ initialMeta, initialDocs }: SpecWorkbenchProps) 
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
 
   // Collapsible sections
+  const [phasesExpanded, setPhasesExpanded] = useState(true);
   const [decisionsExpanded, setDecisionsExpanded] = useState(true);
   const [questionsExpanded, setQuestionsExpanded] = useState(true);
+
+  // Add / edit phase forms
+  const [addingPhase, setAddingPhase] = useState(false);
+  const [newPhaseTitle, setNewPhaseTitle] = useState("");
+  const [newPhaseTicket, setNewPhaseTicket] = useState("");
+  const [newPhaseOwner, setNewPhaseOwner] = useState("");
+  const [editingPhaseId, setEditingPhaseId] = useState<string | null>(null);
+  const [editPhasePrUrl, setEditPhasePrUrl] = useState("");
+  const [editPhaseTicket, setEditPhaseTicket] = useState("");
+  const [editPhaseSummary, setEditPhaseSummary] = useState("");
 
   // Add decision form
   const [addingDecision, setAddingDecision] = useState(false);
@@ -1051,6 +1112,11 @@ export function SpecWorkbench({ initialMeta, initialDocs }: SpecWorkbenchProps) 
     () => meta.openQuestions.filter((q) => q.status === "open").length,
     [meta.openQuestions],
   );
+  const phaseStats = useMemo(() => {
+    const list = meta.phases ?? [];
+    const done = list.filter((p) => p.status === "done").length;
+    return { done, total: list.length };
+  }, [meta.phases]);
 
   // Comments indexed by docPath & anchorSlug
   const commentsByDocAndSlug = useMemo(() => {
@@ -1453,6 +1519,76 @@ export function SpecWorkbench({ initialMeta, initialDocs }: SpecWorkbenchProps) 
     [updateMeta],
   );
 
+  // Phases CRUD
+  const handleAddPhase = useCallback(() => {
+    const title = newPhaseTitle.trim();
+    if (!title) return;
+    const existing = meta.phases ?? [];
+    const entry: SpecPhase = {
+      id: `P${existing.length + 1}`,
+      title,
+      status: "not-started",
+      ticket: newPhaseTicket.trim() || undefined,
+      owner: newPhaseOwner.trim() || undefined,
+    };
+    updateMeta((prev) => ({
+      ...prev,
+      phases: [...(prev.phases ?? []), entry],
+    }));
+    setNewPhaseTitle("");
+    setNewPhaseTicket("");
+    setNewPhaseOwner("");
+    setAddingPhase(false);
+    showToast(`Added phase ${entry.id}`);
+  }, [meta.phases, newPhaseOwner, newPhaseTicket, newPhaseTitle, showToast, updateMeta]);
+
+  const handleCyclePhaseStatus = useCallback(
+    (id: string) => {
+      const today = new Date().toISOString().slice(0, 10);
+      updateMeta((prev) => ({
+        ...prev,
+        phases: (prev.phases ?? []).map((p) => {
+          if (p.id !== id) return p;
+          const nextStatus =
+            PHASE_STATUS_CYCLE[
+              (PHASE_STATUS_CYCLE.indexOf(p.status) + 1) % PHASE_STATUS_CYCLE.length
+            ];
+          const nextCompletedAt = nextStatus === "done" ? p.completedAt || today : undefined;
+          return {
+            ...p,
+            status: nextStatus,
+            completedAt: nextCompletedAt,
+          };
+        }),
+      }));
+    },
+    [updateMeta],
+  );
+
+  const handleStartEditPhase = useCallback((phase: SpecPhase) => {
+    setEditingPhaseId((prev) => (prev === phase.id ? null : phase.id));
+    setEditPhasePrUrl(phase.prUrl ?? "");
+    setEditPhaseTicket(phase.ticket ?? "");
+    setEditPhaseSummary(phase.summary ?? "");
+  }, []);
+
+  const handleSaveEditPhase = useCallback(
+    (id: string) => {
+      const prUrl = editPhasePrUrl.trim() || undefined;
+      const ticket = editPhaseTicket.trim() || undefined;
+      const summary = editPhaseSummary.trim() || undefined;
+      updateMeta((prev) => ({
+        ...prev,
+        phases: (prev.phases ?? []).map((p) =>
+          p.id === id ? { ...p, prUrl, ticket, summary } : p,
+        ),
+      }));
+      setEditingPhaseId(null);
+      showToast(`Updated phase ${id}`);
+    },
+    [editPhasePrUrl, editPhaseSummary, editPhaseTicket, showToast, updateMeta],
+  );
+
   // Editor toolbar formatting helper
   const insertFormatting = useCallback(
     (snippet: string, wrapSelected?: [string, string]) => {
@@ -1526,6 +1662,31 @@ export function SpecWorkbench({ initialMeta, initialDocs }: SpecWorkbenchProps) 
         return isDark
           ? "bg-[#171717] text-[#A3A3A3] border-[#262626]"
           : "bg-[#F4F4F5] text-[#52525B] border-[#E4E4E7]";
+    }
+  };
+
+  const phaseStatusBadgeClass = (status: PhaseStatus): string => {
+    switch (status) {
+      case "in-progress":
+        return isDark
+          ? "border-sky-500/30 bg-sky-500/15 text-sky-300"
+          : "border-sky-200 bg-sky-50 text-sky-800";
+      case "in-review":
+        return isDark
+          ? "border-amber-500/30 bg-amber-500/15 text-amber-300"
+          : "border-amber-200 bg-amber-50 text-amber-800";
+      case "done":
+        return isDark
+          ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+          : "border-emerald-200 bg-emerald-50 text-emerald-800";
+      case "blocked":
+        return isDark
+          ? "border-rose-500/30 bg-rose-500/15 text-rose-300"
+          : "border-rose-200 bg-rose-50 text-rose-800";
+      default:
+        return isDark
+          ? "border-zinc-500/30 bg-zinc-500/15 text-zinc-300"
+          : "border-zinc-200 bg-zinc-100 text-zinc-700";
     }
   };
 
@@ -2091,8 +2252,375 @@ export function SpecWorkbench({ initialMeta, initialDocs }: SpecWorkbenchProps) 
           })}
         </article>
 
+        {/* Collapsible Phases & Completion Panel */}
+        {meta.phases !== undefined || addingPhase ? (
+          <section id="spec-phases" className="mt-12 scroll-mt-16">
+            <div className={`rounded-xl border ${cardBg}`}>
+              <div className="flex items-center justify-between gap-2 px-4 py-3">
+                <button
+                  type="button"
+                  onClick={() => setPhasesExpanded((v) => !v)}
+                  className="flex min-w-0 items-center gap-2 text-sm font-semibold"
+                >
+                  {phasesExpanded ? (
+                    <ChevronDown className="h-4 w-4 shrink-0 opacity-60" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4 shrink-0 opacity-60" />
+                  )}
+                  <CheckSquare className="h-4 w-4 shrink-0 opacity-75" />
+                  <span className="truncate">Phases & Completion</span>
+                  <span className={`font-mono text-xs ${mutedText}`}>
+                    ({phaseStats.done} / {phaseStats.total})
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPhasesExpanded(true);
+                    setAddingPhase((v) => !v);
+                  }}
+                  className={
+                    isDark
+                      ? "inline-flex shrink-0 items-center gap-1 rounded-md border border-[#262626] bg-[#0A0A0A] px-2.5 py-1 text-xs text-[#D4D4D4] hover:border-[#525252] hover:text-white"
+                      : "inline-flex shrink-0 items-center gap-1 rounded-md border border-[#E5E5E5] bg-white px-2.5 py-1 text-xs text-[#3F3F46] hover:border-[#A1A1AA] hover:text-black"
+                  }
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add Phase</span>
+                </button>
+              </div>
+
+              {/* Thin emerald progress bar */}
+              <div className="px-4 pb-2.5">
+                <div
+                  className={
+                    isDark
+                      ? "h-1.5 w-full overflow-hidden rounded-full bg-[#1F1F1F]"
+                      : "h-1.5 w-full overflow-hidden rounded-full bg-[#E4E4E7]"
+                  }
+                >
+                  <div
+                    className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                    style={{
+                      width: `${phaseStats.total > 0 ? Math.round((phaseStats.done / phaseStats.total) * 100) : 0}%`,
+                    }}
+                  />
+                </div>
+              </div>
+
+              {phasesExpanded && (
+                <div className="border-t border-current/10 px-4 py-3">
+                  {addingPhase && (
+                    <div
+                      className={
+                        isDark
+                          ? "mb-4 space-y-2 rounded-lg border border-[#262626] bg-[#0A0A0A] p-3"
+                          : "mb-4 space-y-2 rounded-lg border border-[#E5E5E5] bg-white p-3"
+                      }
+                    >
+                      <input
+                        type="text"
+                        value={newPhaseTitle}
+                        onChange={(e) => setNewPhaseTitle(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleAddPhase();
+                          }
+                        }}
+                        placeholder="Phase title (e.g., Phase 1: Schema & API foundation)"
+                        className={
+                          isDark
+                            ? "w-full rounded border border-[#262626] bg-[#111111] px-2.5 py-1.5 text-xs text-white placeholder-[#737373] focus:border-[#525252] focus:outline-none"
+                            : "w-full rounded border border-[#E5E5E5] bg-[#FAFAFA] px-2.5 py-1.5 text-xs text-black placeholder-[#A1A1AA] focus:border-[#A1A1AA] focus:outline-none"
+                        }
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={newPhaseTicket}
+                            onChange={(e) => setNewPhaseTicket(e.target.value)}
+                            placeholder="Ticket (optional, e.g., ENG-412)"
+                            className={
+                              isDark
+                                ? "w-44 rounded border border-[#262626] bg-[#111111] px-2.5 py-1 text-xs text-white placeholder-[#737373] focus:border-[#525252] focus:outline-none"
+                                : "w-44 rounded border border-[#E5E5E5] bg-[#FAFAFA] px-2.5 py-1 text-xs text-black placeholder-[#A1A1AA] focus:border-[#A1A1AA] focus:outline-none"
+                            }
+                          />
+                          <input
+                            type="text"
+                            value={newPhaseOwner}
+                            onChange={(e) => setNewPhaseOwner(e.target.value)}
+                            placeholder="Owner (optional)"
+                            className={
+                              isDark
+                                ? "w-36 rounded border border-[#262626] bg-[#111111] px-2.5 py-1 text-xs text-white placeholder-[#737373] focus:border-[#525252] focus:outline-none"
+                                : "w-36 rounded border border-[#E5E5E5] bg-[#FAFAFA] px-2.5 py-1 text-xs text-black placeholder-[#A1A1AA] focus:border-[#A1A1AA] focus:outline-none"
+                            }
+                          />
+                        </div>
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setAddingPhase(false)}
+                            className={`rounded px-2.5 py-1 text-xs ${subtleBtn}`}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleAddPhase}
+                            className={
+                              isDark
+                                ? "rounded bg-white px-2.5 py-1 text-xs font-medium text-black hover:bg-[#E5E5E5]"
+                                : "rounded bg-black px-2.5 py-1 text-xs font-medium text-white hover:bg-[#27272A]"
+                            }
+                          >
+                            Save Phase
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {(meta.phases ?? []).length === 0 ? (
+                    <p className={`py-2 text-xs ${mutedText}`}>
+                      No phases tracked yet. Click &ldquo;Add Phase&rdquo; to track milestones and
+                      PRs.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {(meta.phases ?? []).map((phase) => {
+                        const isEditing = editingPhaseId === phase.id;
+                        const safePrUrl =
+                          phase.prUrl && isSafeHref(phase.prUrl) ? phase.prUrl.trim() : null;
+                        return (
+                          <div
+                            key={phase.id}
+                            className={
+                              isDark
+                                ? "rounded-lg border border-[#262626] bg-[#0A0A0A] p-3 text-xs"
+                                : "rounded-lg border border-[#E5E5E5] bg-white p-3 text-xs"
+                            }
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0 flex-1 space-y-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCyclePhaseStatus(phase.id)}
+                                    title="Click to cycle phase status"
+                                    className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${phaseStatusBadgeClass(phase.status)}`}
+                                  >
+                                    {PHASE_STATUS_LABELS[phase.status]}
+                                  </button>
+                                  <span
+                                    className={
+                                      isDark
+                                        ? "rounded border border-[#262626] bg-[#171717] px-1.5 py-0.5 font-mono text-[10px] text-[#D4D4D4]"
+                                        : "rounded border border-[#E5E5E5] bg-[#F4F4F5] px-1.5 py-0.5 font-mono text-[10px] text-[#3F3F46]"
+                                    }
+                                  >
+                                    {phase.id}
+                                  </span>
+                                  <span
+                                    className={
+                                      phase.status === "done"
+                                        ? "font-medium opacity-75"
+                                        : isDark
+                                          ? "font-medium text-white"
+                                          : "font-medium text-black"
+                                    }
+                                  >
+                                    {phase.title}
+                                  </span>
+                                  {phase.ticket && (
+                                    <span
+                                      className={
+                                        isDark
+                                          ? "rounded border border-[#262626] bg-[#111111] px-1.5 py-0.5 font-mono text-[10px] text-[#A3A3A3]"
+                                          : "rounded border border-[#E5E5E5] bg-[#FAFAFA] px-1.5 py-0.5 font-mono text-[10px] text-[#52525B]"
+                                      }
+                                    >
+                                      {phase.ticket}
+                                    </span>
+                                  )}
+                                  {phase.owner && (
+                                    <span className={`text-[11px] ${mutedText}`}>
+                                      @{phase.owner.replace(/^@/, "")}
+                                    </span>
+                                  )}
+                                  {phase.completedAt && (
+                                    <span className={`font-mono text-[10px] ${mutedText}`}>
+                                      {phase.completedAt}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {(safePrUrl || (phase.links && phase.links.length > 0)) && (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {safePrUrl && (
+                                      <a
+                                        href={safePrUrl}
+                                        target={safePrUrl.startsWith("/") ? undefined : "_blank"}
+                                        rel={
+                                          safePrUrl.startsWith("/")
+                                            ? undefined
+                                            : "noopener noreferrer"
+                                        }
+                                        className={
+                                          isDark
+                                            ? "inline-flex items-center gap-1 rounded-md border border-[#262626] bg-[#111111] px-2 py-0.5 text-[11px] text-[#D4D4D4] hover:border-[#525252] hover:text-white transition-colors"
+                                            : "inline-flex items-center gap-1 rounded-md border border-[#E5E5E5] bg-[#FAFAFA] px-2 py-0.5 text-[11px] text-[#27272A] hover:border-[#A1A1AA] hover:text-black transition-colors"
+                                        }
+                                      >
+                                        <GitPullRequest className="h-3 w-3" />
+                                        <span>PR ↗</span>
+                                      </a>
+                                    )}
+                                    {phase.links?.map((link) => {
+                                      if (!isSafeHref(link.href)) return null;
+                                      const href = link.href.trim();
+                                      const external =
+                                        href.startsWith("http://") || href.startsWith("https://");
+                                      return (
+                                        <a
+                                          key={`${phase.id}-${link.label}-${href}`}
+                                          href={href}
+                                          target={external ? "_blank" : undefined}
+                                          rel={external ? "noopener noreferrer" : undefined}
+                                          className={
+                                            isDark
+                                              ? "inline-flex items-center gap-1 rounded-md border border-[#262626] bg-[#111111] px-2 py-0.5 text-[11px] text-[#D4D4D4] hover:border-[#525252] hover:text-white transition-colors"
+                                              : "inline-flex items-center gap-1 rounded-md border border-[#E5E5E5] bg-[#FAFAFA] px-2 py-0.5 text-[11px] text-[#27272A] hover:border-[#A1A1AA] hover:text-black transition-colors"
+                                          }
+                                        >
+                                          <ExternalLink className="h-3 w-3" />
+                                          <span>{link.label} ↗</span>
+                                        </a>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+
+                                {phase.summary && (
+                                  <p className={`leading-relaxed ${mutedText}`}>{phase.summary}</p>
+                                )}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => handleStartEditPhase(phase)}
+                                className={
+                                  isDark
+                                    ? "shrink-0 rounded border border-[#262626] px-2 py-1 text-[11px] text-[#D4D4D4] hover:border-[#525252] hover:text-white"
+                                    : "shrink-0 rounded border border-[#E5E5E5] px-2 py-1 text-[11px] text-[#52525B] hover:border-[#A1A1AA] hover:text-black"
+                                }
+                              >
+                                {isEditing ? "Close" : phase.prUrl ? "Edit" : "Link PR"}
+                              </button>
+                            </div>
+
+                            {isEditing && (
+                              <div className="mt-2.5 space-y-2 border-t border-current/10 pt-2.5">
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                  <input
+                                    type="text"
+                                    value={editPhasePrUrl}
+                                    onChange={(e) => setEditPhasePrUrl(e.target.value)}
+                                    placeholder="PR URL (https://github.com/…)"
+                                    className={
+                                      isDark
+                                        ? "rounded border border-[#262626] bg-[#111111] px-2 py-1 text-xs text-white placeholder-[#737373] focus:border-[#525252] focus:outline-none"
+                                        : "rounded border border-[#E5E5E5] bg-[#FAFAFA] px-2 py-1 text-xs text-black placeholder-[#A1A1AA] focus:border-[#A1A1AA] focus:outline-none"
+                                    }
+                                  />
+                                  <input
+                                    type="text"
+                                    value={editPhaseTicket}
+                                    onChange={(e) => setEditPhaseTicket(e.target.value)}
+                                    placeholder="Ticket ID (e.g., ENG-412)"
+                                    className={
+                                      isDark
+                                        ? "rounded border border-[#262626] bg-[#111111] px-2 py-1 text-xs text-white placeholder-[#737373] focus:border-[#525252] focus:outline-none"
+                                        : "rounded border border-[#E5E5E5] bg-[#FAFAFA] px-2 py-1 text-xs text-black placeholder-[#A1A1AA] focus:border-[#A1A1AA] focus:outline-none"
+                                    }
+                                  />
+                                </div>
+                                <input
+                                  type="text"
+                                  value={editPhaseSummary}
+                                  onChange={(e) => setEditPhaseSummary(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      handleSaveEditPhase(phase.id);
+                                    }
+                                  }}
+                                  placeholder="Completion summary or notes…"
+                                  className={
+                                    isDark
+                                      ? "w-full rounded border border-[#262626] bg-[#111111] px-2 py-1 text-xs text-white placeholder-[#737373] focus:border-[#525252] focus:outline-none"
+                                      : "w-full rounded border border-[#E5E5E5] bg-[#FAFAFA] px-2 py-1 text-xs text-black placeholder-[#A1A1AA] focus:border-[#A1A1AA] focus:outline-none"
+                                  }
+                                />
+                                <div className="flex justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingPhaseId(null)}
+                                    className={`rounded px-2 py-1 text-xs ${subtleBtn}`}
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSaveEditPhase(phase.id)}
+                                    className={
+                                      isDark
+                                        ? "rounded bg-white px-2.5 py-1 text-xs font-medium text-black hover:bg-[#E5E5E5]"
+                                        : "rounded bg-black px-2.5 py-1 text-xs font-medium text-white hover:bg-[#27272A]"
+                                    }
+                                  >
+                                    Save
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+        ) : (
+          <div id="spec-phases" className="mt-10 flex justify-end scroll-mt-16">
+            <button
+              type="button"
+              onClick={() => {
+                setPhasesExpanded(true);
+                setAddingPhase(true);
+              }}
+              className={
+                isDark
+                  ? "inline-flex items-center gap-1 rounded-md border border-[#262626] bg-[#0A0A0A] px-2.5 py-1 text-xs text-[#A3A3A3] hover:border-[#525252] hover:text-white"
+                  : "inline-flex items-center gap-1 rounded-md border border-[#E5E5E5] bg-white px-2.5 py-1 text-xs text-[#52525B] hover:border-[#A1A1AA] hover:text-black"
+              }
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Add Phase</span>
+            </button>
+          </div>
+        )}
+
         {/* Collapsible Decision Log (ADR Table) */}
-        <section id="panel-decisions" className="mt-12 scroll-mt-16">
+        <section
+          id="panel-decisions"
+          className={`${meta.phases !== undefined || addingPhase ? "mt-6" : "mt-3"} scroll-mt-16`}
+        >
           <div className={`rounded-xl border ${cardBg}`}>
             <div className="flex items-center justify-between px-4 py-3">
               <button
@@ -2737,6 +3265,26 @@ export function SpecWorkbench({ initialMeta, initialDocs }: SpecWorkbenchProps) 
 
       {/* Quick-Jump Footer */}
       <div className="space-y-1 border-t border-current/10 pt-3">
+        {meta.phases && meta.phases.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              if (viewMode === "edit") setViewMode("read");
+              setPhasesExpanded(true);
+              setLeftRailOpen(false);
+              scrollToElement("spec-phases");
+            }}
+            className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-xs ${subtleBtn}`}
+          >
+            <span className="flex items-center gap-1.5">
+              <CheckSquare className="h-3.5 w-3.5 opacity-60" />
+              <span>Phases</span>
+            </span>
+            <span className="font-mono text-[10px] opacity-60">
+              {phaseStats.done}/{phaseStats.total}
+            </span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {

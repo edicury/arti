@@ -25,7 +25,8 @@ Apply these rules whenever creating or iterating on interactive Arti spec artifa
 - Once addressed, append `{ author: "agent", text: "<concise change summary>", at: "<ISO-8601>" }` to `replies`, set `status: "resolved"` and `resolved: true`, and commit with `baseVersion` OCC.
 - If a comment is ambiguous, append a clarifying question to `replies` and set `status: "open"` and `resolved: false`.
 
-## 4. Folder-Linked Build Handover
+## 4. Folder-Linked Build Handover & Phase Tracking
 
 - Co-locate **Spec (`arti:specs`) + Diagram (`arti:diagrams`) + Mockup (`arti:mockups`) + PR Review (`arti:reviews`)** in a single Arti **Folder (`/f/:slug`)** via `create_folder` and `folderId` so coding agents have one canonical handover hub.
+- **Phased specs (`spec-meta.json.phases[]`):** Populate `phases[]` for multi-phase specs. Coding agents implementing a phase should update its `status` (`in-progress` → `in-review` → `done`), attach `prUrl`, `ticket`, and `links` (e.g. an `arti:reviews` walkthrough URL), and set `completedAt` via `update_artifact` on `spec-meta.json`.
 - Never call `publish_artifact` or `publish_folder` unless the user explicitly asks to share publicly.

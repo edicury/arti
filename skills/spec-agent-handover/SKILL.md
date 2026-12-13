@@ -25,9 +25,9 @@ Turn any Arti PRD, RFC, or Tech Spec artifact into a clean, implementation-ready
 
 | Included | Purpose |
 | --- | --- |
-| `AGENT_SPEC_HANDOVER.md` | Auto-generated engineering brief with spec header, build-readiness summary, linked companion artifacts, file inventory, and coding-agent instructions. |
-| `SPEC_COMBINED.md` | Single stitched Markdown document combining all `spec/*.md` sections in `spec-meta.json.docs` order, plus the Decision Log and Open Questions. |
-| `spec-meta.json` | Machine-readable metadata, ordered section manifest, ADRs (`decisions`), `openQuestions`, `comments`, and linked companion artifacts. |
+| `AGENT_SPEC_HANDOVER.md` | Auto-generated engineering brief with spec header, build-readiness summary, optional phases & completion tracker, linked companion artifacts, file inventory, and coding-agent instructions. |
+| `SPEC_COMBINED.md` | Single stitched Markdown document combining all `spec/*.md` sections in `spec-meta.json.docs` order, plus the Decision Log, Open Questions, and optional Phases & Completion table. |
+| `spec-meta.json` | Machine-readable metadata, ordered section manifest, ADRs (`decisions`), `openQuestions`, `comments`, optional `phases`, and linked companion artifacts. |
 | `spec/*.md` (and `sections/*.md`) | Pure Markdown spec sections preserved verbatim for surgical reading or quoting. |
 
 **Explicitly stripped:** `App.tsx`, `spec/index.ts`, `workbench/*`, `arti.json`, and any path listed in `workbenchOnly`.
@@ -56,8 +56,8 @@ bash scripts/package-spec-handover.sh "<artifact-id-or-share-url-or-local-dir>" 
 The script:
 1. Pulls files via `arti pull`, `curl` against `$ARTI_API_URL` (`/v1/artifacts/:id` or `/v1/public/shares/:slug`), or copies from a local directory.
 2. Strips workbench-only files (`App.tsx`, `spec/index.ts`, `workbench/*`, `arti.json`) and copies `spec-meta.json` and all `spec/*.md` / `sections/*.md` into `<out>/bundle/`.
-3. Generates `<out>/bundle/SPEC_COMBINED.md` stitching all Markdown sections in `spec-meta.json.docs` order, followed by the Decision Log and Open Questions.
-4. Generates `<out>/bundle/AGENT_SPEC_HANDOVER.md` with spec metadata, a **Build Readiness Summary** (acceptance criteria `- [x]` vs `- [ ]`, open/blocking questions, unresolved `@agent` comments), linked companion artifacts, file inventory, and implementation instructions.
+3. Generates `<out>/bundle/SPEC_COMBINED.md` stitching all Markdown sections in `spec-meta.json.docs` order, followed by the Decision Log, Open Questions, and (when `phases` exist) a `## Phases & Completion` table.
+4. Generates `<out>/bundle/AGENT_SPEC_HANDOVER.md` with spec metadata, a **Build Readiness Summary** (acceptance criteria `- [x]` vs `- [ ]`, open/blocking questions, unresolved `@agent` comments, and phase completion counts), an optional **Phases & Completion Tracker** (with status, ticket, PR links, and agent update instructions for `spec-meta.json.phases[]`), linked companion artifacts, file inventory, and implementation instructions.
 5. Zips the bundle into `<out>/<slug>-<version>-spec-handover.zip` (omitting `-<version>` if unversioned) and prints a JSON summary (`ok`, `bundleDir`, `zipPath`, `version`, `fileCount`, `files`, `strippedFiles`, `readiness`) to `stdout`.
 
 ### Step 3 — Report Handover & Build Readiness
@@ -66,6 +66,7 @@ Reply concisely with:
 1. **Extracted bundle directory** (`bundleDir`) and **portable `.zip` archive** (`zipPath`).
 2. **Build-readiness status** from `readiness`:
    - Acceptance criteria progress (`criteriaDone` / `criteriaTotal`, highlighting unchecked count)
+   - Phase completion progress (`phasesDone` / `phasesTotal`, when `phasesTotal > 0`)
    - Open & blocking questions (`openQuestions`, `blockingQuestions`)
    - Unresolved `@agent` comments (`openComments`)
    - Call out any blockers clearly if `blockingQuestions > 0` or `openComments > 0`.

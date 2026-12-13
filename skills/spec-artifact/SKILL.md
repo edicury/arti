@@ -25,7 +25,7 @@ Every spec artifact uses only extensions in `[.tsx, .ts, .md, .json]`:
 
 | VFS Path | Ownership | Purpose |
 | --- | --- | --- |
-| `spec-meta.json` | **Shared (Human + Agent)** | Spec metadata, ordered doc manifest, ADRs (`decisions`), `openQuestions`, and `@agent` `comments`. |
+| `spec-meta.json` | **Shared (Human + Agent)** | Spec metadata, ordered doc manifest, ADRs (`decisions`), `openQuestions`, `@agent` `comments`, and optional `phases` completion tracker. |
 | `spec/*.md` | **Shared (Human + Agent)** | One pure Markdown file per section (e.g. `spec/01-overview.md`, `spec/02-requirements.md`, `spec/03-architecture.md`, `spec/04-rollout.md`). |
 | `spec/index.ts` | **Static import map** | Maps each `spec/*.md` path to its imported string so `esbuild-wasm` bundles all sections statically. |
 | `workbench/SpecWorkbench.tsx` | **Immutable runtime** | Copied verbatim from [references/spec-workbench-template.tsx](references/spec-workbench-template.tsx). Never edit on iterations. |
@@ -69,7 +69,7 @@ export const SPEC_DOCS: Record<string, string> = {
 2. **Draft Against the Zero-Fluff Spine**
    - Read [references/spec-craft-rubric.md](references/spec-craft-rubric.md) and [references/spec-schema-guide.md](references/spec-schema-guide.md).
    - Split content into focused `spec/01-*.md` … `spec/0N-*.md` sections with falsifiable `- [ ]` acceptance criteria, explicit Non-Goals, real schemas/contracts, and a failure/rollback matrix.
-   - Populate `spec-meta.json` with `docs`, `decisions` (ADRs), `openQuestions`, and `comments: []`.
+   - Populate `spec-meta.json` with `docs`, `decisions` (ADRs), `openQuestions`, `comments: []`, and optional `phases` when the spec is delivered in implementation phases.
    - Run the 7-point pre-create self-audit in `spec-craft-rubric.md` before bundling.
 3. **Validate & Create in Arti**
    - Copy [references/spec-workbench-template.tsx](references/spec-workbench-template.tsx) verbatim to `workbench/SpecWorkbench.tsx`, wire `spec/index.ts` and `App.tsx`.
@@ -108,10 +108,11 @@ Keep every design & engineering artifact for a feature together in one Arti **Fo
 
 - Co-locate **Spec (`arti:specs`) + Diagram (`arti:diagrams`) + Mockup (`arti:mockups`) + PR Review (`arti:reviews`)** in a single folder via `create_folder` and pass `folderId` on `create_artifact` (or `update_artifact`).
 - Reference companion artifact URLs in `spec-meta.json` (`links`) or `spec/01-overview.md` so downstream coding agents have one canonical handover hub.
+- **Phased rollout & ticket tracking (`phases[]`):** For phased specs, populate `spec-meta.json.phases[]`. Coding agents implementing each phase should update its `status` (`in-progress` → `in-review` → `done`), attach `prUrl`, `ticket`, and `links` (e.g. an `arti:reviews` PR walkthrough URL), and set `completedAt` via `update_artifact` on `spec-meta.json`.
 - Call `publish_folder` **only** when the user explicitly asks to share the folder publicly.
 
 ## Reference Index
 
 - [references/spec-craft-rubric.md](references/spec-craft-rubric.md) — Anti-fluff banned-words table, falsifiable acceptance criteria, failure/rollback rules, decision hygiene, and 7-point pre-create audit.
-- [references/spec-schema-guide.md](references/spec-schema-guide.md) — Exact `SpecMeta` / `SpecDocEntry` / `SpecDecision` / `SpecOpenQuestion` / `SectionComment` TypeScript schema, `spec/index.ts` pattern, and example `spec-meta.json`.
+- [references/spec-schema-guide.md](references/spec-schema-guide.md) — Exact `SpecMeta` / `SpecDocEntry` / `SpecDecision` / `SpecOpenQuestion` / `SectionComment` / `SpecPhase` TypeScript schema, `spec/index.ts` pattern, and example `spec-meta.json`.
 - [references/spec-workbench-template.tsx](references/spec-workbench-template.tsx) — Ready-to-copy interactive React 19 spec workbench (`workbench/SpecWorkbench.tsx`).

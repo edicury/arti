@@ -376,10 +376,50 @@ for doc in ordered_docs:
 
 criteria_total = criteria_done + criteria_unchecked
 
-# Analyze decisions, open questions, and comments.
+# Analyze decisions, open questions, comments, and optional phases.
 decisions = [d for d in (meta.get("decisions") or []) if isinstance(d, dict)]
 open_questions_all = [q for q in (meta.get("openQuestions") or []) if isinstance(q, dict)]
 comments_all = [c for c in (meta.get("comments") or []) if isinstance(c, dict)]
+phases = [p for p in (meta.get("phases") or []) if isinstance(p, dict)]
+
+def is_phase_done(p):
+    return str(p.get("status") or "").strip().lower() in ("done", "completed", "shipped")
+
+phases_total = len(phases)
+phases_done = sum(1 for p in phases if is_phase_done(p))
+
+def md_cell(val):
+    return str(val or "").replace("\r", " ").replace("\n", " ").replace("|", "\\|").strip()
+
+def format_phase_ticket(p):
+    ticket = md_cell(p.get("ticket") or "")
+    ticket_url = str(p.get("ticketUrl") or p.get("ticket_url") or "").strip()
+    if ticket and ticket_url:
+        return f"[{ticket}]({ticket_url})"
+    if ticket:
+        return f"`{ticket}`"
+    if ticket_url:
+        return f"[Ticket]({ticket_url})"
+    return "—"
+
+def format_phase_links(p):
+    parts = []
+    pr_url = str(p.get("prUrl") or p.get("pr_url") or "").strip()
+    if pr_url:
+        parts.append(f"[PR]({pr_url})")
+    raw_links = p.get("links")
+    if isinstance(raw_links, list):
+        for item in raw_links:
+            if isinstance(item, dict):
+                lbl = md_cell(item.get("label") or item.get("title") or item.get("kind") or "Link")
+                url = str(item.get("url") or item.get("href") or "").strip()
+                if url:
+                    parts.append(f"[{lbl}]({url})")
+                elif lbl:
+                    parts.append(lbl)
+            elif isinstance(item, str) and item.strip():
+                parts.append(f"[Link]({item.strip()})")
+    return ", ".join(parts) if parts else "—"
 
 def is_question_open(q):
     if q.get("resolved") is True:
@@ -501,6 +541,28 @@ if open_questions_all:
 else:
     combined_lines.extend(["_No open questions._", ""])
 
+if phases:
+    combined_lines.extend([
+        "---",
+        "",
+        "## Phases & Completion",
+        "",
+        "| Phase | Title | Status | Owner | Ticket | PR & Links | Completed |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ])
+    for idx, p in enumerate(phases, start=1):
+        pid = md_cell(p.get("id") or f"P{idx}")
+        ptitle = md_cell(p.get("title") or "Untitled Phase")
+        pstatus = md_cell(p.get("status") or "todo")
+        powner = md_cell(p.get("owner") or "—")
+        pticket = format_phase_ticket(p)
+        plinks = format_phase_links(p)
+        pcompleted = md_cell(p.get("completedAt") or "—")
+        combined_lines.append(
+            f"| `{pid}` | {ptitle} | `{pstatus}` | {powner} | {pticket} | {plinks} | {pcompleted} |"
+        )
+    combined_lines.append("")
+
 combined_path = os.path.join(bundle_dir, "SPEC_COMBINED.md")
 with open(combined_path, "w", encoding="utf-8") as fh:
     fh.write("\n".join(combined_lines).rstrip() + "\n")
@@ -540,8 +602,14 @@ handover_lines.extend([
     f"| **Acceptance Criteria** | {criteria_done} / {criteria_total} done ({criteria_unchecked} unchecked) | Parsed from `- [x]` / `- [ ]` checkboxes in spec Markdown files. |",
     f"| **Open Questions** | {len(open_questions_unresolved)} open ({len(blocking_questions)} blocking) | From `spec-meta.json` (`openQuestions`). |",
     f"| **Unresolved `@agent` Comments** | {len(open_comments)} open | From `spec-meta.json` (`comments` where `status !== \"resolved\"`). |",
-    "",
 ])
+
+if phases_total > 0:
+    handover_lines.append(
+        f"| **Phases** | {phases_done} / {phases_total} done | From `spec-meta.json` (`phases`). |"
+    )
+
+handover_lines.append("")
 
 if blocking_questions:
     handover_lines.append("### Blocking Open Questions")
@@ -563,6 +631,32 @@ if open_comments:
         cstatus = str(c.get("status") or "open").strip()
         handover_lines.append(f"- **{cid}** (`{cdoc}`, `{cstatus}`): {ctext}")
     handover_lines.append("")
+
+if phases:
+    handover_lines.extend([
+        "## Phases & Completion Tracker",
+        "",
+        f"**Progress:** {phases_done} / {phases_total} phases done.",
+        "",
+        "| Phase | Title | Status | Owner | Ticket | PR & Links | Completed |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ])
+    for idx, p in enumerate(phases, start=1):
+        pid = md_cell(p.get("id") or f"P{idx}")
+        ptitle = md_cell(p.get("title") or "Untitled Phase")
+        pstatus = md_cell(p.get("status") or "todo")
+        powner = md_cell(p.get("owner") or "—")
+        pticket = format_phase_ticket(p)
+        plinks = format_phase_links(p)
+        pcompleted = md_cell(p.get("completedAt") or "—")
+        handover_lines.append(
+            f"| `{pid}` | {ptitle} | `{pstatus}` | {powner} | {pticket} | {plinks} | {pcompleted} |"
+        )
+    handover_lines.extend([
+        "",
+        "> **Implementing Agent Update Rule:** As you implement each phase, update its entry in `spec-meta.json.phases[]` via `update_artifact` — advance `status` (`in-progress` → `in-review` → `done`), attach `prUrl`, `ticket`, and any `links` (e.g. an `arti:reviews` PR walkthrough URL), and set `completedAt` (ISO-8601) when done.",
+        "",
+    ])
 
 handover_lines.extend([
     "## Linked Companion Artifacts",
@@ -618,6 +712,8 @@ print(json.dumps({
         "openQuestions": len(open_questions_unresolved),
         "blockingQuestions": len(blocking_questions),
         "openComments": len(open_comments),
+        "phasesDone": phases_done,
+        "phasesTotal": phases_total,
     },
     "linkedArtifacts": linked_artifacts,
 }))
