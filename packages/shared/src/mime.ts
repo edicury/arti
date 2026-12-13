@@ -54,7 +54,7 @@ export const MIME_REGISTRY: Readonly<Record<ArtifactMimeType, MimeMetadata>> = {
   "application/vnd.arti.react": {
     defaultEntrypoint: "App.tsx",
     rendererFamily: "react",
-    allowedExtensions: [".tsx", ".ts", ".jsx", ".js", ".css", ".json"],
+    allowedExtensions: [".tsx", ".ts", ".jsx", ".js", ".css", ".json", ".md", ".txt"],
     maxPayloadBytes: 5 * MB,
     label: "React Component",
   },

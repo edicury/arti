@@ -523,6 +523,7 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
         artifactId: artifactIdSchema,
         version: versionRefSchema.optional(),
         includeContent: z.boolean().optional(),
+        paths: z.array(vfsPathSchema).optional(),
       },
       annotations: {
         title: "Get Artifact",
@@ -545,7 +546,12 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
         const contents: Record<string, string> = {};
         if (includeContent) {
           const versionRef = String(targetVersionDetail.version.versionNumber);
-          for (const file of targetVersionDetail.files) {
+          const pathFilter = args.paths !== undefined ? new Set(args.paths) : null;
+          const filesToFetch =
+            pathFilter !== null
+              ? targetVersionDetail.files.filter((file) => pathFilter.has(file.path))
+              : targetVersionDetail.files;
+          for (const file of filesToFetch) {
             contents[file.path] = await client.getVersionFile(
               args.artifactId,
               versionRef,

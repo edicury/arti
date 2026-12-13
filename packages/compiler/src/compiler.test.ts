@@ -100,6 +100,41 @@ export function Greeting({ title }: { title: string }) {
       expect(result.importMap.react).toBe(`https://esm.sh/react@${REACT_VERSION}`);
     });
 
+    it("bundles multi-file VFS importing .md and .txt files via esbuild text loader", async () => {
+      const overviewMd = "# System Overview\n\nThis spec is imported directly as text.";
+      const notesTxt = "Plain text appendix notes.";
+      const result = await compileArtifact({
+        files: {
+          "App.tsx": `
+import overview from "./spec/01-overview.md";
+import notes from "./spec/notes.txt";
+
+export default function App() {
+  return (
+    <article>
+      <pre>{overview}</pre>
+      <p>{notes}</p>
+    </article>
+  );
+}
+`,
+          "spec/01-overview.md": overviewMd,
+          "spec/notes.txt": notesTxt,
+        },
+        entrypoint: "App.tsx",
+        mimeType: "application/vnd.arti.react",
+        treeHash: sha256Hex("multi-file-md-txt-v1"),
+      });
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      expect(result.tier).toBe("esbuild-wasm");
+      expect(result.js).toContain("# System Overview");
+      expect(result.js).toContain("This spec is imported directly as text.");
+      expect(result.js).toContain("Plain text appendix notes.");
+    });
+
     it("returns a structured diagnostic when a relative VFS import does not exist", async () => {
       const result = await compileArtifact({
         files: {

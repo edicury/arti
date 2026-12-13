@@ -1,0 +1,10 @@
+{
+  "name": "arti:specs",
+  "version": "0.1.0",
+  "description": "Create zero-fluff PRDs, RFCs, and Tech Specs in Arti with human+agent co-editing via spec/*.md + spec-meta.json, @agent comments, ADRs, and folder-linked build handover.",
+  "author": {
+    "name": "edicury"
+  },
+  "license": "MIT",
+  "keywords": ["arti", "specs", "prd", "rfc", "tech-spec", "adr", "co-editing", "markdown"]
+}

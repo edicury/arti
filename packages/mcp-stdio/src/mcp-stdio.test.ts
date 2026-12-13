@@ -469,6 +469,104 @@ describe("createStdioMcpServer folder tools & artifact folderId", () => {
       await server.close();
     }
   });
+
+  it("filters fetched VFS contents in get_artifact when paths is provided", async () => {
+    const now = "2026-01-15T12:00:00.000Z";
+    const artifactId = "art_01HZX8K3J5M7N9P2Q4R6S8T0VW";
+    const versionId = "ver_01HZX8K3J5M7N9P2Q4R6S8T0V1";
+    const workspaceId = "ws_01HZX8K3J5M7N9P2Q4R6S8T0WS";
+    const fetchedPaths: string[] = [];
+
+    const fetchFn: FetchFn = async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === `/v1/artifacts/${artifactId}`) {
+        return new Response(
+          JSON.stringify({
+            artifact: {
+              id: artifactId,
+              workspaceId,
+              ownerId: "usr_01",
+              folderId: null,
+              title: "Spec App",
+              description: null,
+              mimeType: "application/vnd.arti.react",
+              entrypoint: "App.tsx",
+              visibility: "private",
+              tags: [],
+              slug: null,
+              forkCount: 0,
+              forkedFromArtifactId: null,
+              forkedFromVersionId: null,
+              latestVersionNumber: 1,
+              latestVersionId: versionId,
+              publishedVersionId: null,
+              createdAt: now,
+              updatedAt: now,
+              deletedAt: null,
+            },
+            latestVersion: {
+              id: versionId,
+              artifactId,
+              versionNumber: 1,
+              treeHash: "b".repeat(64),
+              changeSummary: null,
+              totalBytes: 120,
+              fileCount: 2,
+              parentVersionId: null,
+              createdBy: "usr_01",
+              createdAt: now,
+            },
+            files: [
+              { path: "App.tsx", blobSha256: "c".repeat(64), sizeBytes: 60 },
+              { path: "spec/01-overview.md", blobSha256: "d".repeat(64), sizeBytes: 60 },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      const prefix = `/v1/artifacts/${artifactId}/versions/1/files/`;
+      if (url.pathname.startsWith(prefix)) {
+        const filePath = decodeURIComponent(url.pathname.slice(prefix.length));
+        fetchedPaths.push(filePath);
+        return new Response(
+          filePath === "spec/01-overview.md" ? "# Overview" : "export default () => null;",
+          { status: 200, headers: { "Content-Type": "text/plain" } },
+        );
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const server = createStdioMcpServer({
+      apiUrl: "http://localhost:4000",
+      webUrl: "http://localhost:5173",
+      fetchFn,
+    });
+    const client = new Client({ name: "test-client", version: "0.0.1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const result = await client.callTool({
+        name: "get_artifact",
+        arguments: {
+          artifactId,
+          includeContent: true,
+          paths: ["spec/01-overview.md"],
+        },
+      });
+      expect(result.isError).toBeUndefined();
+      const sc = result.structuredContent as {
+        files?: Array<{ path: string }>;
+        contents?: Record<string, string>;
+      };
+      expect(sc.files).toHaveLength(2);
+      expect(sc.contents).toEqual({ "spec/01-overview.md": "# Overview" });
+      expect(fetchedPaths).toEqual(["spec/01-overview.md"]);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
 });
 
 interface JsonRpcResponse {

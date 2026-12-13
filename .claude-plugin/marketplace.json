@@ -62,6 +62,13 @@
         "co-editing",
         "svg"
       ]
+    },
+    {
+      "name": "specs",
+      "source": "./plugins/arti-specs",
+      "description": "Create zero-fluff PRDs, RFCs, and Tech Specs in Arti with human+agent co-editing via spec/*.md + spec-meta.json, @agent comments, ADRs, and folder-linked build handover.",
+      "version": "0.1.0",
+      "keywords": ["arti", "specs", "prd", "rfc", "tech-spec", "adr", "co-editing", "markdown"]
     }
   ]
 }

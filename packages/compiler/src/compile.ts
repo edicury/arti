@@ -108,6 +108,7 @@ function loaderForPath(filePath: string): esbuild.Loader {
   if (lower.endsWith(".jsx")) return "jsx";
   if (lower.endsWith(".css")) return "css";
   if (lower.endsWith(".json")) return "json";
+  if (lower.endsWith(".md") || lower.endsWith(".txt")) return "text";
   return "js";
 }
 
@@ -128,7 +129,12 @@ function needsBundler(specifiers: readonly string[]): boolean {
       return true;
     }
     const lower = spec.toLowerCase();
-    if (lower.endsWith(".css") || lower.endsWith(".json")) {
+    if (
+      lower.endsWith(".css") ||
+      lower.endsWith(".json") ||
+      lower.endsWith(".md") ||
+      lower.endsWith(".txt")
+    ) {
       return true;
     }
   }
