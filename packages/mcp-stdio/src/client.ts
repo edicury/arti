@@ -4,12 +4,18 @@ import {
   type ArtifactListResponse,
   apiErrorSchema,
   type CreateArtifactRequestInput,
+  type CreateFolderRequest,
   type CreateVersionRequest,
+  type Folder,
   type ListArtifactsQueryInput,
+  type ListFoldersResponse,
   type PublishArtifactRequestInput,
   type PublishArtifactResponse,
+  type PublishFolderRequestInput,
+  type PublishFolderResponse,
   type RestoreVersionRequest,
   type UpdateArtifactRequest,
+  type UpdateFolderRequest,
   type VersionDetailResponse,
 } from "@arti/shared";
 
@@ -206,6 +212,7 @@ export class StdioApiClient {
     if (query.mimeType !== undefined) params.set("mimeType", query.mimeType);
     if (query.tag !== undefined) params.set("tag", query.tag);
     if (query.visibility !== undefined) params.set("visibility", query.visibility);
+    if (query.folderId !== undefined) params.set("folderId", query.folderId);
     if (query.sort !== undefined) params.set("sort", query.sort);
     if (query.order !== undefined) params.set("order", query.order);
     if (query.cursor !== undefined) params.set("cursor", query.cursor);
@@ -240,5 +247,32 @@ export class StdioApiClient {
 
   async deleteArtifact(artifactId: string): Promise<void> {
     await this.#requestJson<void>("DELETE", `/v1/artifacts/${encodeURIComponent(artifactId)}`);
+  }
+
+  async createFolder(input: CreateFolderRequest): Promise<Folder> {
+    return this.#requestJson<Folder>("POST", "/v1/folders", input);
+  }
+
+  async listFolders(): Promise<ListFoldersResponse> {
+    return this.#requestJson<ListFoldersResponse>("GET", "/v1/folders");
+  }
+
+  async updateFolder(id: string, input: UpdateFolderRequest): Promise<Folder> {
+    return this.#requestJson<Folder>("PATCH", `/v1/folders/${encodeURIComponent(id)}`, input);
+  }
+
+  async deleteFolder(id: string): Promise<void> {
+    await this.#requestJson<void>("DELETE", `/v1/folders/${encodeURIComponent(id)}`);
+  }
+
+  async publishFolder(
+    id: string,
+    input: PublishFolderRequestInput = {},
+  ): Promise<PublishFolderResponse> {
+    return this.#requestJson<PublishFolderResponse>(
+      "POST",
+      `/v1/folders/${encodeURIComponent(id)}/publish`,
+      input,
+    );
   }
 }

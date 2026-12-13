@@ -2,33 +2,44 @@ import {
   type ApiErrorCode,
   type Artifact,
   type ArtifactDetailResponse,
+  type ArtifactFile,
   type ArtifactLineageResponse,
   type ArtifactListResponse,
+  type ArtifactVersion,
   type AuthMeResponse,
   type AuthSessionResponse,
   apiErrorSchema,
   type CreateApiKeyRequest,
   type CreateApiKeyResponse,
   type CreateArtifactRequestInput,
+  type CreateFolderRequest,
   type CreateShareRequest,
   type CreateVersionRequest,
+  type Folder,
   type ForkArtifactRequest,
+  type GetFolderResponse,
   type ListApiKeysResponse,
   type ListArtifactsQueryInput,
+  type ListFoldersResponse,
   type ListSharesResponse,
   type ListVersionsResponse,
   type LoginRequest,
+  type MoveFolderRequest,
   type PreviewTokenRequest,
   type PreviewTokenResponse,
   type PublicArtifactResponse,
   type PublicConfigResponse,
+  type PublicFolderResponse,
   type PublicShareResponse,
   type PublishArtifactRequestInput,
   type PublishArtifactResponse,
+  type PublishFolderRequestInput,
+  type PublishFolderResponse,
   type RegisterRequest,
   type RestoreVersionRequest,
   type ShareLink,
   type UpdateArtifactRequest,
+  type UpdateFolderRequest,
   type UpdateVisibilityRequest,
   type VersionDetailResponse,
   type VersionDiffResponse,
@@ -305,6 +316,9 @@ export class ArtiApiClient {
       if (query.mimeType !== undefined) params.set("mimeType", query.mimeType);
       if (query.tag !== undefined && query.tag.length > 0) params.set("tag", query.tag);
       if (query.visibility !== undefined) params.set("visibility", query.visibility);
+      if (query.folderId !== undefined && query.folderId.length > 0) {
+        params.set("folderId", query.folderId);
+      }
       if (query.sort !== undefined) params.set("sort", query.sort);
       if (query.order !== undefined) params.set("order", query.order);
       if (query.cursor !== undefined && query.cursor.length > 0) params.set("cursor", query.cursor);
@@ -509,6 +523,88 @@ export class ArtiApiClient {
   async getPublicArtifact(slugOrToken: string): Promise<PublicArtifactResponse> {
     return this.request<PublicArtifactResponse>(
       `/v1/public/artifacts/${encodeURIComponent(slugOrToken)}`,
+      {
+        skipAuth: true,
+        skipAuthRefresh: true,
+      },
+    );
+  }
+
+  async listFolders(): Promise<ListFoldersResponse> {
+    return this.request<ListFoldersResponse>("/v1/folders");
+  }
+
+  async getFolder(id: string): Promise<GetFolderResponse> {
+    return this.request<GetFolderResponse>(`/v1/folders/${encodeURIComponent(id)}`);
+  }
+
+  async createFolder(input: CreateFolderRequest): Promise<Folder> {
+    return this.request<Folder>("/v1/folders", {
+      method: "POST",
+      body: input,
+    });
+  }
+
+  async updateFolder(id: string, input: UpdateFolderRequest): Promise<Folder> {
+    return this.request<Folder>(`/v1/folders/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: input,
+    });
+  }
+
+  async moveFolder(id: string, input: MoveFolderRequest): Promise<Folder> {
+    return this.request<Folder>(`/v1/folders/${encodeURIComponent(id)}/move`, {
+      method: "POST",
+      body: input,
+    });
+  }
+
+  async publishFolder(
+    id: string,
+    input?: PublishFolderRequestInput,
+  ): Promise<PublishFolderResponse> {
+    return this.request<PublishFolderResponse>(`/v1/folders/${encodeURIComponent(id)}/publish`, {
+      method: "POST",
+      body: input ?? {},
+    });
+  }
+
+  async deleteFolder(id: string): Promise<void> {
+    return this.request<void>(`/v1/folders/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      responseType: "void",
+    });
+  }
+
+  async getPublicFolder(slug: string): Promise<PublicFolderResponse> {
+    return this.request<PublicFolderResponse>(`/v1/public/folders/${encodeURIComponent(slug)}`, {
+      skipAuth: true,
+      skipAuthRefresh: true,
+    });
+  }
+
+  async mintPublicFolderPreviewToken(
+    slug: string,
+    artifactId: string,
+    input?: PreviewTokenRequest,
+  ): Promise<PreviewTokenResponse> {
+    return this.request<PreviewTokenResponse>(
+      `/v1/public/folders/${encodeURIComponent(slug)}/artifacts/${encodeURIComponent(artifactId)}/preview-token`,
+      {
+        method: "POST",
+        body: input ?? {},
+        skipAuth: true,
+        skipAuthRefresh: true,
+      },
+    );
+  }
+
+  async getPublicFolderArtifact(
+    slug: string,
+    artifactId: string,
+  ): Promise<{ artifact: Artifact; version: ArtifactVersion; files: ArtifactFile[] }> {
+    return this.request<{ artifact: Artifact; version: ArtifactVersion; files: ArtifactFile[] }>(
+      `/v1/public/folders/${encodeURIComponent(slug)}/artifacts/${encodeURIComponent(artifactId)}`,
       {
         skipAuth: true,
         skipAuthRefresh: true,

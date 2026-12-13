@@ -1,4 +1,5 @@
 import { index, integer, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { folders } from "./folders.js";
 import { workspaces } from "./workspaces.js";
 
 export const artifacts = pgTable(
@@ -8,6 +9,7 @@ export const artifacts = pgTable(
     workspaceId: text("workspace_id")
       .notNull()
       .references(() => workspaces.id),
+    folderId: text("folder_id").references(() => folders.id, { onDelete: "set null" }),
     ownerId: text("owner_id"),
     title: text("title").notNull(),
     description: text("description"),
@@ -33,6 +35,7 @@ export const artifacts = pgTable(
       table.updatedAt,
     ),
     index("artifacts_visibility_idx").on(table.visibility),
+    index("artifacts_workspace_folder_idx").on(table.workspaceId, table.folderId),
   ],
 );
 

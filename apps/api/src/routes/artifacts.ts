@@ -63,6 +63,10 @@ const createArtifactRoute = createRoute({
       description: "Validation error",
       content: { "application/json": { schema: apiErrorSchema } },
     },
+    404: {
+      description: "Folder not found",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
     409: {
       description: "Conflict (e.g., idempotency key payload mismatch)",
       content: { "application/json": { schema: apiErrorSchema } },

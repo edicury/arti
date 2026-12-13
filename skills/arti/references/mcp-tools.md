@@ -1,6 +1,6 @@
 # Arti MCP Tools & Resources Reference
 
-All 10 canonical MCP tools return both a human-readable `content` text summary (plus an `image/png` block for `inspect_artifact` when screenshots are enabled) and machine-readable `structuredContent`.
+All 15 canonical MCP tools return both a human-readable `content` text summary (plus an `image/png` block for `inspect_artifact` when screenshots are enabled) and machine-readable `structuredContent`.
 
 ---
 
@@ -18,6 +18,11 @@ All 10 canonical MCP tools return both a human-readable `content` text summary (
 | `validate_artifact` | Yes | No | Yes | No | — |
 | `inspect_artifact` | Yes | No | Yes | No | — |
 | `list_runtime_capabilities` | Yes | No | Yes | No | — |
+| `create_folder` | No | No | No | No | — |
+| `list_folders` | Yes | No | Yes | No | — |
+| `update_folder` | No | No | Yes | No | — |
+| `delete_folder` | No | Yes | Yes | No | — |
+| `publish_folder` | No | No | Yes | Yes | — |
 
 ---
 
@@ -34,6 +39,7 @@ Create a new versioned artifact (`v1`). Provide **either** `content` **or** `fil
   - `description` (`string`, max 2000, optional)
   - `visibility` (`"private" | "unlisted" | "public"`, optional)
   - `tags` (`string[]`, max 20, optional)
+  - `folderId` (`string | null`, optional) — place the artifact in a folder (`fld_...`) or `null` for workspace root
   - `changeSummary` (`string`, max 500, optional)
 - **Output (`structuredContent`):** `{ artifactId, versionId, versionNumber, artifact, version, files, workbenchUrl, studioUrl, previewUrl }`.
 
@@ -41,7 +47,7 @@ Create a new versioned artifact (`v1`). Provide **either** `content` **or** `fil
 Update metadata and/or create a new immutable version. Provide at least one metadata field or version mutation.
 - **Inputs:**
   - `artifactId` (`string`, required)
-  - Metadata (optional): `title`, `description` (nullable), `tags`, `visibility`
+  - Metadata (optional): `title`, `description` (nullable), `tags`, `visibility`, `folderId` (nullable — move to a folder or `null` for root)
   - Version mutation (optional): `content`, `files` (full snapshot), `upsertFiles` (`Record<string, string>`), `deleteFiles` (`string[]`), `entrypoint`
   - Concurrency / history (optional): `baseVersion` (`number >= 1`, fails with `409 CONFLICT` on mismatch), `changeSummary`
 - **Output (`structuredContent`):** `{ artifactId, artifact?, version?, files?, workbenchUrl, studioUrl, previewUrl? }`.
@@ -56,7 +62,7 @@ Fetch metadata, version manifest, file contents, and URLs.
 
 ### 4. `list_artifacts`
 Search and paginate artifacts in the active workspace.
-- **Inputs (all optional):** `q` (search query), `mimeType`, `tag`, `visibility`, `sort`, `order` (`"asc" | "desc"`), `cursor`, `limit` (`1–100`).
+- **Inputs (all optional):** `q` (search query), `mimeType`, `tag`, `visibility`, `folderId` (folder ID `fld_...` or `"root"` for unfiled artifacts), `sort`, `order` (`"asc" | "desc"`), `cursor`, `limit` (`1–100`).
 - **Output (`structuredContent`):** `{ items, nextCursor, hasMore }`.
 
 ### 5. `revert_artifact`
@@ -106,6 +112,43 @@ Render a persisted artifact in headless Playwright Chromium and check runtime he
 Return supported MIME types, prebundled libraries, limits, and sandbox CSP rules.
 - **Inputs:** `{}` (empty object).
 - **Output (`structuredContent`):** `{ supportedMimeTypes, prebundledLibraries, limits, sandboxCsp }`.
+
+### 11. `create_folder`
+Create a new folder in the active workspace to organize artifacts and nested subfolders.
+- **Inputs:**
+  - `name` (`string`, 1–120, required)
+  - `parentId` (`string | null`, optional) — parent folder ID (`fld_...`) or `null` for root
+  - `visibility` (`"private" | "unlisted" | "public"`, optional)
+  - `slug` (`string`, optional) — URL-safe custom slug (`^[a-z0-9][a-z0-9-]{2,63}$`)
+- **Output (`structuredContent`):** `{ folder }`.
+
+### 12. `list_folders`
+List all folders in the active workspace as both a flat list and a nested folder tree.
+- **Inputs:** `{}` (empty object).
+- **Output (`structuredContent`):** `{ items, tree }` (plus an indented folder tree summary in `content`).
+
+### 13. `update_folder`
+Update a folder's name, parent folder, visibility, or custom slug. Provide at least one field to update.
+- **Inputs:**
+  - `id` (`string`, required) — folder ID (`fld_...`)
+  - `name` (`string`, 1–120, optional)
+  - `parentId` (`string | null`, optional) — move under a parent folder or `null` for root
+  - `visibility` (`"private" | "unlisted" | "public"`, optional)
+  - `slug` (`string | null`, optional) — custom slug or `null` to clear
+- **Output (`structuredContent`):** `{ folder }`.
+
+### 14. `delete_folder`
+Delete a folder from the active workspace. Destructive — confirm user intent before invoking.
+- **Inputs:** `id` (`string`, required) — folder ID (`fld_...`).
+- **Output (`structuredContent`):** `{ folderId, deleted: true, deletedAt? }`.
+
+### 15. `publish_folder`
+Publish a folder with `public` or `unlisted` visibility and return its canonical share URL. Only call when explicitly requested by the user.
+- **Inputs:**
+  - `id` (`string`, required) — folder ID (`fld_...`)
+  - `visibility` (`"public" | "unlisted"`, optional)
+  - `slug` (`string`, optional) — URL-safe custom slug (`^[a-z0-9][a-z0-9-]{2,63}$`)
+- **Output (`structuredContent`):** `{ folder, slug, publicUrl, shareUrl, visibility }`.
 
 ---
 

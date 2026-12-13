@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { sha256HexSchema } from "./hash.js";
-import { artifactIdSchema, shareLinkIdSchema, versionIdSchema, workspaceIdSchema } from "./ids.js";
+import {
+  artifactIdSchema,
+  folderIdSchema,
+  shareLinkIdSchema,
+  versionIdSchema,
+  workspaceIdSchema,
+} from "./ids.js";
 import { artifactMimeTypeSchema } from "./mime.js";
 import { vfsPathSchema } from "./vfs.js";
 
@@ -34,6 +40,7 @@ export const artifactMetadataSchema = z.object({
   entrypoint: vfsPathSchema,
   visibility: visibilitySchema,
   tags: z.array(z.string().min(1).max(48)).max(32),
+  folderId: folderIdSchema.nullable().default(null),
 });
 
 export type ArtifactMetadata = z.infer<typeof artifactMetadataSchema>;
@@ -105,6 +112,93 @@ export const blobMetaSchema = z.object({
 });
 
 export type BlobMeta = z.infer<typeof blobMetaSchema>;
+
+export const folderSchema = z.object({
+  id: folderIdSchema,
+  workspaceId: workspaceIdSchema,
+  parentId: folderIdSchema.nullable(),
+  name: z.string().min(1).max(120),
+  slug: z.string().nullable(),
+  visibility: visibilitySchema,
+  createdBy: z.string().nullable(),
+  createdAt: isoTimestampSchema,
+  updatedAt: isoTimestampSchema,
+});
+
+export type Folder = z.infer<typeof folderSchema>;
+
+export const folderSummarySchema = folderSchema.extend({
+  artifactCount: z.number().int().min(0),
+});
+
+export type FolderSummary = z.infer<typeof folderSummarySchema>;
+
+export interface FolderTreeNode extends FolderSummary {
+  readonly children: FolderTreeNode[];
+}
+
+interface MutableFolderTreeNode extends FolderSummary {
+  children: MutableFolderTreeNode[];
+}
+
+function sortFolderTreeNodes(nodes: MutableFolderTreeNode[]): void {
+  nodes.sort((a, b) => a.name.localeCompare(b.name));
+  for (const node of nodes) {
+    if (node.children.length > 0) {
+      sortFolderTreeNodes(node.children);
+    }
+  }
+}
+
+export function buildFolderTree(items: readonly FolderSummary[]): FolderTreeNode[] {
+  const byId = new Map<string, MutableFolderTreeNode>();
+  for (const item of items) {
+    byId.set(item.id, { ...item, children: [] });
+  }
+
+  const roots: MutableFolderTreeNode[] = [];
+  for (const item of items) {
+    const node = byId.get(item.id);
+    if (!node) {
+      continue;
+    }
+    const parent = item.parentId !== null ? byId.get(item.parentId) : undefined;
+    if (parent && parent.id !== node.id) {
+      parent.children.push(node);
+    } else {
+      roots.push(node);
+    }
+  }
+
+  sortFolderTreeNodes(roots);
+  return roots;
+}
+
+export function wouldCreateFolderCycle(
+  folderId: string,
+  newParentId: string | null,
+  parentById: ReadonlyMap<string, string | null>,
+): boolean {
+  if (newParentId === null) {
+    return false;
+  }
+  if (newParentId === folderId) {
+    return true;
+  }
+  const visited = new Set<string>();
+  let current: string | null = newParentId;
+  while (current !== null) {
+    if (current === folderId) {
+      return true;
+    }
+    if (visited.has(current)) {
+      break;
+    }
+    visited.add(current);
+    current = parentById.get(current) ?? null;
+  }
+  return false;
+}
 
 export interface CursorPage<T> {
   items: T[];

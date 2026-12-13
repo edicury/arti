@@ -6,6 +6,7 @@ import {
   createCursorPageSchema,
   visibilitySchema,
 } from "../domain.js";
+import { folderIdSchema } from "../ids.js";
 import { artifactMimeTypeSchema } from "../mime.js";
 import { vfsPathSchema } from "../vfs.js";
 
@@ -17,6 +18,7 @@ export const createArtifactRequestSchema = z
     entrypoint: vfsPathSchema.optional(),
     visibility: visibilitySchema.default("private"),
     tags: z.array(z.string().min(1).max(48)).max(20).optional(),
+    folderId: folderIdSchema.nullable().optional(),
     changeSummary: z.string().max(500).optional(),
     content: z.string().optional(),
     files: z.record(z.string(), z.string()).optional(),
@@ -60,6 +62,7 @@ export const updateArtifactRequestSchema = z.object({
   description: z.string().max(2000).nullable().optional(),
   tags: z.array(z.string().min(1).max(48)).max(20).optional(),
   visibility: visibilitySchema.optional(),
+  folderId: folderIdSchema.nullable().optional(),
 });
 
 export type UpdateArtifactRequest = z.infer<typeof updateArtifactRequestSchema>;
@@ -81,6 +84,7 @@ export const listArtifactsQuerySchema = z.object({
   mimeType: artifactMimeTypeSchema.optional(),
   tag: z.string().min(1).max(48).optional(),
   visibility: visibilitySchema.optional(),
+  folderId: z.union([folderIdSchema, z.literal("root")]).optional(),
   sort: artifactSortFieldSchema.default("updatedAt"),
   order: sortOrderSchema.default("desc"),
   cursor: z.string().min(1).optional(),

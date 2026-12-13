@@ -29,20 +29,25 @@ Choose the highest-fidelity interface available in your environment:
 
 ## 2. Canonical MCP Surface
 
-All 10 canonical MCP tools exposed by Arti:
+All 15 canonical MCP tools exposed by Arti:
 
 | Tool | Purpose |
 |---|---|
 | `list_runtime_capabilities` | Discover supported MIME types, pinned packages, size limits, and sandbox CSP |
-| `create_artifact` | Create a new artifact (`v1`) from `content` or multi-file `files` map |
-| `update_artifact` | Update metadata and/or commit a new immutable version (`content`, `files`, `upsertFiles`, `deleteFiles`) |
+| `create_artifact` | Create a new artifact (`v1`) from `content` or multi-file `files` map (optionally in a `folderId`) |
+| `update_artifact` | Update metadata (including `folderId`) and/or commit a new immutable version (`content`, `files`, `upsertFiles`, `deleteFiles`) |
 | `get_artifact` | Fetch metadata, files, and URLs for head or a specific `version` |
-| `list_artifacts` | Search and filter workspace artifacts with cursor pagination |
+| `list_artifacts` | Search and filter workspace artifacts (including by `folderId` or `"root"`) with cursor pagination |
 | `revert_artifact` | Restore a prior immutable version as the new head version |
 | `publish_artifact` | Publish with `public` or `unlisted` visibility and return share/embed URLs |
 | `delete_artifact` | Soft-delete an owned artifact (destructive; confirm intent first) |
 | `validate_artifact` | Dry-run compile/schema check without creating or mutating versions |
 | `inspect_artifact` | Render in headless Chromium; return console/network errors, layout bounds, and PNG screenshot |
+| `create_folder` | Create a new folder (optionally nested under `parentId`) to organize artifacts |
+| `list_folders` | List all workspace folders as both a flat list and a nested folder tree |
+| `update_folder` | Update a folder's `name`, `parentId`, `visibility`, or custom `slug` |
+| `delete_folder` | Delete a folder from the workspace (destructive; confirm intent first) |
+| `publish_folder` | Publish a folder with `public` or `unlisted` visibility and return its canonical share URL |
 
 MCP Resources:
 - `arti://runtime/capabilities` — JSON snapshot identical to `list_runtime_capabilities`.
@@ -92,7 +97,7 @@ Follow this loop for every non-trivial artifact:
 
 ## 6. Reference Index
 
-- [references/mcp-tools.md](references/mcp-tools.md) — Exact input/output schemas for all 10 MCP tools and resources.
+- [references/mcp-tools.md](references/mcp-tools.md) — Exact input/output schemas for all 15 MCP tools and resources.
 - [references/cli-reference.md](references/cli-reference.md) — `@arti/cli` (`arti`) commands, `--json`, stdin piping, and exit codes.
 - [references/runtime-libs.md](references/runtime-libs.md) — Pinned React 19 / `esm.sh` packages, Tailwind v4 tokens, all 22 `@/components/ui/*` modules, and CSP limits.
 - [assets/starter-react.tsx](assets/starter-react.tsx) — Golden React 19 + Tailwind v4 + shadcn starter template.

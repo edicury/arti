@@ -6,14 +6,20 @@ import {
   type ArtifactListResponse,
   type ArtifactMimeType,
   type CreateArtifactRequestInput,
+  type CreateFolderRequest,
   type CreateVersionRequest,
+  type Folder,
   type InspectionReport,
   type ListArtifactsQueryInput,
+  type ListFoldersResponse,
   MIME_REGISTRY,
   type PublishArtifactRequestInput,
   type PublishArtifactResponse,
+  type PublishFolderRequestInput,
+  type PublishFolderResponse,
   type RestoreVersionRequest,
   type UpdateArtifactRequest,
+  type UpdateFolderRequest,
   type VersionDetailResponse,
   type VersionRef,
   type ViewportPreset,
@@ -292,9 +298,11 @@ export class McpApiClient {
       ...init.headers,
     };
 
-    const authorization = this.resolveAuthorizationHeader();
-    if (authorization !== undefined) {
-      headers.Authorization = authorization;
+    if (headers.Authorization === undefined) {
+      const authorization = this.resolveAuthorizationHeader();
+      if (authorization !== undefined) {
+        headers.Authorization = authorization;
+      }
     }
 
     let serializedBody: string | undefined;
@@ -409,9 +417,11 @@ export class McpApiClient {
       Accept: "*/*",
     };
 
-    const authorization = this.resolveAuthorizationHeader();
-    if (authorization !== undefined) {
-      headers.Authorization = authorization;
+    if (headers.Authorization === undefined) {
+      const authorization = this.resolveAuthorizationHeader();
+      if (authorization !== undefined) {
+        headers.Authorization = authorization;
+      }
     }
 
     const encodedPath = encodeVfsPath(path);
@@ -446,6 +456,7 @@ export class McpApiClient {
     if (params.mimeType !== undefined) searchParams.set("mimeType", params.mimeType);
     if (params.tag !== undefined) searchParams.set("tag", params.tag);
     if (params.visibility !== undefined) searchParams.set("visibility", params.visibility);
+    if (params.folderId !== undefined) searchParams.set("folderId", params.folderId);
     if (params.sort !== undefined) searchParams.set("sort", params.sort);
     if (params.order !== undefined) searchParams.set("order", params.order);
     if (params.cursor !== undefined) searchParams.set("cursor", params.cursor);
@@ -491,6 +502,53 @@ export class McpApiClient {
       {
         method: "DELETE",
         expectNoContent: true,
+      },
+    );
+  }
+
+  async createFolder(input: CreateFolderRequest, authHeader?: string): Promise<Folder> {
+    return this.requestJson<Folder>(this.apiOrigin, "/v1/folders", {
+      method: "POST",
+      body: input,
+      ...(authHeader !== undefined ? { headers: { Authorization: authHeader } } : {}),
+    });
+  }
+
+  async listFolders(authHeader?: string): Promise<ListFoldersResponse> {
+    return this.requestJson<ListFoldersResponse>(this.apiOrigin, "/v1/folders", {
+      method: "GET",
+      ...(authHeader !== undefined ? { headers: { Authorization: authHeader } } : {}),
+    });
+  }
+
+  async updateFolder(id: string, input: UpdateFolderRequest, authHeader?: string): Promise<Folder> {
+    return this.requestJson<Folder>(this.apiOrigin, `/v1/folders/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: input,
+      ...(authHeader !== undefined ? { headers: { Authorization: authHeader } } : {}),
+    });
+  }
+
+  async deleteFolder(id: string, authHeader?: string): Promise<void> {
+    await this.requestJson<void>(this.apiOrigin, `/v1/folders/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      expectNoContent: true,
+      ...(authHeader !== undefined ? { headers: { Authorization: authHeader } } : {}),
+    });
+  }
+
+  async publishFolder(
+    id: string,
+    input: PublishFolderRequestInput = {},
+    authHeader?: string,
+  ): Promise<PublishFolderResponse> {
+    return this.requestJson<PublishFolderResponse>(
+      this.apiOrigin,
+      `/v1/folders/${encodeURIComponent(id)}/publish`,
+      {
+        method: "POST",
+        body: input,
+        ...(authHeader !== undefined ? { headers: { Authorization: authHeader } } : {}),
       },
     );
   }

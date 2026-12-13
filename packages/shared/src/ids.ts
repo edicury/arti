@@ -18,6 +18,7 @@ export const ID_PREFIXES = {
   oauthClient: "ocl",
   streamSession: "str",
   inspection: "ins",
+  folder: "fld",
 } as const;
 
 export type IdPrefix = (typeof ID_PREFIXES)[keyof typeof ID_PREFIXES];
@@ -101,6 +102,10 @@ export const inspectionIdSchema = z
   .string()
   .regex(new RegExp(`^${ID_PREFIXES.inspection}_${ULID_PATTERN}$`), "Invalid inspection ID");
 
+export const folderIdSchema = z
+  .string()
+  .regex(new RegExp(`^${ID_PREFIXES.folder}_${ULID_PATTERN}$`), "Invalid folder ID");
+
 export type ArtifactId = z.infer<typeof artifactIdSchema>;
 export type VersionId = z.infer<typeof versionIdSchema>;
 export type WorkspaceId = z.infer<typeof workspaceIdSchema>;
@@ -113,6 +118,7 @@ export type OAuthTokenId = z.infer<typeof oauthTokenIdSchema>;
 export type OAuthClientId = z.infer<typeof oauthClientIdSchema>;
 export type StreamSessionId = z.infer<typeof streamSessionIdSchema>;
 export type InspectionId = z.infer<typeof inspectionIdSchema>;
+export type FolderId = z.infer<typeof folderIdSchema>;
 
 export function createArtifactId(now?: number): ArtifactId {
   return `${ID_PREFIXES.artifact}_${generateUlid(now)}`;
@@ -160,4 +166,8 @@ export function createStreamSessionId(now?: number): StreamSessionId {
 
 export function createInspectionId(now?: number): InspectionId {
   return `${ID_PREFIXES.inspection}_${generateUlid(now)}`;
+}
+
+export function createFolderId(now?: number): FolderId {
+  return `${ID_PREFIXES.folder}_${generateUlid(now)}`;
 }

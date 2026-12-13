@@ -8,6 +8,7 @@ import {
   artifactVersions,
   auditEvents,
   blobs,
+  folders,
 } from "@arti/db";
 import {
   type Artifact,
@@ -110,6 +111,7 @@ export function mapArtifactRow(row: ArtifactRow): Artifact {
     entrypoint: row.entrypoint,
     visibility: row.visibility as Visibility,
     tags: row.tags,
+    folderId: row.folderId ?? null,
     latestVersionNumber: row.latestVersionNumber,
     latestVersionId: row.latestVersionId,
     slug: row.slug,
@@ -197,6 +199,7 @@ export interface CreateArtifactInput {
   readonly entrypoint?: string | undefined;
   readonly visibility?: Visibility | undefined;
   readonly tags?: readonly string[] | undefined;
+  readonly folderId?: string | null | undefined;
   readonly content?: string | undefined;
   readonly files?: Readonly<Record<string, string>> | undefined;
   readonly changeSummary?: string | null | undefined;
@@ -222,6 +225,7 @@ export interface ListArtifactsQuery {
   readonly mimeType?: ArtifactMimeType | undefined;
   readonly tag?: string | undefined;
   readonly visibility?: Visibility | undefined;
+  readonly folderId?: string | undefined;
   readonly sort?: ArtifactSortField | undefined;
   readonly order?: SortOrder | undefined;
   readonly cursor?: string | undefined;
@@ -250,6 +254,7 @@ export interface UpdateArtifactInput {
   readonly description?: string | null | undefined;
   readonly tags?: readonly string[] | undefined;
   readonly visibility?: Visibility | undefined;
+  readonly folderId?: string | null | undefined;
 }
 
 export interface UpdateArtifactParams {
@@ -283,8 +288,24 @@ export class ArtifactService {
     this.config = deps.config;
   }
 
+  private async assertFolderExists(workspaceId: string, folderId: string): Promise<void> {
+    const rows = await this.db
+      .select({ id: folders.id })
+      .from(folders)
+      .where(and(eq(folders.id, folderId), eq(folders.workspaceId, workspaceId)))
+      .limit(1);
+
+    if (rows[0] === undefined) {
+      throw notFound("Folder not found");
+    }
+  }
+
   async createArtifact(params: CreateArtifactParams): Promise<CreateArtifactResult> {
     const { workspaceId, actorId, input } = params;
+
+    if (input.folderId !== undefined && input.folderId !== null) {
+      await this.assertFolderExists(workspaceId, input.folderId);
+    }
 
     if (input.content !== undefined && input.files !== undefined) {
       throw validationError("Provide either 'content' or 'files', not both");
@@ -415,6 +436,7 @@ export class ArtifactService {
         .values({
           id: artifactId,
           workspaceId,
+          folderId: input.folderId ?? null,
           ownerId: actorId,
           title: input.title,
           description,
@@ -516,6 +538,12 @@ export class ArtifactService {
 
     if (query.visibility !== undefined) {
       conditions.push(eq(artifacts.visibility, query.visibility));
+    }
+
+    if (query.folderId === "root") {
+      conditions.push(isNull(artifacts.folderId));
+    } else if (query.folderId !== undefined) {
+      conditions.push(eq(artifacts.folderId, query.folderId));
     }
 
     if (query.tag !== undefined && query.tag.length > 0) {
@@ -679,6 +707,12 @@ export class ArtifactService {
     }
     if (input.visibility !== undefined) {
       updates.visibility = input.visibility;
+    }
+    if (input.folderId !== undefined) {
+      if (input.folderId !== null) {
+        await this.assertFolderExists(workspaceId, input.folderId);
+      }
+      updates.folderId = input.folderId;
     }
 
     const updated = await this.db.transaction(async (tx) => {

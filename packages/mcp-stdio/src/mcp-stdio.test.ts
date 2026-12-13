@@ -3,10 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MCP_APP_MIME_TYPE, MCP_APP_RESOURCE_URI, MCP_APP_UI_TOOL_NAMES } from "@arti/shared";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_API_URL, DEFAULT_WEB_URL, parseCliArgs } from "./args.js";
 import { type FetchFn, StdioApiClient, type StdioApiError } from "./client.js";
-import { MCP_TOOL_NAMES, RUNTIME_CAPABILITIES_URI } from "./server.js";
+import { createStdioMcpServer, MCP_TOOL_NAMES, RUNTIME_CAPABILITIES_URI } from "./server.js";
 
 const PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = path.resolve(PACKAGE_DIR, "../..");
@@ -135,6 +137,338 @@ describe("StdioApiClient", () => {
       requestId: "req_123",
     } satisfies Partial<StdioApiError>);
   });
+
+  it("supports folder CRUD/publish methods and folderId filter on listArtifacts", async () => {
+    const now = "2026-01-15T12:00:00.000Z";
+    const folderId = "fld_01HZX8K3J5M7N9P2Q4R6S8T0F1";
+    const workspaceId = "ws_01HZX8K3J5M7N9P2Q4R6S8T0WS";
+    const sampleFolder = {
+      id: folderId,
+      workspaceId,
+      parentId: null,
+      name: "Reports",
+      slug: null,
+      visibility: "private" as const,
+      createdBy: "usr_01",
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const calls: Array<{ method: string; url: string; body: unknown }> = [];
+    const fetchFn: FetchFn = async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
+      calls.push({ method, url, body });
+      const pathname = new URL(url).pathname;
+
+      if (method === "POST" && pathname === "/v1/folders") {
+        return new Response(JSON.stringify(sampleFolder), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (method === "GET" && pathname === "/v1/folders") {
+        return new Response(JSON.stringify({ items: [{ ...sampleFolder, artifactCount: 3 }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (method === "PATCH" && pathname === `/v1/folders/${folderId}`) {
+        return new Response(JSON.stringify({ ...sampleFolder, name: "Renamed" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (method === "POST" && pathname === `/v1/folders/${folderId}/publish`) {
+        return new Response(
+          JSON.stringify({
+            folder: { ...sampleFolder, visibility: "public", slug: "reports" },
+            slug: "reports",
+            publicUrl: "http://localhost:5173/f/reports",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "DELETE" && pathname === `/v1/folders/${folderId}`) {
+        return new Response(null, { status: 204 });
+      }
+      if (method === "GET" && pathname === "/v1/artifacts") {
+        return new Response(JSON.stringify({ items: [], nextCursor: null, hasMore: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const client = new StdioApiClient({ apiUrl: "http://localhost:4000", fetchFn });
+    const created = await client.createFolder({ name: "Reports" });
+    expect(created.id).toBe(folderId);
+
+    const listed = await client.listFolders();
+    expect(listed.items).toHaveLength(1);
+
+    const updated = await client.updateFolder(folderId, { name: "Renamed" });
+    expect(updated.name).toBe("Renamed");
+
+    const published = await client.publishFolder(folderId, {
+      visibility: "public",
+      slug: "reports",
+    });
+    expect(published.publicUrl).toBe("http://localhost:5173/f/reports");
+
+    await client.deleteFolder(folderId);
+    await client.listArtifacts({ folderId });
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "POST http://localhost:4000/v1/folders",
+      "GET http://localhost:4000/v1/folders",
+      `PATCH http://localhost:4000/v1/folders/${folderId}`,
+      `POST http://localhost:4000/v1/folders/${folderId}/publish`,
+      `DELETE http://localhost:4000/v1/folders/${folderId}`,
+      `GET http://localhost:4000/v1/artifacts?folderId=${folderId}`,
+    ]);
+  });
+});
+
+describe("createStdioMcpServer folder tools & artifact folderId", () => {
+  it("executes all 5 folder tools and forwards folderId on artifact tools", async () => {
+    const now = "2026-01-15T12:00:00.000Z";
+    const folderId = "fld_01HZX8K3J5M7N9P2Q4R6S8T0F1";
+    const childFolderId = "fld_01HZX8K3J5M7N9P2Q4R6S8T0F2";
+    const artifactId = "art_01HZX8K3J5M7N9P2Q4R6S8T0VW";
+    const versionId = "ver_01HZX8K3J5M7N9P2Q4R6S8T0V1";
+    const workspaceId = "ws_01HZX8K3J5M7N9P2Q4R6S8T0WS";
+
+    const sampleFolder = {
+      id: folderId,
+      workspaceId,
+      parentId: null,
+      name: "Reports",
+      slug: null,
+      visibility: "private" as const,
+      createdBy: "usr_01",
+      createdAt: now,
+      updatedAt: now,
+    };
+    const sampleChild = {
+      ...sampleFolder,
+      id: childFolderId,
+      parentId: folderId,
+      name: "Q1",
+    };
+
+    const recordedUrls: string[] = [];
+    const fetchFn: FetchFn = async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      recordedUrls.push(`${method} ${url}`);
+      const pathname = new URL(url).pathname;
+      const body =
+        typeof init?.body === "string"
+          ? (JSON.parse(init.body) as Record<string, unknown>)
+          : undefined;
+
+      if (method === "POST" && pathname === "/v1/folders") {
+        return new Response(JSON.stringify(sampleFolder), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (method === "GET" && pathname === "/v1/folders") {
+        return new Response(
+          JSON.stringify({
+            items: [
+              { ...sampleFolder, artifactCount: 2 },
+              { ...sampleChild, artifactCount: 1 },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "PATCH" && pathname === `/v1/folders/${folderId}`) {
+        return new Response(
+          JSON.stringify({
+            ...sampleFolder,
+            name: (body?.name as string | undefined) ?? "Reports",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "POST" && pathname === `/v1/folders/${folderId}/publish`) {
+        return new Response(
+          JSON.stringify({
+            folder: { ...sampleFolder, visibility: "public", slug: "reports-pub" },
+            slug: "reports-pub",
+            publicUrl: "http://localhost:5173/f/reports-pub",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "DELETE" && pathname === `/v1/folders/${folderId}`) {
+        return new Response(null, { status: 204 });
+      }
+      if (method === "POST" && pathname === "/v1/artifacts") {
+        return new Response(
+          JSON.stringify({
+            artifact: {
+              id: artifactId,
+              workspaceId,
+              ownerId: "usr_01",
+              folderId: (body?.folderId as string | null | undefined) ?? null,
+              title: "Doc",
+              description: null,
+              mimeType: "text/markdown",
+              entrypoint: "README.md",
+              visibility: "private",
+              tags: [],
+              slug: null,
+              forkCount: 0,
+              forkedFromArtifactId: null,
+              forkedFromVersionId: null,
+              latestVersionNumber: 1,
+              latestVersionId: versionId,
+              publishedVersionId: null,
+              createdAt: now,
+              updatedAt: now,
+              deletedAt: null,
+            },
+            latestVersion: {
+              id: versionId,
+              artifactId,
+              versionNumber: 1,
+              treeHash: "a".repeat(64),
+              changeSummary: null,
+              totalBytes: 10,
+              fileCount: 1,
+              parentVersionId: null,
+              createdBy: "usr_01",
+              createdAt: now,
+            },
+            files: [],
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "PATCH" && pathname === `/v1/artifacts/${artifactId}`) {
+        return new Response(
+          JSON.stringify({
+            id: artifactId,
+            workspaceId,
+            ownerId: "usr_01",
+            folderId: body?.folderId !== undefined ? body.folderId : null,
+            title: "Doc",
+            description: null,
+            mimeType: "text/markdown",
+            entrypoint: "README.md",
+            visibility: "private",
+            tags: [],
+            slug: null,
+            forkCount: 0,
+            forkedFromArtifactId: null,
+            forkedFromVersionId: null,
+            latestVersionNumber: 1,
+            latestVersionId: versionId,
+            publishedVersionId: null,
+            createdAt: now,
+            updatedAt: now,
+            deletedAt: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "GET" && pathname === "/v1/artifacts") {
+        return new Response(JSON.stringify({ items: [], nextCursor: null, hasMore: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const server = createStdioMcpServer({
+      apiUrl: "http://localhost:4000",
+      webUrl: "http://localhost:5173",
+      fetchFn,
+    });
+    const client = new Client({ name: "test-client", version: "0.0.1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const created = await client.callTool({
+        name: "create_folder",
+        arguments: { name: "Reports" },
+      });
+      expect(created.isError).toBeUndefined();
+      expect((created.structuredContent as { folder?: { id?: string } })?.folder?.id).toBe(
+        folderId,
+      );
+
+      const listed = await client.callTool({ name: "list_folders", arguments: {} });
+      expect(listed.isError).toBeUndefined();
+      const listedSc = listed.structuredContent as {
+        items?: unknown[];
+        tree?: Array<{ id: string; children: Array<{ id: string }> }>;
+      };
+      expect(listedSc.items).toHaveLength(2);
+      expect(listedSc.tree?.[0]?.children[0]?.id).toBe(childFolderId);
+
+      const emptyUpdate = await client.callTool({
+        name: "update_folder",
+        arguments: { id: folderId },
+      });
+      expect(emptyUpdate.isError).toBe(true);
+
+      const updated = await client.callTool({
+        name: "update_folder",
+        arguments: { id: folderId, name: "Annual Reports" },
+      });
+      expect(updated.isError).toBeUndefined();
+      expect((updated.structuredContent as { folder?: { name?: string } })?.folder?.name).toBe(
+        "Annual Reports",
+      );
+
+      const published = await client.callTool({
+        name: "publish_folder",
+        arguments: { id: folderId, visibility: "public", slug: "reports-pub" },
+      });
+      expect(published.isError).toBeUndefined();
+      expect((published.structuredContent as { publicUrl?: string })?.publicUrl).toBe(
+        "http://localhost:5173/f/reports-pub",
+      );
+
+      const createdArt = await client.callTool({
+        name: "create_artifact",
+        arguments: { title: "Doc", mimeType: "text/markdown", content: "# Hi", folderId },
+      });
+      expect(createdArt.isError).toBeUndefined();
+      expect((createdArt.structuredContent as { folderId?: string | null })?.folderId).toBe(
+        folderId,
+      );
+
+      const updatedArt = await client.callTool({
+        name: "update_artifact",
+        arguments: { artifactId, folderId: null },
+      });
+      expect(updatedArt.isError).toBeUndefined();
+      expect(
+        (updatedArt.structuredContent as { artifact?: { folderId?: string | null } })?.artifact
+          ?.folderId,
+      ).toBeNull();
+
+      await client.callTool({ name: "list_artifacts", arguments: { folderId: "root" } });
+      expect(recordedUrls).toContain("GET http://localhost:4000/v1/artifacts?folderId=root");
+
+      const deleted = await client.callTool({ name: "delete_folder", arguments: { id: folderId } });
+      expect(deleted.isError).toBeUndefined();
+      expect((deleted.structuredContent as { deleted?: boolean })?.deleted).toBe(true);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
 });
 
 interface JsonRpcResponse {
@@ -162,7 +496,7 @@ function resolveBinCommand(): { readonly command: string; readonly args: readonl
 }
 
 describe("stdio child-process JSON-RPC round-trip", () => {
-  it("emits strictly valid JSON-RPC frames on stdout and exposes all 10 tools", async () => {
+  it("emits strictly valid JSON-RPC frames on stdout and exposes all 15 tools", async () => {
     const { command, args } = resolveBinCommand();
     const child = spawn(command, [...args], {
       cwd: PACKAGE_DIR,

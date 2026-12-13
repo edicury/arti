@@ -191,6 +191,7 @@ describe("CLI commands end-to-end with injectable fetch", () => {
           artifact: {
             id: artifactId,
             workspaceId,
+            folderId: null,
             ownerId: "usr_local",
             title: "Sales Dashboard",
             description: null,
@@ -254,6 +255,7 @@ describe("CLI commands end-to-end with injectable fetch", () => {
           artifact: {
             id: artifactId,
             workspaceId,
+            folderId: null,
             ownerId: "usr_local",
             title: "Sales Dashboard",
             description: null,
@@ -636,7 +638,7 @@ describe("mcp-config generation and safe JSON merge", () => {
 });
 
 describe("skills/arti documentation consistency", () => {
-  it("documents all 10 MCP_TOOL_NAMES from @arti/shared in SKILL.md and references/mcp-tools.md", () => {
+  it("documents all 15 MCP_TOOL_NAMES from @arti/shared in SKILL.md and references/mcp-tools.md", () => {
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
     const skillMdPath = path.join(repoRoot, "skills", "arti", "SKILL.md");
     const mcpToolsMdPath = path.join(repoRoot, "skills", "arti", "references", "mcp-tools.md");
@@ -644,7 +646,7 @@ describe("skills/arti documentation consistency", () => {
     const skillMd = readFileSync(skillMdPath, "utf8");
     const mcpToolsMd = readFileSync(mcpToolsMdPath, "utf8");
 
-    expect(MCP_TOOL_NAMES).toHaveLength(10);
+    expect(MCP_TOOL_NAMES).toHaveLength(15);
     for (const toolName of MCP_TOOL_NAMES) {
       expect(skillMd, `skills/arti/SKILL.md missing MCP tool "${toolName}"`).toContain(toolName);
       expect(

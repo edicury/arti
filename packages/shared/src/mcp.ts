@@ -12,6 +12,11 @@ export const MCP_TOOL_NAMES = [
   "validate_artifact",
   "inspect_artifact",
   "list_runtime_capabilities",
+  "create_folder",
+  "list_folders",
+  "update_folder",
+  "delete_folder",
+  "publish_folder",
 ] as const;
 
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];
@@ -96,6 +101,41 @@ export const MCP_TOOL_ANNOTATIONS: Readonly<Record<McpToolName, McpToolAnnotatio
     destructiveHint: false,
     idempotentHint: true,
     openWorldHint: false,
+  },
+  create_folder: {
+    title: "Create Folder",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
+  list_folders: {
+    title: "List Folders",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  update_folder: {
+    title: "Update Folder",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  delete_folder: {
+    title: "Delete Folder",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  publish_folder: {
+    title: "Publish Folder",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
   },
 };
 

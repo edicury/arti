@@ -2,7 +2,14 @@ import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDbClient, type DbClient } from "./client.js";
 import { migrateDb } from "./migrate.js";
-import { artifactFiles, artifacts, artifactVersions, blobs, workspaces } from "./schema/index.js";
+import {
+  artifactFiles,
+  artifacts,
+  artifactVersions,
+  blobs,
+  folders,
+  workspaces,
+} from "./schema/index.js";
 import { LOCAL_WORKSPACE_ID, LOCAL_WORKSPACE_SLUG, seedLocalWorkspace } from "./seed.js";
 
 const SAMPLE_BLOB_SHA = "a".repeat(64);
@@ -33,7 +40,7 @@ describe("@arti/db integration (PGlite memory://)", () => {
 
     expect(rows).toHaveLength(1);
     expect(rows[0]?.slug).toBe(LOCAL_WORKSPACE_SLUG);
-    expect(rows[0]?.ownerId).toBeNull();
+    expect(rows[0]?.ownerId).toBe("local_owner");
   });
 
   it("inserts blobs, artifacts, versions, and files with referential integrity", async () => {
@@ -152,6 +159,76 @@ describe("@arti/db integration (PGlite memory://)", () => {
         mimeType: "text/html",
       }),
     ).rejects.toThrow();
+  });
+
+  it("supports N-level nested folders, cascade-deletes child folders, and sets artifacts.folder_id to null", async () => {
+    await seedLocalWorkspace(client.db);
+
+    await client.db.insert(folders).values([
+      {
+        id: "fld_root",
+        workspaceId: LOCAL_WORKSPACE_ID,
+        parentId: null,
+        name: "Root",
+        slug: "root-folder",
+        visibility: "unlisted",
+      },
+      {
+        id: "fld_child",
+        workspaceId: LOCAL_WORKSPACE_ID,
+        parentId: "fld_root",
+        name: "Child",
+      },
+      {
+        id: "fld_grandchild",
+        workspaceId: LOCAL_WORKSPACE_ID,
+        parentId: "fld_child",
+        name: "Grandchild",
+      },
+    ]);
+
+    await client.db.insert(artifacts).values([
+      {
+        id: "art_in_root",
+        workspaceId: LOCAL_WORKSPACE_ID,
+        folderId: "fld_root",
+        title: "Root Artifact",
+        mimeType: "text/html",
+        entrypoint: "index.html",
+      },
+      {
+        id: "art_in_grandchild",
+        workspaceId: LOCAL_WORKSPACE_ID,
+        folderId: "fld_grandchild",
+        title: "Grandchild Artifact",
+        mimeType: "text/html",
+        entrypoint: "index.html",
+      },
+    ]);
+
+    const beforeDelete = await client.db.select().from(folders);
+    expect(beforeDelete).toHaveLength(3);
+
+    // Deleting the root folder cascades to child and grandchild folders
+    await client.db.delete(folders).where(eq(folders.id, "fld_root"));
+
+    const remainingFolders = await client.db.select().from(folders);
+    expect(remainingFolders).toHaveLength(0);
+
+    // Artifacts survive with folderId set to null
+    const savedRootArtifact = await client.db
+      .select()
+      .from(artifacts)
+      .where(eq(artifacts.id, "art_in_root"));
+    const savedGrandchildArtifact = await client.db
+      .select()
+      .from(artifacts)
+      .where(eq(artifacts.id, "art_in_grandchild"));
+
+    expect(savedRootArtifact).toHaveLength(1);
+    expect(savedRootArtifact[0]?.folderId).toBeNull();
+    expect(savedGrandchildArtifact).toHaveLength(1);
+    expect(savedGrandchildArtifact[0]?.folderId).toBeNull();
   });
 });
 

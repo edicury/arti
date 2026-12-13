@@ -4,11 +4,16 @@ import {
   type ArtifactVersion,
   artifactMimeTypeSchema,
   artifactSortFieldSchema,
+  buildFolderTree,
   buildMcpAppResourceMeta,
   buildMcpAppToolMeta,
   customSlugSchema,
+  type FolderTreeNode,
+  folderIdSchema,
   MCP_APP_MIME_TYPE,
   MCP_APP_RESOURCE_URI,
+  MCP_TOOL_ANNOTATIONS,
+  MCP_TOOL_NAMES,
   sortOrderSchema,
   type VersionDetailResponse,
   versionRefSchema,
@@ -24,18 +29,7 @@ import { buildMcpAppViewerHtml } from "./ui/viewer-html.js";
 
 export const RUNTIME_CAPABILITIES_URI = "arti://runtime/capabilities" as const;
 
-export const ARTI_TOOL_NAMES = [
-  "create_artifact",
-  "update_artifact",
-  "get_artifact",
-  "list_artifacts",
-  "revert_artifact",
-  "publish_artifact",
-  "delete_artifact",
-  "validate_artifact",
-  "inspect_artifact",
-  "list_runtime_capabilities",
-] as const;
+export const ARTI_TOOL_NAMES = MCP_TOOL_NAMES;
 
 export type ArtiToolName = (typeof ARTI_TOOL_NAMES)[number];
 
@@ -71,6 +65,21 @@ function buildWorkbenchUrl(config: McpConfig, artifactId: string, versionNumber?
 
 function buildPreviewUrl(config: McpConfig, artifactId: string, versionNumber: number): string {
   return `${config.previewOrigin}/p/${encodeURIComponent(artifactId)}/v/${versionNumber}`;
+}
+
+function formatFolderTreeLines(nodes: readonly FolderTreeNode[], depth = 0): string[] {
+  const lines: string[] = [];
+  const indent = "  ".repeat(depth);
+  for (const node of nodes) {
+    const slugPart = node.slug !== null ? `, slug: ${node.slug}` : "";
+    lines.push(
+      `${indent}- ${node.name} (${node.id}) [${node.visibility}${slugPart}, ${node.artifactCount} artifact(s)]`,
+    );
+    if (node.children.length > 0) {
+      lines.push(...formatFolderTreeLines(node.children, depth + 1));
+    }
+  }
+  return lines;
 }
 
 function formatDiagnostics(diagnostics: readonly ValidateDiagnostic[]): string {
@@ -198,6 +207,7 @@ export function registerArtiToolsAndResources(
         entrypoint: z.string().min(1).optional(),
         visibility: visibilitySchema.optional(),
         tags: z.array(z.string().min(1).max(48)).max(20).optional(),
+        folderId: folderIdSchema.nullable().optional(),
         changeSummary: z.string().max(500).optional(),
         content: z.string().optional(),
         files: z.record(z.string(), z.string()).optional(),
@@ -228,6 +238,7 @@ export function registerArtiToolsAndResources(
           ...(args.entrypoint !== undefined ? { entrypoint: args.entrypoint } : {}),
           ...(args.visibility !== undefined ? { visibility: args.visibility } : {}),
           ...(args.tags !== undefined ? { tags: args.tags } : {}),
+          ...(args.folderId !== undefined ? { folderId: args.folderId } : {}),
           ...(args.changeSummary !== undefined ? { changeSummary: args.changeSummary } : {}),
           ...(args.content !== undefined ? { content: args.content } : {}),
           ...(args.files !== undefined ? { files: args.files } : {}),
@@ -282,6 +293,7 @@ export function registerArtiToolsAndResources(
         description: z.string().max(2000).nullable().optional(),
         tags: z.array(z.string().min(1).max(48)).max(20).optional(),
         visibility: visibilitySchema.optional(),
+        folderId: folderIdSchema.nullable().optional(),
         baseVersion: z.number().int().min(1).optional(),
         changeSummary: z.string().max(500).optional(),
         entrypoint: z.string().min(1).optional(),
@@ -304,7 +316,8 @@ export function registerArtiToolsAndResources(
           args.title !== undefined ||
           args.description !== undefined ||
           args.tags !== undefined ||
-          args.visibility !== undefined;
+          args.visibility !== undefined ||
+          args.folderId !== undefined;
         const hasVersionUpdate =
           args.content !== undefined ||
           args.files !== undefined ||
@@ -313,7 +326,7 @@ export function registerArtiToolsAndResources(
 
         if (!hasMetadataUpdate && !hasVersionUpdate) {
           return validationErrorResult(
-            "Provide at least one metadata field (title, description, tags, visibility) or version mutation (content, files, upsertFiles, deleteFiles).",
+            "Provide at least one metadata field (title, description, tags, visibility, folderId) or version mutation (content, files, upsertFiles, deleteFiles).",
           );
         }
 
@@ -324,6 +337,7 @@ export function registerArtiToolsAndResources(
             ...(args.description !== undefined ? { description: args.description } : {}),
             ...(args.tags !== undefined ? { tags: args.tags } : {}),
             ...(args.visibility !== undefined ? { visibility: args.visibility } : {}),
+            ...(args.folderId !== undefined ? { folderId: args.folderId } : {}),
           });
         }
 
@@ -536,6 +550,7 @@ export function registerArtiToolsAndResources(
         mimeType: artifactMimeTypeSchema.optional(),
         tag: z.string().min(1).max(48).optional(),
         visibility: visibilitySchema.optional(),
+        folderId: z.union([folderIdSchema, z.literal("root")]).optional(),
         sort: artifactSortFieldSchema.optional(),
         order: sortOrderSchema.optional(),
         cursor: z.string().min(1).optional(),
@@ -555,6 +570,7 @@ export function registerArtiToolsAndResources(
           ...(args.mimeType !== undefined ? { mimeType: args.mimeType } : {}),
           ...(args.tag !== undefined ? { tag: args.tag } : {}),
           ...(args.visibility !== undefined ? { visibility: args.visibility } : {}),
+          ...(args.folderId !== undefined ? { folderId: args.folderId } : {}),
           ...(args.sort !== undefined ? { sort: args.sort } : {}),
           ...(args.order !== undefined ? { order: args.order } : {}),
           ...(args.cursor !== undefined ? { cursor: args.cursor } : {}),
@@ -926,6 +942,201 @@ export function registerArtiToolsAndResources(
             prebundledLibraries: capabilities.prebundledLibraries,
             limits: capabilities.limits,
             sandboxCsp: capabilities.sandboxCsp,
+          },
+        };
+      }),
+  );
+
+  // 11. create_folder
+  server.registerTool(
+    "create_folder",
+    {
+      title: MCP_TOOL_ANNOTATIONS.create_folder.title,
+      description:
+        "Create a new folder in the active workspace to organize artifacts and nested subfolders.",
+      inputSchema: {
+        name: z.string().min(1).max(120),
+        parentId: folderIdSchema.nullable().optional(),
+        visibility: visibilitySchema.optional(),
+        slug: customSlugSchema.optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.create_folder,
+    },
+    async (args) =>
+      runTool(async () => {
+        const folder = await apiClient.createFolder({
+          name: args.name,
+          ...(args.parentId !== undefined ? { parentId: args.parentId } : {}),
+          ...(args.visibility !== undefined ? { visibility: args.visibility } : {}),
+          ...(args.slug !== undefined ? { slug: args.slug } : {}),
+        });
+
+        const lines = [
+          `Created folder "${folder.name}" (${folder.id})`,
+          `Visibility: ${folder.visibility}${folder.parentId !== null ? ` | Parent: ${folder.parentId}` : " | Parent: root"}`,
+        ];
+        if (folder.slug !== null) {
+          lines.push(`Slug: ${folder.slug}`);
+        }
+
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          structuredContent: {
+            folder,
+          },
+        };
+      }),
+  );
+
+  // 12. list_folders
+  server.registerTool(
+    "list_folders",
+    {
+      title: MCP_TOOL_ANNOTATIONS.list_folders.title,
+      description:
+        "List all folders in the active workspace as both a flat list and a nested folder tree.",
+      inputSchema: {},
+      annotations: MCP_TOOL_ANNOTATIONS.list_folders,
+    },
+    async () =>
+      runTool(async () => {
+        const response = await apiClient.listFolders();
+        const tree = buildFolderTree(response.items);
+
+        const lines =
+          response.items.length === 0
+            ? ["No folders found."]
+            : [`Found ${response.items.length} folder(s):`, ...formatFolderTreeLines(tree)];
+
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          structuredContent: {
+            items: response.items,
+            tree,
+          },
+        };
+      }),
+  );
+
+  // 13. update_folder
+  server.registerTool(
+    "update_folder",
+    {
+      title: MCP_TOOL_ANNOTATIONS.update_folder.title,
+      description: "Update a folder's name, parent folder, visibility, or custom slug.",
+      inputSchema: {
+        id: folderIdSchema,
+        name: z.string().min(1).max(120).optional(),
+        parentId: folderIdSchema.nullable().optional(),
+        visibility: visibilitySchema.optional(),
+        slug: customSlugSchema.nullable().optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.update_folder,
+    },
+    async (args) =>
+      runTool(async () => {
+        const hasUpdate =
+          args.name !== undefined ||
+          args.parentId !== undefined ||
+          args.visibility !== undefined ||
+          args.slug !== undefined;
+        if (!hasUpdate) {
+          return validationErrorResult(
+            "Provide at least one field to update (name, parentId, visibility, slug).",
+          );
+        }
+
+        const folder = await apiClient.updateFolder(args.id, {
+          ...(args.name !== undefined ? { name: args.name } : {}),
+          ...(args.parentId !== undefined ? { parentId: args.parentId } : {}),
+          ...(args.visibility !== undefined ? { visibility: args.visibility } : {}),
+          ...(args.slug !== undefined ? { slug: args.slug } : {}),
+        });
+
+        const lines = [
+          `Updated folder "${folder.name}" (${folder.id})`,
+          `Visibility: ${folder.visibility}${folder.parentId !== null ? ` | Parent: ${folder.parentId}` : " | Parent: root"}`,
+        ];
+        if (folder.slug !== null) {
+          lines.push(`Slug: ${folder.slug}`);
+        }
+
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          structuredContent: {
+            folder,
+          },
+        };
+      }),
+  );
+
+  // 14. delete_folder
+  server.registerTool(
+    "delete_folder",
+    {
+      title: MCP_TOOL_ANNOTATIONS.delete_folder.title,
+      description: "Delete a folder from the active workspace.",
+      inputSchema: {
+        id: folderIdSchema,
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.delete_folder,
+    },
+    async (args) =>
+      runTool(async () => {
+        await apiClient.deleteFolder(args.id);
+        const deletedAt = new Date().toISOString();
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Deleted folder ${args.id} at ${deletedAt}.`,
+            },
+          ],
+          structuredContent: {
+            folderId: args.id,
+            deleted: true,
+            deletedAt,
+          },
+        };
+      }),
+  );
+
+  // 15. publish_folder
+  server.registerTool(
+    "publish_folder",
+    {
+      title: MCP_TOOL_ANNOTATIONS.publish_folder.title,
+      description:
+        "Publish a folder with public or unlisted visibility and return its canonical share URL.",
+      inputSchema: {
+        id: folderIdSchema,
+        visibility: z.enum(["public", "unlisted"]).optional(),
+        slug: customSlugSchema.optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.publish_folder,
+    },
+    async (args) =>
+      runTool(async () => {
+        const published = await apiClient.publishFolder(args.id, {
+          ...(args.visibility !== undefined ? { visibility: args.visibility } : {}),
+          ...(args.slug !== undefined ? { slug: args.slug } : {}),
+        });
+
+        const text = [
+          `Published folder "${published.folder.name}" (${published.folder.id})`,
+          `Visibility: ${published.folder.visibility} | Slug: ${published.slug}`,
+          `Share URL: ${published.publicUrl}`,
+        ].join("\n");
+
+        return {
+          content: [{ type: "text", text }],
+          structuredContent: {
+            folder: published.folder,
+            slug: published.slug,
+            publicUrl: published.publicUrl,
+            shareUrl: published.publicUrl,
+            visibility: published.folder.visibility,
           },
         };
       }),

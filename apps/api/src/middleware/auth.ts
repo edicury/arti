@@ -72,6 +72,8 @@ function isProtectedApiPath(path: string): boolean {
   return (
     path === "/v1/artifacts" ||
     path.startsWith("/v1/artifacts/") ||
+    path === "/v1/folders" ||
+    path.startsWith("/v1/folders/") ||
     path === "/v1/shares" ||
     path.startsWith("/v1/shares/") ||
     path === "/v1/api-keys" ||

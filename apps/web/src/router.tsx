@@ -4,6 +4,7 @@ import { LoginPage, OAuthConsentPage, RegisterPage } from "./pages/AuthPages";
 import { DiffPage } from "./pages/DiffPage";
 import { EmbedViewerPage } from "./pages/EmbedViewerPage";
 import { LibraryPage } from "./pages/LibraryPage";
+import { PublicFolderPage } from "./pages/PublicFolderPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { ShareViewerPage } from "./pages/ShareViewerPage";
 import { StudioPage } from "./pages/StudioPage";
@@ -59,6 +60,15 @@ const shareRoute = createRoute({
   },
 });
 
+const publicFolderRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/f/$slug",
+  component: function PublicFolderRouteComponent() {
+    const { slug } = publicFolderRoute.useParams();
+    return <PublicFolderPage slug={slug} />;
+  },
+});
+
 const embedRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/embed/$slugOrId",
@@ -105,6 +115,7 @@ const routeTree = rootRoute.addChildren([
   studioVersionRoute,
   diffRoute,
   shareRoute,
+  publicFolderRoute,
   embedRoute,
   settingsRoute,
   loginRoute,

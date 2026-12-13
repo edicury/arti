@@ -11,11 +11,38 @@ const VERSION_1_ID = "ver_01HZX8K3J5M7N9P2Q4R6S8T0V1";
 const VERSION_2_ID = "ver_01HZX8K3J5M7N9P2Q4R6S8T0V2";
 const VERSION_3_ID = "ver_01HZX8K3J5M7N9P2Q4R6S8T0V3";
 const WORKSPACE_ID = "ws_01HZX8K3J5M7N9P2Q4R6S8T0WS";
+const FOLDER_ID = "fld_01HZX8K3J5M7N9P2Q4R6S8T0F1";
+const CHILD_FOLDER_ID = "fld_01HZX8K3J5M7N9P2Q4R6S8T0F2";
+
+const SAMPLE_FOLDER = {
+  id: FOLDER_ID,
+  workspaceId: WORKSPACE_ID,
+  parentId: null,
+  name: "Reports",
+  slug: null,
+  visibility: "private",
+  createdBy: "usr_01HZX8K3J5M7N9P2Q4R6S8T0US",
+  createdAt: NOW,
+  updatedAt: NOW,
+} as const;
+
+const SAMPLE_CHILD_FOLDER = {
+  id: CHILD_FOLDER_ID,
+  workspaceId: WORKSPACE_ID,
+  parentId: FOLDER_ID,
+  name: "Q1",
+  slug: null,
+  visibility: "private",
+  createdBy: "usr_01HZX8K3J5M7N9P2Q4R6S8T0US",
+  createdAt: NOW,
+  updatedAt: NOW,
+} as const;
 
 const SAMPLE_ARTIFACT = {
   id: ARTIFACT_ID,
   workspaceId: WORKSPACE_ID,
   ownerId: "usr_01HZX8K3J5M7N9P2Q4R6S8T0US",
+  folderId: null,
   title: "Sales Dashboard",
   description: "Interactive sales dashboard",
   mimeType: "application/vnd.arti.react",
@@ -114,9 +141,13 @@ function createMockFetch(options?: {
     const pathname = parsedUrl.pathname;
 
     if (method === "POST" && pathname === "/v1/artifacts") {
+      const payload = (body ?? {}) as { readonly folderId?: string | null };
       return jsonResponse(
         {
-          artifact: SAMPLE_ARTIFACT,
+          artifact: {
+            ...SAMPLE_ARTIFACT,
+            folderId: payload.folderId ?? null,
+          },
           latestVersion: SAMPLE_VERSION_1,
           files: [SAMPLE_FILE],
         },
@@ -141,10 +172,14 @@ function createMockFetch(options?: {
     }
 
     if (method === "PATCH" && pathname === `/v1/artifacts/${ARTIFACT_ID}`) {
-      const patch = (body ?? {}) as { readonly title?: string };
+      const patch = (body ?? {}) as {
+        readonly title?: string;
+        readonly folderId?: string | null;
+      };
       return jsonResponse({
         ...SAMPLE_ARTIFACT,
         title: patch.title ?? SAMPLE_ARTIFACT.title,
+        folderId: patch.folderId !== undefined ? patch.folderId : SAMPLE_ARTIFACT.folderId,
         latestVersionNumber: 2,
         latestVersionId: VERSION_2_ID,
       });
@@ -187,6 +222,72 @@ function createMockFetch(options?: {
 
     if (method === "DELETE" && pathname === `/v1/artifacts/${ARTIFACT_ID}`) {
       return new Response(null, { status: 204 });
+    }
+
+    if (method === "POST" && pathname === "/v1/folders") {
+      const payload = (body ?? {}) as {
+        readonly name?: string;
+        readonly parentId?: string | null;
+        readonly visibility?: "private" | "unlisted" | "public";
+        readonly slug?: string;
+      };
+      return jsonResponse(
+        {
+          ...SAMPLE_FOLDER,
+          name: payload.name ?? SAMPLE_FOLDER.name,
+          parentId: payload.parentId ?? null,
+          visibility: payload.visibility ?? "private",
+          slug: payload.slug ?? null,
+        },
+        201,
+      );
+    }
+
+    if (method === "GET" && pathname === "/v1/folders") {
+      return jsonResponse({
+        items: [
+          { ...SAMPLE_FOLDER, artifactCount: 2 },
+          { ...SAMPLE_CHILD_FOLDER, artifactCount: 1 },
+        ],
+      });
+    }
+
+    if (method === "PATCH" && pathname === `/v1/folders/${FOLDER_ID}`) {
+      const patch = (body ?? {}) as {
+        readonly name?: string;
+        readonly parentId?: string | null;
+        readonly visibility?: "private" | "unlisted" | "public";
+        readonly slug?: string | null;
+      };
+      return jsonResponse({
+        ...SAMPLE_FOLDER,
+        name: patch.name ?? SAMPLE_FOLDER.name,
+        parentId: patch.parentId !== undefined ? patch.parentId : SAMPLE_FOLDER.parentId,
+        visibility: patch.visibility ?? SAMPLE_FOLDER.visibility,
+        slug: patch.slug !== undefined ? patch.slug : SAMPLE_FOLDER.slug,
+      });
+    }
+
+    if (method === "DELETE" && pathname === `/v1/folders/${FOLDER_ID}`) {
+      return new Response(null, { status: 204 });
+    }
+
+    if (method === "POST" && pathname === `/v1/folders/${FOLDER_ID}/publish`) {
+      const payload = (body ?? {}) as {
+        readonly visibility?: "public" | "unlisted";
+        readonly slug?: string;
+      };
+      const visibility = payload.visibility ?? "unlisted";
+      const slug = payload.slug ?? "reports-2026";
+      return jsonResponse({
+        folder: {
+          ...SAMPLE_FOLDER,
+          visibility,
+          slug,
+        },
+        slug,
+        publicUrl: `http://localhost:5173/f/${slug}`,
+      });
     }
 
     if (method === "POST" && pathname === "/v1/artifacts/validate") {
@@ -448,7 +549,7 @@ describe("@arti/mcp Streamable HTTP server", () => {
     expect(calls.some((c) => c.authorization === "Bearer arti_sk_test_token_123")).toBe(true);
   });
 
-  it("lists all 10 canonical tools with annotations and reads arti://runtime/capabilities resource", async () => {
+  it("lists all 15 canonical tools with annotations and reads arti://runtime/capabilities resource", async () => {
     const { fetchFn } = createMockFetch();
     const app = createMcpApp({ config: makeConfig(), fetchFn });
     const sessionId = await initializeSession(app);
@@ -470,7 +571,7 @@ describe("@arti/mcp Streamable HTTP server", () => {
     }>;
 
     const toolNames = tools.map((t) => t.name);
-    expect(toolNames).toHaveLength(10);
+    expect(toolNames).toHaveLength(15);
     for (const expectedName of ARTI_TOOL_NAMES) {
       expect(toolNames).toContain(expectedName);
     }
@@ -493,6 +594,18 @@ describe("@arti/mcp Streamable HTTP server", () => {
       destructiveHint: false,
       idempotentHint: true,
       openWorldHint: false,
+    });
+    expect(byName.get("delete_folder")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    expect(byName.get("publish_folder")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
     });
 
     const resourcesRes = await mcpPost(
@@ -1026,5 +1139,237 @@ describe("@arti/mcp Streamable HTTP server", () => {
     const filteredText = filteredResult.content[0]?.text ?? "";
     expect(filteredText).toContain("--- data/metrics.json ---");
     expect(filteredText).not.toContain("--- App.tsx ---");
+  });
+
+  it("executes folder tools and forwards folderId on create_artifact, update_artifact, and list_artifacts", async () => {
+    const { fetchFn, calls } = createMockFetch();
+    const app = createMcpApp({ config: makeConfig(), fetchFn });
+    const sessionId = await initializeSession(app);
+    const sessionHeaders = { "Mcp-Session-Id": sessionId };
+
+    // 1. create_folder
+    const createFolderRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 50,
+        method: "tools/call",
+        params: {
+          name: "create_folder",
+          arguments: { name: "Reports", visibility: "private" },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(createFolderRes.response.status).toBe(200);
+    const createFolderResult = createFolderRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly text?: string }>;
+      readonly structuredContent?: {
+        readonly folder?: { readonly id?: string; readonly name?: string };
+      };
+    };
+    expect(createFolderResult.isError).toBeUndefined();
+    expect(createFolderResult.structuredContent?.folder?.id).toBe(FOLDER_ID);
+    expect(createFolderResult.content[0]?.text).toContain("Reports");
+
+    // 2. list_folders
+    const listFoldersRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 51,
+        method: "tools/call",
+        params: { name: "list_folders", arguments: {} },
+      },
+      sessionHeaders,
+    );
+    expect(listFoldersRes.response.status).toBe(200);
+    const listFoldersResult = listFoldersRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly text?: string }>;
+      readonly structuredContent?: {
+        readonly items?: unknown[];
+        readonly tree?: Array<{
+          readonly id: string;
+          readonly children: Array<{ readonly id: string }>;
+        }>;
+      };
+    };
+    expect(listFoldersResult.isError).toBeUndefined();
+    expect(listFoldersResult.structuredContent?.items).toHaveLength(2);
+    expect(listFoldersResult.structuredContent?.tree).toHaveLength(1);
+    expect(listFoldersResult.structuredContent?.tree?.[0]?.children[0]?.id).toBe(CHILD_FOLDER_ID);
+    expect(listFoldersResult.content[0]?.text).toContain("- Reports");
+    expect(listFoldersResult.content[0]?.text).toContain("  - Q1");
+
+    // 3. update_folder validation error when no update fields provided
+    const emptyUpdateRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 52,
+        method: "tools/call",
+        params: { name: "update_folder", arguments: { id: FOLDER_ID } },
+      },
+      sessionHeaders,
+    );
+    expect(emptyUpdateRes.response.status).toBe(200);
+    const emptyUpdateResult = emptyUpdateRes.json?.result as
+      | { readonly isError?: boolean }
+      | undefined;
+    expect(emptyUpdateResult?.isError).toBe(true);
+
+    // 4. update_folder happy path
+    const updateFolderRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 53,
+        method: "tools/call",
+        params: {
+          name: "update_folder",
+          arguments: { id: FOLDER_ID, name: "Annual Reports" },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(updateFolderRes.response.status).toBe(200);
+    const updateFolderResult = updateFolderRes.json?.result as {
+      readonly isError?: boolean;
+      readonly structuredContent?: { readonly folder?: { readonly name?: string } };
+    };
+    expect(updateFolderResult.isError).toBeUndefined();
+    expect(updateFolderResult.structuredContent?.folder?.name).toBe("Annual Reports");
+
+    // 5. publish_folder
+    const publishFolderRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 54,
+        method: "tools/call",
+        params: {
+          name: "publish_folder",
+          arguments: { id: FOLDER_ID, visibility: "public", slug: "annual-reports" },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(publishFolderRes.response.status).toBe(200);
+    const publishFolderResult = publishFolderRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly text?: string }>;
+      readonly structuredContent?: {
+        readonly slug?: string;
+        readonly publicUrl?: string;
+        readonly visibility?: string;
+      };
+    };
+    expect(publishFolderResult.isError).toBeUndefined();
+    expect(publishFolderResult.structuredContent?.slug).toBe("annual-reports");
+    expect(publishFolderResult.structuredContent?.publicUrl).toBe(
+      "http://localhost:5173/f/annual-reports",
+    );
+    expect(publishFolderResult.structuredContent?.visibility).toBe("public");
+    expect(publishFolderResult.content[0]?.text).toContain(
+      "http://localhost:5173/f/annual-reports",
+    );
+
+    // 6. create_artifact with folderId
+    const createArtRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 55,
+        method: "tools/call",
+        params: {
+          name: "create_artifact",
+          arguments: {
+            title: "Foldered Report",
+            mimeType: "text/markdown",
+            content: "# Report",
+            folderId: FOLDER_ID,
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(createArtRes.response.status).toBe(200);
+    const createArtResult = createArtRes.json?.result as {
+      readonly isError?: boolean;
+      readonly structuredContent?: { readonly artifact?: { readonly folderId?: string | null } };
+    };
+    expect(createArtResult.isError).toBeUndefined();
+    expect(createArtResult.structuredContent?.artifact?.folderId).toBe(FOLDER_ID);
+
+    // 7. update_artifact with only folderId (moving to root via null)
+    const updateArtRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 56,
+        method: "tools/call",
+        params: {
+          name: "update_artifact",
+          arguments: { artifactId: ARTIFACT_ID, folderId: null },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(updateArtRes.response.status).toBe(200);
+    const updateArtResult = updateArtRes.json?.result as {
+      readonly isError?: boolean;
+      readonly structuredContent?: { readonly artifact?: { readonly folderId?: string | null } };
+    };
+    expect(updateArtResult.isError).toBeUndefined();
+    expect(updateArtResult.structuredContent?.artifact?.folderId).toBeNull();
+
+    // 8. list_artifacts with folderId and "root"
+    const listArtRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 57,
+        method: "tools/call",
+        params: { name: "list_artifacts", arguments: { folderId: FOLDER_ID } },
+      },
+      sessionHeaders,
+    );
+    expect(listArtRes.response.status).toBe(200);
+    expect(calls.some((c) => c.url.includes(`/v1/artifacts?folderId=${FOLDER_ID}`))).toBe(true);
+
+    const listRootRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 58,
+        method: "tools/call",
+        params: { name: "list_artifacts", arguments: { folderId: "root" } },
+      },
+      sessionHeaders,
+    );
+    expect(listRootRes.response.status).toBe(200);
+    expect(calls.some((c) => c.url.includes("/v1/artifacts?folderId=root"))).toBe(true);
+
+    // 9. delete_folder
+    const deleteFolderRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 59,
+        method: "tools/call",
+        params: { name: "delete_folder", arguments: { id: FOLDER_ID } },
+      },
+      sessionHeaders,
+    );
+    expect(deleteFolderRes.response.status).toBe(200);
+    const deleteFolderResult = deleteFolderRes.json?.result as {
+      readonly isError?: boolean;
+      readonly structuredContent?: { readonly folderId?: string; readonly deleted?: boolean };
+    };
+    expect(deleteFolderResult.isError).toBeUndefined();
+    expect(deleteFolderResult.structuredContent?.folderId).toBe(FOLDER_ID);
+    expect(deleteFolderResult.structuredContent?.deleted).toBe(true);
   });
 });
