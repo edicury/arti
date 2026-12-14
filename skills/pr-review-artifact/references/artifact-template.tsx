@@ -116,10 +116,20 @@ export interface Watchout {
   checkable?: boolean;
 }
 
+export interface ReviewHotspot {
+  id: string;
+  title: string;
+  risk: RiskLevel;
+  reason: string;
+  pathId?: string;
+}
+
 export interface PrOverview {
   tldr: string;
   blastRadius: string;
   verdictHint?: string;
+  bullets?: string[];
+  hotspots?: ReviewHotspot[];
 }
 
 export interface TouchedFile {
@@ -215,6 +225,27 @@ const PR_REVIEW_DATA: PrReviewData = {
     tldr: "Replaces fire-and-forget webhook dispatch with a SKIP LOCKED Postgres claim loop, deterministic idempotency keys, and capped exponential backoff.",
     blastRadius: "Webhook claim loop, outbound HTTP signer, and deliveries table index.",
     verdictHint: "Verify 15s lease headroom in Path 01 and Retry-After cap in Path 02.",
+    bullets: [
+      "Adds atomic SKIP LOCKED delivery claiming with a 45s lease window.",
+      "Introduces jittered exponential backoff for 408/429/5xx responses and per-attempt HMAC re-signing.",
+      "Adds locked_until column and concurrent partial index on webhook_deliveries.",
+    ],
+    hotspots: [
+      {
+        id: "hs-lease",
+        title: "45s lease vs. 30s HTTP timeout",
+        risk: "high",
+        reason: "Slow receivers + GC pauses could overlap lease expiry and cause duplicate sends.",
+        pathId: "path-claim-loop",
+      },
+      {
+        id: "hs-retry-after",
+        title: "Unbounded Retry-After header parsing",
+        risk: "medium",
+        reason: "Confirm malicious or malformed Retry-After values are clamped to max backoff.",
+        pathId: "path-backoff-signer",
+      },
+    ],
   },
   visualMap: {
     defaultView: "architecture",
@@ -2949,6 +2980,92 @@ export default function App() {
                   </>
                 ) : null}
               </div>
+
+              {(overview.bullets && overview.bullets.length > 0) ||
+              (overview.hotspots && overview.hotspots.length > 0) ? (
+                <div className="mt-3 grid grid-cols-1 gap-3 border-t border-[#262626] pt-3 md:grid-cols-2">
+                  {overview.bullets && overview.bullets.length > 0 ? (
+                    <div className="min-w-0">
+                      <div className="mb-1.5 font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-[#737373]">
+                        Summary of Changes
+                      </div>
+                      <ul className="space-y-1">
+                        {overview.bullets.map((bullet, idx) => (
+                          <li
+                            key={`bullet-${idx}`}
+                            className="flex items-start gap-2 text-[12.5px] leading-snug text-[#D4D4D4]"
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-[#737373]"
+                            />
+                            <span>{bullet}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+
+                  {overview.hotspots && overview.hotspots.length > 0 ? (
+                    <div className="min-w-0">
+                      <div className="mb-1.5 flex items-center gap-1.5 font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-amber-300/90">
+                        <AlertTriangle className="h-3 w-3 shrink-0" />
+                        <span>Human Review Hotspots</span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {overview.hotspots.map((hotspot) => {
+                          const linkedPath = hotspot.pathId
+                            ? sortedPaths.find((p) => p.id === hotspot.pathId)
+                            : undefined;
+                          const isClickable = Boolean(linkedPath);
+                          const Wrapper = isClickable ? "button" : "div";
+                          return (
+                            <Wrapper
+                              key={hotspot.id}
+                              {...(isClickable
+                                ? {
+                                    type: "button" as const,
+                                    onClick: () => {
+                                      if (hotspot.pathId) {
+                                        jumpFromMap(hotspot.pathId);
+                                      }
+                                    },
+                                  }
+                                : {})}
+                              className={`flex w-full items-start gap-2 rounded-[4px] border px-2.5 py-1.5 text-left transition-colors ${
+                                hotspot.risk === "high"
+                                  ? "border-rose-500/25 bg-rose-500/[0.04]"
+                                  : hotspot.risk === "medium"
+                                    ? "border-amber-500/25 bg-amber-500/[0.04]"
+                                    : "border-[#262626] bg-[#0A0A0A]"
+                              } ${isClickable ? "cursor-pointer hover:border-[#525252] hover:bg-[#161616]" : ""}`}
+                            >
+                              <span
+                                className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${riskDotClass(hotspot.risk)}`}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="truncate text-[12px] font-medium text-[#F5F5F5]">
+                                    {hotspot.title}
+                                  </span>
+                                  {linkedPath ? (
+                                    <span className="shrink-0 rounded-[3px] border border-[#262626] bg-[#141414] px-1 py-0.5 font-mono text-[9.5px] tabular-nums text-[#A3A3A3]">
+                                      {formatOrder(linkedPath.order)} ↗
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <p className="mt-0.5 text-[11.5px] leading-snug text-[#A3A3A3]">
+                                  {hotspot.reason}
+                                </p>
+                              </div>
+                            </Wrapper>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </section>
 
             {/* Interactive PR Map (Architecture / Mind Map) */}

@@ -10,7 +10,9 @@ Every extra word slows the reviewer down. Enforce these hard caps strictly:
 
 | Field | Hard Limit | Guidance |
 |---|---|---|
-| `overview.tldr` | **1 sentence, ≤ 25 words** | State *what* changed, never *how*. |
+| `overview.tldr` | **1–2 sentences, ≤ 30 words** | Brief plain-English explanation of *what* the PR accomplishes and why. |
+| `overview.bullets` | **3–5 bullets, ≤ 16 words each** | Crisp, concrete summary of the key changes (no filler). |
+| `overview.hotspots` | **2–4 items, ≤ 16 words each** | `{ id, title, risk, reason, pathId? }` — highest-leverage areas requiring human judgment; clicking jumps to `pathId`. |
 | `overview.blastRadius` | **≤ 12 words** | Scope + untouched boundaries (e.g., `UI-only · RetargetingV2 · 0 schema/API changes`). |
 | `overview.verdictHint` | **Optional, 1 line, ≤ 15 words** | Single focus hint for approval or blocking check. |
 | `criticalPaths.length` | **3–6 steps** | Merge trivial/related files; push tests, CSS, and config to `lowPriorityFiles`. |

@@ -68,8 +68,8 @@ If the PR exceeds 100 KB or 30 files, follow the chunking strategy in [reference
 
 Read [references/analysis-rubric.md](references/analysis-rubric.md) and strictly obey its **Brevity Budget** and **Zero-Narration Rule** across three focused passes:
 
-1. **Pass 1 — Intent, Blast Radius & `P0–P5` Ranking:**
-   - Write `overview.tldr` (1 sentence, ≤ 25 words—what changed, not how), `overview.blastRadius` (≤ 12 words), and optional `overview.verdictHint` (≤ 15 words).
+1. **Pass 1 — Summary, Hotspots, Blast Radius & `P0–P5` Ranking:**
+   - Write `overview.tldr` (1–2 sentences, ≤ 30 words), `overview.bullets` (3–5 crisp summary bullets, ≤ 16 words each), `overview.hotspots` (2–4 clickable human-review hotspots `{ id, title, risk, reason, pathId }`), `overview.blastRadius` (≤ 12 words), and optional `overview.verdictHint` (≤ 15 words).
    - Rank touched areas from `P0` (Auth/Security/Tenancy) down to `P5` (Tests/Docs/Infra) and group them into **3–6 critical-path steps** (titles 2–5 words, ≤ 34 chars; merge trivial/related files).
 2. **Pass 2 — Checkable Watch-Outs, External Finding Verification & Focused Diff Hunks:**
    - Scan `P0–P3` hunks against the 7 AI watch-out patterns and populate merged, checkable `path.watchouts` (`0–3` items, ≤ 18 words each: `{ severity, tag, finding, checkable }`) naming **symbol + concrete failure mode**. Never repeat the same risk across fields; `[]` is valid for clean low-risk steps.
@@ -87,7 +87,7 @@ Read [references/analysis-rubric.md](references/analysis-rubric.md) and strictly
 Read [references/artifact-template.tsx](references/artifact-template.tsx) and build a single self-contained `App.tsx` by replacing the delimited `PR_REVIEW_DATA` block (`// === PR_REVIEW_DATA (REPLACE THIS BLOCK) ===` … `// === END PR_REVIEW_DATA ===`):
 
 - **`pr`**: real PR metadata (`owner`, `repo`, `number`, `title`, `url`, `state`, `author`, `baseBranch`, `headBranch`, `headSha`, `createdAt`, `stats`, optional `labels` and `ciStatus`).
-- **`overview`**: concise header summary (`tldr`, `blastRadius`, optional `verdictHint`).
+- **`overview`**: concise header summary (`tldr`, `bullets` 3–5 items, `hotspots` 2–4 clickable review hotspots linked to `pathId`, `blastRadius`, optional `verdictHint`).
 - **`visualMap`**: optional PR Map (`defaultView`, `mindMap`, and optional `architecture` delta when component/boundary/flow architecture changes).
 - **`criticalPaths`**: 3–6 ordered `CriticalPath[]` entries (`order`, `title` ≤ 34 chars, `risk: "high" | "medium" | "low"`, `category`, `intent`, `watchouts`, `files`, and focused `snippets` with GitHub `#diff-<sha256>` deep links).
 - **`lowPriorityFiles`**: collapsed ledger of tests, CSS/config, docs, mechanical, generated, and lockfile entries from `filtered-files.txt`.
