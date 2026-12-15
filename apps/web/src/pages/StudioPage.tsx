@@ -729,10 +729,10 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
 
           <span
             aria-hidden="true"
-            className="hidden h-4 w-px bg-zinc-200 md:inline-block dark:bg-[#262626]"
+            className="hidden h-4 w-px shrink-0 bg-zinc-200 xl:inline-block dark:bg-[#262626]"
           />
 
-          <span className="hidden h-6 items-center rounded-[3px] border border-zinc-200 bg-zinc-50 px-2 font-mono text-[11px] font-medium text-zinc-600 md:inline-flex dark:border-[#262626] dark:bg-[#111111] dark:text-[#A3A3A3]">
+          <span className="hidden h-6 shrink-0 items-center whitespace-nowrap rounded-[3px] border border-zinc-200 bg-zinc-50 px-2 font-mono text-[11px] font-medium text-zinc-600 xl:inline-flex dark:border-[#262626] dark:bg-[#111111] dark:text-[#A3A3A3]">
             {MIME_REGISTRY[artifact.mimeType].label}
           </span>
 

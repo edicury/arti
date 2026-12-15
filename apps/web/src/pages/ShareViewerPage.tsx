@@ -252,10 +252,13 @@ export function ShareViewerPage({ slug }: ShareViewerPageProps) {
           </Link>
           <span className="text-zinc-300 dark:text-zinc-700">/</span>
           <h1 className="truncate text-sm font-semibold">{artifact.title}</h1>
-          <Badge variant="secondary" className="hidden font-mono text-[11px] sm:inline-flex">
+          <Badge
+            variant="secondary"
+            className="hidden shrink-0 whitespace-nowrap font-mono text-[11px] md:inline-flex"
+          >
             {MIME_REGISTRY[artifact.mimeType].label}
           </Badge>
-          <Badge variant="outline" className="font-mono text-[11px]">
+          <Badge variant="outline" className="shrink-0 whitespace-nowrap font-mono text-[11px]">
             v{version.versionNumber}
           </Badge>
         </div>
