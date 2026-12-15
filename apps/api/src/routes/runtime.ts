@@ -2,6 +2,7 @@ import { compileArtifact, PINNED_PACKAGES } from "@arti/compiler";
 import {
   ARTIFACT_MIME_TYPES,
   apiErrorSchema,
+  detectLayoutWarnings,
   MIME_REGISTRY,
   normalizeVfsPath,
   parseCsv,
@@ -320,6 +321,16 @@ export function registerRuntimeRoutes(app: OpenAPIHono<ApiEnv>, deps: RuntimeRou
         line: 1,
         column: 1,
         message: "Artifact content is empty",
+        severity: "warning",
+      });
+    }
+
+    for (const warning of detectLayoutWarnings(normalizedFiles, body.mimeType)) {
+      diagnostics.push({
+        file: warning.file,
+        line: warning.line,
+        column: warning.column,
+        message: warning.message,
         severity: "warning",
       });
     }

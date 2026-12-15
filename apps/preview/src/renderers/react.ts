@@ -87,16 +87,18 @@ function buildThemeSyncScript(): string {
 }
 
 const RUNTIME_ERROR_STYLES = `
-html, body {
-  margin: 0;
-  padding: 0;
-  min-height: 100%;
-  background-color: var(--background, #ffffff);
-  color: var(--foreground, #0f172a);
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-}
-#root {
-  min-height: 100vh;
+@layer base {
+  html, body {
+    margin: 0;
+    padding: 0;
+    min-height: 100%;
+    background-color: var(--background, #ffffff);
+    color: var(--foreground, #0f172a);
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  #root {
+    min-height: 100vh;
+  }
 }
 .arti-runtime-error {
   max-width: 760px;

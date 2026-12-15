@@ -1182,15 +1182,17 @@ export const SHADCN_THEME_CSS = `:root {
   --chart-5: oklch(0.645 0.246 16.439);
 }
 
-*,
-*::before,
-*::after {
-  border-color: var(--border);
-}
+@layer base {
+  *,
+  *::before,
+  *::after {
+    border-color: var(--border);
+  }
 
-body {
-  background-color: var(--background);
-  color: var(--foreground);
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
 }
 `;

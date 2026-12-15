@@ -9,6 +9,7 @@ import {
   buildMcpAppToolMeta,
   customSlugSchema,
   DEFAULT_ENTRYPOINTS,
+  detectLayoutWarnings,
   folderIdSchema,
   MAX_VFS_PATH_LENGTH,
   MCP_APP_MIME_TYPE,
@@ -310,6 +311,18 @@ function validateArtifactPayload(args: {
           message: "SVG artifact must contain a root <svg> element.",
         });
       }
+    }
+  }
+
+  if (normalizedFiles.size > 0) {
+    const fileRecord = Object.fromEntries(normalizedFiles.entries());
+    for (const warning of detectLayoutWarnings(fileRecord, args.mimeType)) {
+      warnings.push({
+        severity: "warning",
+        code: warning.code,
+        path: warning.file,
+        message: `${warning.file}:${warning.line}:${warning.column} — ${warning.message}`,
+      });
     }
   }
 

@@ -91,6 +91,7 @@ Follow this loop for every non-trivial artifact:
 ## 5. Design Quality Bar & Responsive Layout
 
 - **Responsive from `320px` to full-screen:** Artifacts render inside narrow MCP Apps inline iframes (`>=320px`) as well as desktop workbenches (`1440px+`). Use fluid containers (`w-full max-w-5xl mx-auto p-4 sm:p-6`), responsive grids (`grid-cols-1 sm:grid-cols-2 lg:grid-cols-3`), and avoid fixed pixel widths that trigger horizontal scrollbars.
+- **Grid spacing hygiene:** Never combine `space-y-*` with `grid` on the same element, and never rely on unscoped sibling top-margin rules (e.g., `.card + .card { margin-top: 16px }`) on cards reused inside CSS grids — both leave column 1 flush while shifting columns 2..N downward. Use `gap-*` (or `display: flex; flex-direction: column; gap: ...`) instead.
 - **Theme-aware semantic tokens:** Use Tailwind v4 semantic classes (`bg-background`, `text-foreground`, `bg-card`, `text-muted-foreground`, `border-border`, `bg-primary`) so light and dark themes look intentional automatically.
 - **Sandbox-safe by design:** Preview iframes enforce `connect-src 'none'` for React/MDX/Vega-Lite. Never call external `fetch()` APIs from inside an artifact; embed realistic sample data or accept user input/file uploads locally.
 - **Zero dead controls:** Every button, filter, tab, and form input should work smoothly with real state, clear empty states, and accessible labels.

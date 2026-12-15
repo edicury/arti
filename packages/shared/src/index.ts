@@ -91,6 +91,11 @@ export {
 } from "./ids.js";
 export * from "./inspector.js";
 export {
+  detectLayoutWarnings,
+  type LayoutWarning,
+  type LayoutWarningCode,
+} from "./layout-lint.js";
+export {
   type ArtiManifest,
   type ArtiManifestInput,
   artiManifestSchema,
