@@ -147,7 +147,7 @@ describe("bridge protocol schemas and helpers", () => {
         parsePreviewToHostMessage({
           protocol: BRIDGE_PROTOCOL_VERSION,
           type: "arti:export-result",
-          format: "pdf",
+          format: "docx",
         }),
       ).toBeNull();
       expect(

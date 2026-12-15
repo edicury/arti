@@ -9,6 +9,7 @@ import {
   GitFork,
   Image as ImageIcon,
   Moon,
+  Printer,
   Sun,
   X,
 } from "lucide-react";
@@ -310,6 +311,17 @@ export function ShareViewerPage({ slug }: ShareViewerPageProps) {
                   <Download className="h-3.5 w-3.5" />
                   <span>Standalone HTML</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    bridge.requestExport("pdf");
+                    setExportOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>Export PDF (.pdf)</span>
+                </button>
                 <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
                 <button
                   type="button"
@@ -364,7 +376,7 @@ export function ShareViewerPage({ slug }: ShareViewerPageProps) {
             ref={iframeRef}
             title={artifact.title}
             src={previewSrc}
-            sandbox="allow-scripts allow-downloads allow-popups"
+            sandbox="allow-scripts allow-downloads allow-popups allow-modals"
             className="h-full w-full border-0"
           />
         </div>

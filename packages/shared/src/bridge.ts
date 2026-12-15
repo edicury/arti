@@ -11,7 +11,7 @@ export const BRIDGE_CONSOLE_LEVELS = ["log", "info", "warn", "error"] as const;
 export const bridgeConsoleLevelSchema = z.enum(BRIDGE_CONSOLE_LEVELS);
 export type BridgeConsoleLevel = z.infer<typeof bridgeConsoleLevelSchema>;
 
-export const BRIDGE_EXPORT_FORMATS = ["svg", "png", "html"] as const;
+export const BRIDGE_EXPORT_FORMATS = ["svg", "png", "html", "pdf"] as const;
 export const bridgeExportFormatSchema = z.enum(BRIDGE_EXPORT_FORMATS);
 export type BridgeExportFormat = z.infer<typeof bridgeExportFormatSchema>;
 

@@ -26,6 +26,7 @@ import {
   Minimize2,
   Monitor,
   Moon,
+  Printer,
   RefreshCw,
   Save,
   Share2,
@@ -868,6 +869,17 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
                   <Download className="h-3.5 w-3.5" />
                   <span>Standalone HTML</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    bridge.requestExport("pdf");
+                    setExportMenuOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>Export PDF (.pdf)</span>
+                </button>
                 <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
                 <button
                   type="button"
@@ -1281,7 +1293,7 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
                   ref={iframeRef}
                   title={`Preview of ${artifact.title}`}
                   src={iframeSrc}
-                  sandbox="allow-scripts allow-downloads allow-popups"
+                  sandbox="allow-scripts allow-downloads allow-popups allow-modals"
                   style={{ width: viewportMaxWidth }}
                   className="h-full max-w-full rounded-md border border-zinc-200 bg-white shadow-xs dark:border-zinc-800 dark:bg-zinc-950"
                 />

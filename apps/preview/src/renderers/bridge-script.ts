@@ -445,9 +445,24 @@ export function buildBridgeScript(opts: BridgeScriptOptions): string {
     }
 
     if (data.type === "arti:request-export") {
-      var allowedFormats = { svg: true, png: true, html: true, csv: true, json: true };
+      var allowedFormats = { svg: true, png: true, html: true, pdf: true, csv: true, json: true };
       var format = typeof data.format === "string" && allowedFormats[data.format] ? data.format : "html";
       var requestId = typeof data.requestId === "string" ? data.requestId : undefined;
+      if (format === "pdf") {
+        try {
+          if (!document.querySelector("style[data-arti-print-css]")) {
+            var printStyle = document.createElement("style");
+            printStyle.setAttribute("data-arti-print-css", "true");
+            printStyle.textContent =
+              "@media print { * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; } html, body, #root { height: auto !important; min-height: 0 !important; overflow: visible !important; } }";
+            (document.head || document.documentElement).appendChild(printStyle);
+          }
+          window.print();
+        } catch (err) {
+          emitError("PDF print failed: " + (err instanceof Error ? err.message : String(err)));
+        }
+        return;
+      }
       var mimeByFormat = {
         svg: "image/svg+xml",
         png: "image/png",
