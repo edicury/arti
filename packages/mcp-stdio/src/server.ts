@@ -400,6 +400,14 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
           ...(args.files !== undefined ? { files: args.files } : {}),
         });
 
+        const submittedFiles: Record<string, string> =
+          args.files !== undefined
+            ? args.files
+            : args.content !== undefined
+              ? { [result.artifact.entrypoint]: args.content }
+              : {};
+        const layoutWarnings = detectLayoutWarnings(submittedFiles, result.artifact.mimeType);
+
         const urls = buildArtifactUrls(
           webUrl,
           previewOrigin,
@@ -418,6 +426,7 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
           fileCount: result.latestVersion.fileCount,
           totalBytes: result.latestVersion.totalBytes,
           ...urls,
+          ...(layoutWarnings.length > 0 ? { warnings: layoutWarnings } : {}),
         });
       } catch (err) {
         return formatToolError(err);
@@ -502,6 +511,26 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
             })
           : undefined;
 
+        const patchedFiles: Record<string, string> =
+          args.files !== undefined
+            ? args.files
+            : args.upsertFiles !== undefined
+              ? args.upsertFiles
+              : args.content !== undefined
+                ? { [args.entrypoint ?? "index.html"]: args.content }
+                : {};
+        const inferredMimeType: ArtifactMimeType =
+          updatedArtifact?.mimeType ??
+          (Object.keys(patchedFiles).some((p) => /\.(?:tsx|jsx)$/i.test(p))
+            ? "application/vnd.arti.react"
+            : Object.keys(patchedFiles).some((p) => /\.mdx$/i.test(p))
+              ? "text/mdx"
+              : "text/html");
+        const layoutWarnings =
+          Object.keys(patchedFiles).length > 0
+            ? detectLayoutWarnings(patchedFiles, inferredMimeType)
+            : [];
+
         const versionNumber =
           createdVersion?.version.versionNumber ?? updatedArtifact?.latestVersionNumber ?? 1;
         const urls = buildArtifactUrls(webUrl, previewOrigin, args.artifactId, versionNumber);
@@ -518,6 +547,7 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
             : {}),
           ...(updatedArtifact !== undefined ? { artifact: updatedArtifact } : {}),
           ...urls,
+          ...(layoutWarnings.length > 0 ? { warnings: layoutWarnings } : {}),
         });
       } catch (err) {
         return formatToolError(err);

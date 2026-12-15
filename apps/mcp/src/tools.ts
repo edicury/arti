@@ -8,8 +8,10 @@ import {
   buildMcpAppResourceMeta,
   buildMcpAppToolMeta,
   customSlugSchema,
+  detectLayoutWarnings,
   type FolderTreeNode,
   folderIdSchema,
+  type LayoutWarning,
   MCP_APP_MIME_TYPE,
   MCP_APP_RESOURCE_URI,
   MCP_TOOL_ANNOTATIONS,
@@ -255,13 +257,34 @@ export function registerArtiToolsAndResources(
           created.latestVersion.versionNumber,
         );
 
-        const text = [
+        const submittedFiles: Record<string, string> =
+          args.files !== undefined
+            ? args.files
+            : args.content !== undefined
+              ? { [created.artifact.entrypoint]: args.content }
+              : {};
+        const layoutWarnings: readonly LayoutWarning[] = detectLayoutWarnings(
+          submittedFiles,
+          created.artifact.mimeType,
+        );
+
+        const textLines = [
           `Created artifact "${created.artifact.title}" (${created.artifact.id})`,
           `MIME type: ${created.artifact.mimeType}`,
           `Version: v${created.latestVersion.versionNumber} (${created.latestVersion.id})`,
           `Workbench: ${workbenchUrl}`,
           `Preview: ${previewUrl}`,
-        ].join("\n");
+        ];
+        if (layoutWarnings.length > 0) {
+          textLines.push(
+            "",
+            "Layout warnings:",
+            ...layoutWarnings.map(
+              (w) => `- [${w.code}] ${w.file}:${w.line}:${w.column} — ${w.message}`,
+            ),
+          );
+        }
+        const text = textLines.join("\n");
 
         return {
           content: [{ type: "text", text }],
@@ -275,6 +298,7 @@ export function registerArtiToolsAndResources(
             workbenchUrl,
             studioUrl: workbenchUrl,
             previewUrl,
+            ...(layoutWarnings.length > 0 ? { warnings: layoutWarnings } : {}),
           },
         };
       }),
@@ -362,6 +386,26 @@ export function registerArtiToolsAndResources(
             ? buildPreviewUrl(config, args.artifactId, versionNumber)
             : undefined;
 
+        const patchedFiles: Record<string, string> =
+          args.files !== undefined
+            ? args.files
+            : args.upsertFiles !== undefined
+              ? args.upsertFiles
+              : args.content !== undefined
+                ? { [args.entrypoint ?? "index.html"]: args.content }
+                : {};
+        const inferredMimeType =
+          updatedArtifact?.mimeType ??
+          (Object.keys(patchedFiles).some((p) => /\.(?:tsx|jsx)$/i.test(p))
+            ? "application/vnd.arti.react"
+            : Object.keys(patchedFiles).some((p) => /\.mdx$/i.test(p))
+              ? "text/mdx"
+              : "text/html");
+        const layoutWarnings: readonly LayoutWarning[] =
+          Object.keys(patchedFiles).length > 0
+            ? detectLayoutWarnings(patchedFiles, inferredMimeType)
+            : [];
+
         const summaryLines = [`Updated artifact ${args.artifactId}`];
         if (updatedArtifact !== undefined) {
           summaryLines.push(`Title: ${updatedArtifact.title}`);
@@ -374,6 +418,15 @@ export function registerArtiToolsAndResources(
         summaryLines.push(`Workbench: ${workbenchUrl}`);
         if (previewUrl !== undefined) {
           summaryLines.push(`Preview: ${previewUrl}`);
+        }
+        if (layoutWarnings.length > 0) {
+          summaryLines.push(
+            "",
+            "Layout warnings:",
+            ...layoutWarnings.map(
+              (w) => `- [${w.code}] ${w.file}:${w.line}:${w.column} — ${w.message}`,
+            ),
+          );
         }
 
         return {
@@ -390,6 +443,7 @@ export function registerArtiToolsAndResources(
             workbenchUrl,
             studioUrl: workbenchUrl,
             ...(previewUrl !== undefined ? { previewUrl } : {}),
+            ...(layoutWarnings.length > 0 ? { warnings: layoutWarnings } : {}),
           },
         };
       }),
