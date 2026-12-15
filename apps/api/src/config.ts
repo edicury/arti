@@ -73,6 +73,26 @@ export const apiConfigSchema = z.object({
 
 export type ApiConfig = z.infer<typeof apiConfigSchema>;
 
+const nonEmpty = (value: string | undefined): string | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+};
+
+const originFromPort = (
+  origin: string | undefined,
+  port: string | undefined,
+): string | undefined => {
+  const explicit = nonEmpty(origin);
+  if (explicit !== undefined) {
+    return explicit;
+  }
+  const explicitPort = nonEmpty(port);
+  return explicitPort !== undefined ? `http://localhost:${explicitPort}` : undefined;
+};
+
 export function parseApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   return apiConfigSchema.parse({
     apiPort: env.API_PORT,
@@ -87,9 +107,9 @@ export function parseApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig 
     artiApiKey: env.ARTI_API_KEY,
     allowRegistration: env.ALLOW_REGISTRATION,
     jwtSecret: env.JWT_SECRET,
-    apiOrigin: env.API_ORIGIN,
-    previewOrigin: env.PREVIEW_ORIGIN,
-    webOrigin: env.WEB_ORIGIN,
+    apiOrigin: originFromPort(env.API_ORIGIN, env.API_PORT),
+    previewOrigin: originFromPort(env.PREVIEW_ORIGIN, env.PREVIEW_PORT),
+    webOrigin: originFromPort(env.WEB_ORIGIN, env.WEB_PORT),
     inspectorUrl: env.INSPECTOR_URL,
     inspectorInternalToken: env.INSPECTOR_INTERNAL_TOKEN,
     nodeEnv: env.NODE_ENV,

@@ -33,10 +33,30 @@ export const inspectorConfigSchema = z.object({
 
 export type InspectorConfig = z.infer<typeof inspectorConfigSchema>;
 
+const nonEmpty = (value: string | undefined): string | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+};
+
+const originFromPort = (
+  origin: string | undefined,
+  port: string | undefined,
+): string | undefined => {
+  const explicit = nonEmpty(origin);
+  if (explicit !== undefined) {
+    return explicit;
+  }
+  const explicitPort = nonEmpty(port);
+  return explicitPort !== undefined ? `http://localhost:${explicitPort}` : undefined;
+};
+
 export function parseInspectorConfig(env: NodeJS.ProcessEnv = process.env): InspectorConfig {
   return inspectorConfigSchema.parse({
     inspectorPort: env.INSPECTOR_PORT,
-    previewOrigin: env.PREVIEW_ORIGIN,
+    previewOrigin: originFromPort(env.PREVIEW_ORIGIN, env.PREVIEW_PORT),
     concurrency: env.INSPECTOR_CONCURRENCY,
     timeoutMs: env.INSPECTOR_TIMEOUT_MS,
     internalToken: env.INSPECTOR_INTERNAL_TOKEN,

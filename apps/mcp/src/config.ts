@@ -78,13 +78,33 @@ export function resolveMcpOrigin(config: McpConfig): string {
   return config.mcpOrigin ?? `http://localhost:${config.mcpPort}`;
 }
 
+const nonEmpty = (value: string | undefined): string | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+};
+
+const originFromPort = (
+  origin: string | undefined,
+  port: string | undefined,
+): string | undefined => {
+  const explicit = nonEmpty(origin);
+  if (explicit !== undefined) {
+    return explicit;
+  }
+  const explicitPort = nonEmpty(port);
+  return explicitPort !== undefined ? `http://localhost:${explicitPort}` : undefined;
+};
+
 export function parseMcpConfig(env: NodeJS.ProcessEnv = process.env): McpConfig {
   return mcpConfigSchema.parse({
     mcpPort: env.MCP_PORT,
     mcpOrigin: env.MCP_ORIGIN,
-    apiOrigin: env.API_ORIGIN ?? env.ARTI_API_URL,
-    webOrigin: env.WEB_ORIGIN,
-    previewOrigin: env.PREVIEW_ORIGIN,
+    apiOrigin: originFromPort(env.API_ORIGIN ?? env.ARTI_API_URL, env.API_PORT),
+    webOrigin: originFromPort(env.WEB_ORIGIN, env.WEB_PORT),
+    previewOrigin: originFromPort(env.PREVIEW_ORIGIN, env.PREVIEW_PORT),
     authMode: env.AUTH_MODE,
     artiApiKey: env.ARTI_API_KEY,
     inspectorUrl: env.INSPECTOR_URL,

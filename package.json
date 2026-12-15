@@ -8,7 +8,7 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "dev": "turbo run dev --concurrency=15",
+    "dev": "sh -c 'set -a; [ -f .env ] && . ./.env; set +a; exec turbo run dev --env-mode=loose --concurrency=15'",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "lint": "biome check .",

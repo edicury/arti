@@ -52,11 +52,31 @@ export const previewConfigSchema = z.object({
 
 export type PreviewConfig = z.infer<typeof previewConfigSchema>;
 
+const nonEmpty = (value: string | undefined): string | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+};
+
+const originFromPort = (
+  origin: string | undefined,
+  port: string | undefined,
+): string | undefined => {
+  const explicit = nonEmpty(origin);
+  if (explicit !== undefined) {
+    return explicit;
+  }
+  const explicitPort = nonEmpty(port);
+  return explicitPort !== undefined ? `http://localhost:${explicitPort}` : undefined;
+};
+
 export function parsePreviewConfig(env: NodeJS.ProcessEnv = process.env): PreviewConfig {
   return previewConfigSchema.parse({
     previewPort: env.PREVIEW_PORT,
-    apiOrigin: env.API_ORIGIN,
-    webOrigin: env.WEB_ORIGIN,
+    apiOrigin: originFromPort(env.API_ORIGIN, env.API_PORT),
+    webOrigin: originFromPort(env.WEB_ORIGIN, env.WEB_PORT),
     jwtSecret: env.JWT_SECRET,
     allowPublicEmbeds: env.ALLOW_PUBLIC_EMBEDS,
     embedFrameAncestors: env.EMBED_FRAME_ANCESTORS,
