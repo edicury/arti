@@ -19,10 +19,10 @@ import { applyOgMetaTags, buildOgMetaTags } from "../features/inspector/og-helpe
 import { apiClient } from "../lib/api-client";
 import { useAuth } from "../lib/auth";
 import {
-  buildStandaloneHtml,
   buildZipBytes,
   downloadBytes,
   downloadDataUrl,
+  fetchRenderedStandaloneHtml,
 } from "../lib/exporter";
 import { type BridgeHostCapabilities, usePreviewBridge } from "../lib/preview-bridge";
 import { useTheme } from "../lib/theme";
@@ -196,15 +196,19 @@ export function ShareViewerPage({ slug }: ShareViewerPageProps) {
   const handleDownloadStandaloneHtml = async (): Promise<void> => {
     const data = shareQuery.data;
     if (data === undefined) return;
+    setExportOpen(false);
     const loaded = await ensureFilesLoaded();
     const entryContent = loaded[data.artifact.entrypoint] ?? Object.values(loaded)[0] ?? "";
-    const html = buildStandaloneHtml({
-      title: data.artifact.title,
-      mimeType: data.artifact.mimeType,
-      content: entryContent,
+    const html = await fetchRenderedStandaloneHtml({
+      previewUrl: previewSrc,
+      theme,
+      fallback: {
+        title: data.artifact.title,
+        mimeType: data.artifact.mimeType,
+        content: entryContent,
+      },
     });
     downloadBytes(html, `${slug}-v${data.version.versionNumber}.html`, "text/html;charset=utf-8");
-    setExportOpen(false);
   };
 
   if (shareQuery.isLoading) {

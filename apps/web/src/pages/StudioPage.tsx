@@ -42,10 +42,10 @@ import { useArtifactStream } from "../features/streaming/useArtifactStream";
 import { ApiClientError, apiClient } from "../lib/api-client";
 import { useAuth } from "../lib/auth";
 import {
-  buildStandaloneHtml,
   buildZipBytes,
   downloadBytes,
   downloadDataUrl,
+  fetchRenderedStandaloneHtml,
 } from "../lib/exporter";
 import {
   type BridgeHostCapabilities,
@@ -844,19 +844,24 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
                 <button
                   type="button"
                   onClick={() => {
+                    setExportMenuOpen(false);
                     const entryContent =
                       draftFiles[artifact.entrypoint] ?? Object.values(draftFiles)[0] ?? "";
-                    const html = buildStandaloneHtml({
-                      title: artifact.title,
-                      mimeType: artifact.mimeType,
-                      content: entryContent,
+                    void fetchRenderedStandaloneHtml({
+                      previewUrl: iframeSrc,
+                      theme,
+                      fallback: {
+                        title: artifact.title,
+                        mimeType: artifact.mimeType,
+                        content: entryContent,
+                      },
+                    }).then((html) => {
+                      downloadBytes(
+                        html,
+                        `${safeSlugName(artifact.title)}-v${activeVersion}.html`,
+                        "text/html;charset=utf-8",
+                      );
                     });
-                    downloadBytes(
-                      html,
-                      `${safeSlugName(artifact.title)}-v${activeVersion}.html`,
-                      "text/html;charset=utf-8",
-                    );
-                    setExportMenuOpen(false);
                   }}
                   className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
                 >

@@ -148,6 +148,43 @@ ${content}
 </html>`;
 }
 
+export function stripNoncesForStandaloneHtml(html: string): string {
+  return html.replace(/(<script\b[^>]*?)\s+nonce="[^"]*"/gi, "$1");
+}
+
+export interface FetchRenderedStandaloneHtmlOptions {
+  readonly previewUrl: string | null;
+  readonly theme?: "light" | "dark";
+  readonly fallback: BuildStandaloneHtmlOptions;
+}
+
+export async function fetchRenderedStandaloneHtml(
+  opts: FetchRenderedStandaloneHtmlOptions,
+): Promise<string> {
+  const { previewUrl, theme, fallback } = opts;
+  if (fallback.mimeType === "text/html" || fallback.mimeType === "image/svg+xml") {
+    return buildStandaloneHtml(fallback);
+  }
+  if (previewUrl) {
+    try {
+      const url = new URL(previewUrl, window.location.origin);
+      if (theme && !url.searchParams.has("theme")) {
+        url.searchParams.set("theme", theme);
+      }
+      const res = await fetch(url.toString(), { method: "GET", mode: "cors" });
+      if (res.ok) {
+        const html = await res.text();
+        if (/<!doctype\s+html|<html[\s>]/i.test(html)) {
+          return stripNoncesForStandaloneHtml(html);
+        }
+      }
+    } catch {
+      // Fall back to static wrapper if preview fetch fails
+    }
+  }
+  return buildStandaloneHtml(fallback);
+}
+
 export function downloadBytes(
   bytes: Uint8Array | string,
   filename: string,

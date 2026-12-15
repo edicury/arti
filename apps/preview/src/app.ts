@@ -111,9 +111,24 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
   const startedAtMs = Date.now();
   const metrics = new MetricsRegistry();
 
+  const normalizedWebOrigin = config.webOrigin.replace(/\/+$/, "");
+
   app.use("*", async (c, next) => {
+    const reqOrigin = c.req.header("Origin");
+    const isAllowedExportOrigin = reqOrigin !== undefined && reqOrigin === normalizedWebOrigin;
+    if (c.req.method === "OPTIONS" && isAllowedExportOrigin) {
+      c.header("Access-Control-Allow-Origin", normalizedWebOrigin);
+      c.header("Access-Control-Allow-Methods", "GET, OPTIONS");
+      c.header("Access-Control-Allow-Headers", "X-Preview-Token");
+      c.header("Vary", "Origin");
+      return c.body(null, 204);
+    }
     const start = Date.now();
     await next();
+    if (isAllowedExportOrigin && (c.req.path.startsWith("/p/") || c.req.path.startsWith("/s/"))) {
+      c.header("Access-Control-Allow-Origin", normalizedWebOrigin);
+      c.header("Vary", "Origin");
+    }
     const durationMs = Date.now() - start;
     metrics.incCounter(
       "arti_http_requests_total",
