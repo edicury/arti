@@ -80,9 +80,12 @@ Use Tailwind semantic utilities (`bg-background`, `text-foreground`, `bg-card`, 
 Artifacts render on an isolated preview origin with strict security headers:
 
 - **CSP directives:**
-  - `default-src 'none'`, `base-uri 'none'`, `form-action 'none'`, `object-src 'none'`
-  - `connect-src 'none'` for `application/vnd.arti.react`, `text/mdx`, and `application/vnd.arti.vega-lite` — **outbound `fetch()` / `XMLHttpRequest` / `WebSocket` calls are blocked**. Embed sample data or accept local user input instead.
-  - `script-src`: nonce-gated inline shell + `'self'`, `https://esm.sh`, `https://cdn.jsdelivr.net`, `blob:` (for React/MDX).
+  - `default-src 'none'`, `form-action 'none'`, `object-src 'none'`, `base-uri 'none'` (`base-uri 'self'` for `text/html` so relative VFS `<script src="app.js">` and `<link href="styles.css">` resolve via `<base>`).
+  - `connect-src 'none'` for `application/vnd.arti.react`, `text/mdx`, `text/html`, and `application/vnd.arti.vega-lite` — **outbound `fetch()` / `XMLHttpRequest` / `WebSocket` calls are blocked**. Embed sample data or accept local user input instead.
+  - `script-src`:
+    - `text/html`: `'self' 'unsafe-inline' blob: https://esm.sh https://cdn.jsdelivr.net` — **full inline `<script>`, `<script type="module">`, inline `onclick="..."` handlers, local VFS scripts, and CDN libraries (`jsdelivr` / `esm.sh`) are supported** (no need for CSS-only radio-button hacks).
+    - React/MDX: nonce-gated inline shell + `'self'`, `https://esm.sh`, `https://cdn.jsdelivr.net`, `blob:`.
+    - All other renderers (Markdown, SVG, Mermaid, CSV, JSON, Slides): strict per-request `'nonce-...'`.
   - `style-src 'self' 'unsafe-inline'`, `img-src 'self' data: blob: https:`, `font-src 'self' data: https:`.
 - **Other security headers:** `Permissions-Policy: camera=(), microphone=(), geolocation=()`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`.
 - **Iframe sandbox:** `allow-scripts allow-forms allow-downloads` (never `allow-same-origin` when sharing a registrable domain).

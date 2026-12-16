@@ -24,26 +24,34 @@ export function generateNonce(): string {
 }
 
 export function buildCspHeader(mimeType: ArtifactMimeType, opts: BuildCspOptions): string {
-  const scriptSources = [`'nonce-${opts.nonce}'`];
   const isReactOrMdx = mimeType === "application/vnd.arti.react" || mimeType === "text/mdx";
   const isVegaLite = mimeType === "application/vnd.arti.vega-lite";
+  const isHtml = mimeType === "text/html";
 
-  if (isReactOrMdx) {
+  const scriptSources: string[] = [];
+  if (isHtml) {
     const cdnOrigin = normalizeCspOrigin(opts.cdnBaseUrl, "https://esm.sh");
-    scriptSources.push("'self'", cdnOrigin);
+    scriptSources.push("'self'", "'unsafe-inline'", "blob:", cdnOrigin);
     if (cdnOrigin !== "https://cdn.jsdelivr.net") {
       scriptSources.push("https://cdn.jsdelivr.net");
     }
-    scriptSources.push("blob:");
-  } else if (mimeType === "text/vnd.mermaid" || isVegaLite) {
-    scriptSources.push("https://cdn.jsdelivr.net");
-  } else if (mimeType === "text/html") {
-    scriptSources.push("'self'");
+  } else {
+    scriptSources.push(`'nonce-${opts.nonce}'`);
+    if (isReactOrMdx) {
+      const cdnOrigin = normalizeCspOrigin(opts.cdnBaseUrl, "https://esm.sh");
+      scriptSources.push("'self'", cdnOrigin);
+      if (cdnOrigin !== "https://cdn.jsdelivr.net") {
+        scriptSources.push("https://cdn.jsdelivr.net");
+      }
+      scriptSources.push("blob:");
+    } else if (mimeType === "text/vnd.mermaid" || isVegaLite) {
+      scriptSources.push("https://cdn.jsdelivr.net");
+    }
   }
 
   const directives = [
     "default-src 'none'",
-    "base-uri 'none'",
+    isHtml ? "base-uri 'self'" : "base-uri 'none'",
     "form-action 'none'",
     "object-src 'none'",
     `frame-ancestors ${opts.frameAncestors}`,
@@ -53,7 +61,7 @@ export function buildCspHeader(mimeType: ArtifactMimeType, opts: BuildCspOptions
     "font-src 'self' data: https:",
   ];
 
-  if (isReactOrMdx || isVegaLite) {
+  if (isReactOrMdx || isVegaLite || isHtml) {
     directives.push("connect-src 'none'");
   }
 

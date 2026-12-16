@@ -62,7 +62,7 @@ Pick the simplest MIME type that cleanly satisfies the user's goal:
 | MIME Type | Default Entry | Use When |
 |---|---|---|
 | `application/vnd.arti.react` | `App.tsx` | Interactive apps, dashboards, calculators, forms, multi-file React 19 + Tailwind v4 UIs |
-| `text/html` | `index.html` | Self-contained HTML/CSS/JS pages, canvas sketches, or custom DOM demos |
+| `text/html` | `index.html` | Self-contained HTML/CSS/JS pages with full inline `<script>`, `onclick` handlers, relative VFS `<script src="...">`, and CDN scripts (`https://cdn.jsdelivr.net`, `https://esm.sh`) |
 | `image/svg+xml` | `diagram.svg` | Crisp vector illustrations, icons, badges, or custom geometric diagrams |
 | `text/vnd.mermaid` | `diagram.mmd` | Flowcharts, sequence diagrams, ERDs, Gantt charts, state machines |
 | `text/markdown` | `README.md` | Structured prose, reports, specs, or documentation with tables/code blocks |

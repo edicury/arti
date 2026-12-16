@@ -123,17 +123,21 @@ describe("apps/preview", () => {
 
       const htmlCsp = buildCspHeader("text/html", { nonce: n1, frameAncestors: TEST_WEB_ORIGIN });
       expect(htmlCsp).toContain("default-src 'none'");
-      expect(htmlCsp).toContain("base-uri 'none'");
+      expect(htmlCsp).toContain("base-uri 'self'");
       expect(htmlCsp).toContain("form-action 'none'");
       expect(htmlCsp).toContain("object-src 'none'");
+      expect(htmlCsp).toContain("connect-src 'none'");
       expect(htmlCsp).toContain(`frame-ancestors ${TEST_WEB_ORIGIN}`);
-      expect(htmlCsp).toContain(`'nonce-${n1}'`);
-      expect(htmlCsp).not.toContain("https://cdn.jsdelivr.net");
+      expect(htmlCsp).toContain(
+        "script-src 'self' 'unsafe-inline' blob: https://esm.sh https://cdn.jsdelivr.net",
+      );
+      expect(htmlCsp).not.toContain(`'nonce-${n1}'`);
 
       const mermaidCsp = buildCspHeader("text/vnd.mermaid", {
         nonce: n2,
         frameAncestors: TEST_WEB_ORIGIN,
       });
+      expect(mermaidCsp).toContain("base-uri 'none'");
       expect(mermaidCsp).toContain("https://cdn.jsdelivr.net");
       expect(mermaidCsp).toContain(`'nonce-${n2}'`);
     });
@@ -143,9 +147,9 @@ describe("apps/preview", () => {
         artifactId: "art_csp_1",
         versionNumber: 1,
         title: "CSP Test",
-        mimeType: "text/html",
-        entrypoint: "index.html",
-        content: "<h1>Hello Preview</h1>",
+        mimeType: "text/markdown",
+        entrypoint: "README.md",
+        content: "# Hello Preview",
       };
 
       const app = createPreviewApp({
