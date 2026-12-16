@@ -26,6 +26,7 @@ interface McpSessionEntry {
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 const BEARER_HEADER_RE = /^Bearer\s+(\S+)$/i;
 const MCP_VERSION = "0.1.0";
+const VERIFIED_TOKEN_CACHE_TTL_MS = 30_000;
 
 function isAuthorizedMetricsRequest(
   authHeader: string | undefined,
@@ -144,8 +145,45 @@ export function createMcpApp(deps: CreateMcpAppDeps): Hono {
   const { config, fetchFn } = deps;
   const app = new Hono();
   const sessions = new Map<string, McpSessionEntry>();
+  const verifiedTokenCache = new Map<string, number>();
   const startedAtMs = Date.now();
   const metrics = new MetricsRegistry();
+  const effectiveFetch: FetchFn = fetchFn ?? globalThis.fetch;
+
+  async function verifyBearerTokenWithApi(
+    authHeader: string,
+  ): Promise<"valid" | "invalid" | "unavailable"> {
+    const cacheKey = createHash("sha256").update(authHeader).digest("hex");
+    const nowMs = Date.now();
+    const cachedUntil = verifiedTokenCache.get(cacheKey);
+    if (cachedUntil !== undefined && cachedUntil > nowMs) {
+      return "valid";
+    }
+    if (cachedUntil !== undefined) {
+      verifiedTokenCache.delete(cacheKey);
+    }
+
+    const baseOrigin = config.apiOrigin.replace(/\/+$/, "");
+    try {
+      const response = await effectiveFetch(`${baseOrigin}/v1/auth/me`, {
+        method: "GET",
+        headers: {
+          Authorization: authHeader,
+          Accept: "application/json",
+        },
+      });
+      if (response.status === 401) {
+        return "invalid";
+      }
+      if (response.ok) {
+        verifiedTokenCache.set(cacheKey, nowMs + VERIFIED_TOKEN_CACHE_TTL_MS);
+        return "valid";
+      }
+      return "unavailable";
+    } catch {
+      return "unavailable";
+    }
+  }
 
   app.use("*", async (c, next) => {
     const start = Date.now();
@@ -198,16 +236,19 @@ export function createMcpApp(deps: CreateMcpAppDeps): Hono {
     });
   });
 
+  const protectedResourceMetadata = () => ({
+    resource: `${resolveMcpOrigin(config)}/mcp`,
+    authorization_servers: [config.apiOrigin],
+    scopes_supported: [...API_SCOPES],
+    bearer_methods_supported: ["header"],
+  });
+
   app.get("/.well-known/oauth-protected-resource", (c) => {
-    return c.json(
-      {
-        resource: `${resolveMcpOrigin(config)}/mcp`,
-        authorization_servers: [config.apiOrigin],
-        scopes_supported: [...API_SCOPES],
-        bearer_methods_supported: ["header"],
-      },
-      200,
-    );
+    return c.json(protectedResourceMetadata(), 200);
+  });
+
+  app.get("/.well-known/oauth-protected-resource/mcp", (c) => {
+    return c.json(protectedResourceMetadata(), 200);
   });
 
   app.all("/mcp", async (c) => {
@@ -225,21 +266,40 @@ export function createMcpApp(deps: CreateMcpAppDeps): Hono {
     }
 
     const authHeader = c.req.header("Authorization");
-    if (config.authMode === "multi-user" && !hasValidBearerHeader(authHeader)) {
-      const resourceMetadataUrl = `${config.apiOrigin}/.well-known/oauth-protected-resource`;
-      c.header(
-        "WWW-Authenticate",
-        `Bearer resource_metadata="${resourceMetadataUrl}", scope="artifacts:read artifacts:write"`,
-      );
-      return c.json(
-        {
-          error: {
-            code: "UNAUTHORIZED",
-            message: "Bearer token required",
+    if (config.authMode === "multi-user") {
+      const resourceMetadataUrl = `${resolveMcpOrigin(config)}/.well-known/oauth-protected-resource`;
+      if (!hasValidBearerHeader(authHeader)) {
+        c.header(
+          "WWW-Authenticate",
+          `Bearer resource_metadata="${resourceMetadataUrl}", scope="artifacts:read artifacts:write"`,
+        );
+        return c.json(
+          {
+            error: {
+              code: "UNAUTHORIZED",
+              message: "Bearer token required",
+            },
           },
-        },
-        401,
-      );
+          401,
+        );
+      }
+
+      const tokenStatus = await verifyBearerTokenWithApi(authHeader as string);
+      if (tokenStatus === "invalid") {
+        c.header(
+          "WWW-Authenticate",
+          `Bearer resource_metadata="${resourceMetadataUrl}", error="invalid_token", error_description="Access token is invalid or expired", scope="artifacts:read artifacts:write"`,
+        );
+        return c.json(
+          {
+            error: {
+              code: "UNAUTHORIZED",
+              message: "Invalid or expired Bearer token",
+            },
+          },
+          401,
+        );
+      }
     }
 
     const method = c.req.method.toUpperCase();

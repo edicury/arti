@@ -6,7 +6,7 @@ import {
 } from "@arti/shared";
 import { createRoute, type OpenAPIHono } from "@hono/zod-openapi";
 import type { Context } from "hono";
-import type { OAuthService } from "../auth/oauth-service.js";
+import { type OAuthService, OAuthTokenError } from "../auth/oauth-service.js";
 import type { ApiConfig } from "../config.js";
 import { badRequest, unauthorized } from "../errors.js";
 import type { ApiEnv } from "../middleware/auth.js";
@@ -40,6 +40,26 @@ function normalizeRequestedScope(rawScope: string | undefined): string {
     }
   }
   return [...new Set(tokens)].join(" ");
+}
+
+function extractBasicAuthClientId(authHeader: string | undefined): string | undefined {
+  if (authHeader === undefined) {
+    return undefined;
+  }
+  const match = /^Basic\s+(\S+)$/i.exec(authHeader.trim());
+  const encoded = match?.[1];
+  if (encoded === undefined || encoded.length === 0) {
+    return undefined;
+  }
+  try {
+    const decoded = Buffer.from(encoded, "base64").toString("utf8");
+    const colonIdx = decoded.indexOf(":");
+    const rawId = colonIdx >= 0 ? decoded.slice(0, colonIdx) : decoded;
+    const trimmed = decodeURIComponent(rawId).trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 async function parseFormOrJsonBody(c: Context<ApiEnv>): Promise<Record<string, string>> {
@@ -263,34 +283,67 @@ export function registerOAuthRoutes(app: OpenAPIHono<ApiEnv>, deps: OAuthRouteDe
   });
 
   app.post("/oauth/token", async (c) => {
-    const body = await parseFormOrJsonBody(c);
-    const grantType = body.grant_type ?? "";
-
     c.header("Cache-Control", "no-store");
     c.header("Pragma", "no-cache");
 
-    if (grantType === "authorization_code") {
-      const resource =
-        body.resource !== undefined && body.resource.length > 0 ? body.resource : undefined;
-      const tokens = await oauthService.exchangeCodeForTokens({
-        code: body.code ?? "",
-        clientId: body.client_id ?? "",
-        redirectUri: body.redirect_uri ?? "",
-        codeVerifier: body.code_verifier ?? "",
-        resource,
-      });
-      return c.json(tokens, 200);
+    let body: Record<string, string>;
+    try {
+      body = await parseFormOrJsonBody(c);
+    } catch (err) {
+      return c.json(
+        {
+          error: "invalid_request",
+          error_description: err instanceof Error ? err.message : "Invalid token request body",
+        },
+        400,
+      );
     }
 
-    if (grantType === "refresh_token") {
-      const tokens = await oauthService.refreshOAuthToken({
-        refreshToken: body.refresh_token ?? "",
-        clientId: body.client_id ?? "",
-      });
-      return c.json(tokens, 200);
-    }
+    const grantType = body.grant_type ?? "";
+    const clientId =
+      body.client_id?.trim() || extractBasicAuthClientId(c.req.header("Authorization"));
 
-    throw badRequest(`Unsupported grant_type: ${grantType}`);
+    try {
+      if (grantType === "authorization_code") {
+        const resource =
+          body.resource !== undefined && body.resource.length > 0 ? body.resource : undefined;
+        const tokens = await oauthService.exchangeCodeForTokens({
+          code: body.code ?? "",
+          clientId: clientId ?? "",
+          redirectUri: body.redirect_uri ?? "",
+          codeVerifier: body.code_verifier ?? "",
+          resource,
+        });
+        return c.json(tokens, 200);
+      }
+
+      if (grantType === "refresh_token") {
+        const tokens = await oauthService.refreshOAuthToken({
+          refreshToken: body.refresh_token ?? "",
+          ...(clientId !== undefined ? { clientId } : {}),
+        });
+        return c.json(tokens, 200);
+      }
+
+      return c.json(
+        {
+          error: "unsupported_grant_type",
+          error_description: `Unsupported grant_type: ${grantType}`,
+        },
+        400,
+      );
+    } catch (err) {
+      if (err instanceof OAuthTokenError) {
+        return c.json(
+          {
+            error: err.oauthError,
+            error_description: err.message,
+          },
+          err.status,
+        );
+      }
+      throw err;
+    }
   });
 
   app.post("/oauth/revoke", async (c) => {

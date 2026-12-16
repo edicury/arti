@@ -10,13 +10,32 @@ import {
 } from "@arti/shared";
 import { and, eq, isNull } from "drizzle-orm";
 import type { ApiConfig } from "../config.js";
-import { badRequest, unauthorized } from "../errors.js";
+import { badRequest } from "../errors.js";
 import { sha256Token, timingSafeEqualStr } from "./password.js";
 
 const AUTH_CODE_TTL_MS = 10 * 60 * 1000;
 const ACCESS_TOKEN_TTL_SECONDS = 3600;
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const REFRESH_ROTATION_GRACE_MS = 15 * 1000;
 const CIMD_CACHE_TTL_MS = 60 * 60 * 1000;
+
+export type OAuthTokenErrorCode =
+  | "invalid_request"
+  | "invalid_client"
+  | "invalid_grant"
+  | "unsupported_grant_type";
+
+export class OAuthTokenError extends Error {
+  readonly oauthError: OAuthTokenErrorCode;
+  readonly status: 400 | 401;
+
+  constructor(oauthError: OAuthTokenErrorCode, description: string, status: 400 | 401 = 400) {
+    super(description);
+    this.name = "OAuthTokenError";
+    this.oauthError = oauthError;
+    this.status = status;
+  }
+}
 
 const SUPPORTED_GRANT_TYPES = ["authorization_code", "refresh_token"] as const;
 const VALID_GRANT_TYPE_SET: ReadonlySet<string> = new Set(SUPPORTED_GRANT_TYPES);
@@ -45,6 +64,7 @@ export interface AuthorizationServerMetadata {
   readonly revocation_endpoint: string;
   readonly response_types_supported: readonly ["code"];
   readonly grant_types_supported: readonly ["authorization_code", "refresh_token"];
+  readonly token_endpoint_auth_methods_supported: readonly ["none"];
   readonly code_challenge_methods_supported: readonly ["S256"];
   readonly scopes_supported: readonly ApiScope[];
   readonly client_id_metadata_document_supported: true;
@@ -87,7 +107,7 @@ export interface ExchangeCodeForTokensInput {
 
 export interface RefreshOAuthTokenInput {
   readonly refreshToken: string;
-  readonly clientId: string;
+  readonly clientId?: string | undefined;
 }
 
 export interface RevokeTokenInput {
@@ -291,11 +311,27 @@ export class OAuthService {
   private readonly db: ArtiDb;
   private readonly config: ApiConfig;
   private readonly fetchFn: OAuthFetchFn;
+  private readonly rotatedRefreshCache = new Map<
+    string,
+    {
+      readonly clientId: string;
+      readonly response: OAuthTokenResponse;
+      readonly expiresAtMs: number;
+    }
+  >();
 
   constructor(deps: OAuthServiceDeps) {
     this.db = deps.db;
     this.config = deps.config;
     this.fetchFn = deps.fetchFn ?? globalThis.fetch;
+  }
+
+  private pruneRotatedRefreshCache(nowMs: number): void {
+    for (const [key, entry] of this.rotatedRefreshCache.entries()) {
+      if (entry.expiresAtMs <= nowMs) {
+        this.rotatedRefreshCache.delete(key);
+      }
+    }
   }
 
   getProtectedResourceMetadata(): ProtectedResourceMetadata {
@@ -318,6 +354,7 @@ export class OAuthService {
       revocation_endpoint: `${origin}/oauth/revoke`,
       response_types_supported: ["code"],
       grant_types_supported: ["authorization_code", "refresh_token"],
+      token_endpoint_auth_methods_supported: ["none"],
       code_challenge_methods_supported: ["S256"],
       scopes_supported: [...ALL_API_SCOPES],
       client_id_metadata_document_supported: true,
@@ -570,7 +607,10 @@ export class OAuthService {
 
   async exchangeCodeForTokens(input: ExchangeCodeForTokensInput): Promise<OAuthTokenResponse> {
     if (input.code.length === 0 || input.codeVerifier.length === 0) {
-      throw badRequest("Authorization code and code_verifier are required");
+      throw new OAuthTokenError(
+        "invalid_request",
+        "Authorization code and code_verifier are required",
+      );
     }
 
     const codeHash = sha256Token(input.code);
@@ -582,34 +622,34 @@ export class OAuthService {
 
     const authCode = rows[0];
     if (authCode === undefined) {
-      throw unauthorized("Invalid authorization code");
+      throw new OAuthTokenError("invalid_grant", "Invalid authorization code");
     }
 
     if (authCode.consumedAt !== null) {
-      throw unauthorized("Authorization code has already been used");
+      throw new OAuthTokenError("invalid_grant", "Authorization code has already been used");
     }
 
     if (authCode.expiresAt.getTime() <= Date.now()) {
-      throw unauthorized("Authorization code has expired");
+      throw new OAuthTokenError("invalid_grant", "Authorization code has expired");
     }
 
     if (authCode.clientId !== input.clientId) {
-      throw unauthorized("client_id does not match authorization code");
+      throw new OAuthTokenError("invalid_client", "client_id does not match authorization code");
     }
 
     if (authCode.redirectUri !== input.redirectUri) {
-      throw badRequest("redirect_uri does not match authorization code");
+      throw new OAuthTokenError("invalid_grant", "redirect_uri does not match authorization code");
     }
 
     const expectedResource = authCode.resource;
     const providedResource = input.resource !== undefined ? normalizeOrigin(input.resource) : null;
     if (expectedResource !== providedResource) {
-      throw badRequest("resource does not match authorization code");
+      throw new OAuthTokenError("invalid_grant", "resource does not match authorization code");
     }
 
     const computedChallenge = computePkceS256Challenge(input.codeVerifier);
     if (!timingSafeEqualStr(computedChallenge, authCode.codeChallenge)) {
-      throw unauthorized("Invalid PKCE code_verifier");
+      throw new OAuthTokenError("invalid_grant", "Invalid PKCE code_verifier");
     }
 
     const consumed = await this.db
@@ -619,7 +659,7 @@ export class OAuthService {
       .returning({ codeHash: oauthAuthCodes.codeHash });
 
     if (consumed[0] === undefined) {
-      throw unauthorized("Authorization code has already been used");
+      throw new OAuthTokenError("invalid_grant", "Authorization code has already been used");
     }
 
     return this.issueTokenPair({
@@ -633,10 +673,22 @@ export class OAuthService {
 
   async refreshOAuthToken(input: RefreshOAuthTokenInput): Promise<OAuthTokenResponse> {
     if (input.refreshToken.length === 0) {
-      throw unauthorized("refresh_token is required");
+      throw new OAuthTokenError("invalid_request", "refresh_token is required");
     }
 
+    const providedClientId = input.clientId?.trim() ?? "";
     const tokenHash = sha256Token(input.refreshToken);
+    const nowMs = Date.now();
+    this.pruneRotatedRefreshCache(nowMs);
+
+    const cached = this.rotatedRefreshCache.get(tokenHash);
+    if (cached !== undefined && cached.expiresAtMs > nowMs) {
+      if (providedClientId.length > 0 && cached.clientId !== providedClientId) {
+        throw new OAuthTokenError("invalid_client", "client_id does not match refresh token");
+      }
+      return cached.response;
+    }
+
     const rows = await this.db
       .select()
       .from(oauthTokens)
@@ -645,33 +697,50 @@ export class OAuthService {
 
     const row = rows[0];
     if (row === undefined) {
-      throw unauthorized("Invalid refresh token");
+      throw new OAuthTokenError("invalid_grant", "Invalid refresh token");
     }
 
-    if (row.clientId !== input.clientId) {
-      throw unauthorized("client_id does not match refresh token");
+    if (providedClientId.length > 0 && row.clientId !== providedClientId) {
+      throw new OAuthTokenError("invalid_client", "client_id does not match refresh token");
     }
 
     if (row.revokedAt !== null) {
-      throw unauthorized("Refresh token has been revoked");
+      throw new OAuthTokenError("invalid_grant", "Refresh token has been revoked");
     }
 
-    if (row.expiresAt.getTime() <= Date.now()) {
-      throw unauthorized("Refresh token has expired");
+    if (row.expiresAt.getTime() <= nowMs) {
+      throw new OAuthTokenError("invalid_grant", "Refresh token has expired");
     }
 
-    await this.db
+    const revoked = await this.db
       .update(oauthTokens)
       .set({ revokedAt: new Date() })
-      .where(eq(oauthTokens.id, row.id));
+      .where(and(eq(oauthTokens.id, row.id), isNull(oauthTokens.revokedAt)))
+      .returning({ id: oauthTokens.id });
 
-    return this.issueTokenPair({
+    if (revoked[0] === undefined) {
+      const racedCached = this.rotatedRefreshCache.get(tokenHash);
+      if (racedCached !== undefined && racedCached.expiresAtMs > Date.now()) {
+        return racedCached.response;
+      }
+      throw new OAuthTokenError("invalid_grant", "Refresh token has already been rotated");
+    }
+
+    const response = await this.issueTokenPair({
       clientId: row.clientId,
       userId: row.userId,
       workspaceId: row.workspaceId,
       scope: row.scope,
       resource: row.resource,
     });
+
+    this.rotatedRefreshCache.set(tokenHash, {
+      clientId: row.clientId,
+      response,
+      expiresAtMs: Date.now() + REFRESH_ROTATION_GRACE_MS,
+    });
+
+    return response;
   }
 
   async revokeToken(input: RevokeTokenInput): Promise<void> {
@@ -711,8 +780,10 @@ export class OAuthService {
       return null;
     }
 
-    const expectedResource = normalizeOrigin(this.config.apiOrigin);
-    if (row.resource !== null && normalizeOrigin(row.resource) !== expectedResource) {
+    const apiOrigin = normalizeOrigin(this.config.apiOrigin);
+    const mcpOrigin = normalizeOrigin(this.config.mcpOrigin);
+    const allowedResources = new Set([apiOrigin, mcpOrigin, `${mcpOrigin}/mcp`]);
+    if (row.resource !== null && !allowedResources.has(normalizeOrigin(row.resource))) {
       return null;
     }
 

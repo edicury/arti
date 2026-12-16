@@ -115,6 +115,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 function createMockFetch(options?: {
   readonly validateFails?: boolean;
   readonly inspectorScreenshotBase64?: string;
+  readonly rejectBearerTokens?: readonly string[];
 }): {
   readonly fetchFn: FetchFn;
   readonly calls: RecordedCall[];
@@ -139,6 +140,27 @@ function createMockFetch(options?: {
 
     const parsedUrl = new URL(url);
     const pathname = parsedUrl.pathname;
+
+    if (method === "GET" && pathname === "/v1/auth/me") {
+      const token = authorization?.replace(/^Bearer\s+/i, "").trim() ?? "";
+      if (options?.rejectBearerTokens?.includes(token)) {
+        return jsonResponse(
+          { error: { code: "UNAUTHORIZED", message: "Invalid or expired OAuth access token" } },
+          401,
+        );
+      }
+      return jsonResponse({
+        mode: "multi-user",
+        user: {
+          id: "usr_01HZX8K3J5M7N9P2Q4R6S8T0US",
+          email: "test@example.com",
+          name: "Test User",
+          workspaceId: "wks_test",
+          createdAt: NOW,
+        },
+        scopes: ["artifacts:read", "artifacts:write"],
+      });
+    }
 
     if (method === "POST" && pathname === "/v1/artifacts") {
       const payload = (body ?? {}) as { readonly folderId?: string | null };
@@ -512,9 +534,14 @@ describe("@arti/mcp Streamable HTTP server", () => {
   });
 
   it("enforces OAuth 2.1 Bearer auth with RFC 9728 WWW-Authenticate challenge in multi-user mode", async () => {
-    const { fetchFn, calls } = createMockFetch();
+    const { fetchFn, calls } = createMockFetch({
+      rejectBearerTokens: ["expired_oauth_token_xyz"],
+    });
     const config = makeConfig({ authMode: "multi-user" });
     const app = createMcpApp({ config, fetchFn });
+
+    const suffixedMetaRes = await app.request("/.well-known/oauth-protected-resource/mcp");
+    expect(suffixedMetaRes.status).toBe(200);
 
     const unauth = await mcpPost(app, {
       jsonrpc: "2.0",
@@ -529,7 +556,29 @@ describe("@arti/mcp Streamable HTTP server", () => {
     expect(unauth.response.status).toBe(401);
     const wwwAuth = unauth.response.headers.get("www-authenticate");
     expect(wwwAuth).toContain(
-      'Bearer resource_metadata="http://localhost:4000/.well-known/oauth-protected-resource"',
+      'Bearer resource_metadata="http://localhost:4002/.well-known/oauth-protected-resource"',
+    );
+
+    // Expired/rejected Bearer token must return 401 + error="invalid_token" so MCP clients trigger refresh_token
+    const expiredRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "client", version: "1.0.0" },
+        },
+      },
+      { Authorization: "Bearer expired_oauth_token_xyz" },
+    );
+    expect(expiredRes.response.status).toBe(401);
+    const expiredWwwAuth = expiredRes.response.headers.get("www-authenticate");
+    expect(expiredWwwAuth).toContain('error="invalid_token"');
+    expect(expiredWwwAuth).toContain(
+      'resource_metadata="http://localhost:4002/.well-known/oauth-protected-resource"',
     );
 
     const authHeaders = { Authorization: "Bearer arti_sk_test_token_123" };

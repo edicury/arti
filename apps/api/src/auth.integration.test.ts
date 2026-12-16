@@ -625,7 +625,12 @@ describe("Phase 03 Auth, API Keys, and OAuth 2.1 integration", () => {
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: wrongVerifierBody.toString(),
       });
-      expect(wrongTokenRes.status).toBe(401);
+      expect(wrongTokenRes.status).toBe(400);
+      const wrongTokenErr = (await wrongTokenRes.json()) as {
+        readonly error: string;
+        readonly error_description?: string;
+      };
+      expect(wrongTokenErr.error).toBe("invalid_grant");
 
       // Exchange code with valid PKCE verifier (form-urlencoded)
       const tokenBody = new URLSearchParams({
@@ -673,6 +678,142 @@ describe("Phase 03 Auth, API Keys, and OAuth 2.1 integration", () => {
         headers: { Authorization: `Bearer ${tokens.access_token}` },
       });
       expect(afterRevokeRes.status).toBe(401);
+    });
+
+    it("rotates OAuth refresh tokens with optional/Basic client_id, grace window, RFC 6749 errors, and MCP resource", async () => {
+      const { app } = await createTestHarness({
+        configOverrides: { authMode: "multi-user" },
+      });
+
+      const regRes = await app.request(
+        jsonRequest("/v1/auth/register", {
+          method: "POST",
+          body: {
+            email: "refresh@example.com",
+            name: "Refresh User",
+            password: "oauth-password-123",
+          },
+        }),
+      );
+      const regBody = (await regRes.json()) as AuthSessionResponse;
+
+      const dcrRes = await app.request(
+        jsonRequest("/oauth/register", {
+          method: "POST",
+          body: {
+            client_name: "MCP Refresh Client",
+            redirect_uris: ["http://localhost:9999/cb"],
+            grant_types: ["authorization_code", "refresh_token"],
+          },
+        }),
+      );
+      const dcr = (await dcrRes.json()) as { readonly client_id: string };
+
+      const codeVerifier = "refresh-pkce-verifier-string-0123456789abcdef";
+      const codeChallenge = createHash("sha256").update(codeVerifier).digest("base64url");
+      const mcpResource = "http://localhost:4002/mcp";
+
+      const approveRes = await app.request(
+        jsonRequest("/oauth/authorize", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${regBody.accessToken}` },
+          body: {
+            response_type: "code",
+            client_id: dcr.client_id,
+            redirect_uri: "http://localhost:9999/cb",
+            scope: "artifacts:read artifacts:write",
+            resource: mcpResource,
+            code_challenge: codeChallenge,
+            code_challenge_method: "S256",
+          },
+        }),
+      );
+      expect(approveRes.status).toBe(200);
+      const approved = (await approveRes.json()) as { readonly code: string };
+
+      const tokenRes = await app.request("/oauth/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: approved.code,
+          client_id: dcr.client_id,
+          redirect_uri: "http://localhost:9999/cb",
+          resource: mcpResource,
+          code_verifier: codeVerifier,
+        }).toString(),
+      });
+      expect(tokenRes.status).toBe(200);
+      const tokens1 = (await tokenRes.json()) as OAuthTokenResponse;
+      const refresh1 = tokens1.refresh_token ?? "";
+      expect(refresh1.length).toBeGreaterThan(0);
+
+      // Token bound to MCP resource (http://localhost:4002/mcp) works on /v1/auth/me and /v1/artifacts
+      const meRes = await app.request("/v1/auth/me", {
+        headers: { Authorization: `Bearer ${tokens1.access_token}` },
+      });
+      expect(meRes.status).toBe(200);
+
+      // 1) Refresh with client_id omitted (valid RFC 6749 public client behavior)
+      const refresh1Res = await app.request("/oauth/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: refresh1,
+        }).toString(),
+      });
+      expect(refresh1Res.status).toBe(200);
+      const tokens2 = (await refresh1Res.json()) as OAuthTokenResponse;
+      const refresh2 = tokens2.refresh_token ?? "";
+      expect(tokens2.access_token).not.toBe(tokens1.access_token);
+      expect(refresh2.length).toBeGreaterThan(0);
+      expect(refresh2).not.toBe(refresh1);
+
+      // 2) Concurrent/grace-window retry with tokens1.refresh_token returns tokens2 cleanly
+      const graceRetryRes = await app.request("/oauth/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: refresh1,
+          client_id: dcr.client_id,
+        }).toString(),
+      });
+      expect(graceRetryRes.status).toBe(200);
+      const graceTokens = (await graceRetryRes.json()) as OAuthTokenResponse;
+      expect(graceTokens.access_token).toBe(tokens2.access_token);
+      expect(graceTokens.refresh_token).toBe(refresh2);
+
+      // 3) Refresh with client_id via Authorization: Basic header
+      const basicAuth = Buffer.from(`${dcr.client_id}:`, "utf8").toString("base64");
+      const refresh2Res = await app.request("/oauth/token", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Authorization: `Basic ${basicAuth}`,
+        },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: refresh2,
+        }).toString(),
+      });
+      expect(refresh2Res.status).toBe(200);
+      const tokens3 = (await refresh2Res.json()) as OAuthTokenResponse;
+      expect(tokens3.access_token).not.toBe(tokens2.access_token);
+
+      // 4) Unknown refresh token returns RFC 6749 §5.2 400 { error: "invalid_grant" }
+      const badRefreshRes = await app.request("/oauth/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: "non-existent-refresh-token",
+        }).toString(),
+      });
+      expect(badRefreshRes.status).toBe(400);
+      const badRefreshBody = (await badRefreshRes.json()) as { readonly error: string };
+      expect(badRefreshBody.error).toBe("invalid_grant");
     });
 
     it("resolves mocked HTTPS CIMD metadata and rejects non-HTTPS or loopback SSRF URLs", async () => {
