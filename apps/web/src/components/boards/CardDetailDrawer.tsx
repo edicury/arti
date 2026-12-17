@@ -266,39 +266,77 @@ export function CardDetailDrawer({
   const leaseStatus = card !== null ? formatLeaseRemaining(card.leaseExpiresAt) : null;
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-5 lg:p-7">
       <button
         type="button"
-        aria-label="Close card drawer"
+        aria-label="Close card modal"
         onClick={onClose}
-        className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
+        className="fixed inset-0 bg-black/60 backdrop-blur-[2px]"
       />
 
-      <aside
+      <div
         role="dialog"
         aria-modal="true"
         aria-label={card?.title ?? "Card details"}
-        className="relative z-10 flex h-full w-full max-w-xl flex-col border-l border-zinc-200 bg-white text-zinc-950 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-50"
+        className="relative z-10 flex h-full w-full max-w-[1440px] flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white text-zinc-950 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-50"
       >
         {/* Top bar */}
-        <div className="flex items-center justify-between gap-3 border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
-          <div className="flex min-w-0 items-center gap-2">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-200 px-6 py-3.5 dark:border-zinc-800">
+          <div className="flex min-w-0 items-center gap-2.5">
             {card !== null && (
-              <span
-                className={cn(
-                  "rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold",
-                  CARD_PRIORITY_META[card.priority].badgeClass,
-                )}
-              >
-                {CARD_PRIORITY_META[card.priority].label}
-              </span>
+              <>
+                <span
+                  className={cn(
+                    "shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold",
+                    CARD_PRIORITY_META[card.priority].badgeClass,
+                  )}
+                >
+                  {CARD_PRIORITY_META[card.priority].label}
+                </span>
+                <Badge variant="outline" className="shrink-0 gap-1.5 text-[11px]">
+                  <span
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full",
+                      BOARD_COLUMN_META[card.column].dotClass,
+                    )}
+                  />
+                  <span>{BOARD_COLUMN_META[card.column].label}</span>
+                </Badge>
+              </>
             )}
             <span className="truncate font-mono text-xs text-zinc-500 dark:text-zinc-400">
               {cardId}
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
+            {dirty && card !== null && (
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setTitle(card.title);
+                    setDescription(card.description ?? "");
+                    setColumn(card.column);
+                    setPriority(card.priority);
+                    setTags(card.tags);
+                    setDirty(false);
+                  }}
+                >
+                  Reset
+                </Button>
+                <Button
+                  type="submit"
+                  form="card-detail-form"
+                  size="sm"
+                  variant="primary"
+                  disabled={updateCardMutation.isPending}
+                >
+                  {updateCardMutation.isPending ? "Saving…" : "Save Changes"}
+                </Button>
+              </div>
+            )}
             {confirmDelete ? (
               <div className="flex items-center gap-1.5">
                 <Button
@@ -325,27 +363,34 @@ export function CardDetailDrawer({
                 <Trash2 className="h-4 w-4" />
               </Button>
             )}
-            <Button size="icon" variant="ghost" aria-label="Close" onClick={onClose}>
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label="Close"
+              title="Close (Esc)"
+              onClick={onClose}
+            >
               <X className="h-4 w-4" />
             </Button>
           </div>
         </div>
 
-        {/* Scrollable content */}
-        <div className="flex-1 space-y-6 overflow-y-auto px-5 py-5">
-          {errorMsg !== null && (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
-              {errorMsg}
-            </div>
-          )}
+        {/* Body */}
+        {card === null ? (
+          <div className="flex flex-1 items-center justify-center py-12 text-sm text-zinc-500">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            <span>Loading card…</span>
+          </div>
+        ) : (
+          <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-[minmax(0,1fr)_380px] lg:overflow-hidden">
+            {/* Main left pane: Input banner, Title & Description, Activity & Comments */}
+            <div className="space-y-6 px-6 py-6 lg:overflow-y-auto">
+              {errorMsg !== null && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
+                  {errorMsg}
+                </div>
+              )}
 
-          {card === null ? (
-            <div className="flex items-center justify-center py-12 text-sm text-zinc-500">
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              <span>Loading card…</span>
-            </div>
-          ) : (
-            <>
               {/* Active input request banner */}
               {card.inputRequest !== null && card.inputRequest.answer === undefined && (
                 <section className="rounded-xl border border-amber-300 bg-amber-50/70 p-4 dark:border-amber-500/40 dark:bg-amber-950/30">
@@ -369,8 +414,8 @@ export function CardDetailDrawer({
                 </section>
               )}
 
-              {/* Editable metadata form */}
-              <form onSubmit={handleSaveDetails} className="space-y-4">
+              {/* Editable title & description form */}
+              <form id="card-detail-form" onSubmit={handleSaveDetails} className="space-y-4">
                 <div>
                   <label
                     htmlFor="drawer-card-title"
@@ -386,55 +431,8 @@ export function CardDetailDrawer({
                       setDirty(true);
                     }}
                     placeholder="Card title"
+                    className="h-10 text-base font-semibold"
                   />
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label
-                      htmlFor="drawer-card-column"
-                      className="mb-1 block text-xs font-medium text-zinc-500 dark:text-zinc-400"
-                    >
-                      Column
-                    </label>
-                    <Select
-                      id="drawer-card-column"
-                      value={column}
-                      onChange={(e) => {
-                        setColumn(e.target.value as BoardColumn);
-                        setDirty(true);
-                      }}
-                    >
-                      {BOARD_COLUMNS.map((col) => (
-                        <option key={col} value={col}>
-                          {BOARD_COLUMN_META[col].label}
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="drawer-card-priority"
-                      className="mb-1 block text-xs font-medium text-zinc-500 dark:text-zinc-400"
-                    >
-                      Priority
-                    </label>
-                    <Select
-                      id="drawer-card-priority"
-                      value={priority}
-                      onChange={(e) => {
-                        setPriority(e.target.value as CardPriority);
-                        setDirty(true);
-                      }}
-                    >
-                      {CARD_PRIORITIES.map((p) => (
-                        <option key={p} value={p}>
-                          {CARD_PRIORITY_META[p].label}
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
                 </div>
 
                 <div>
@@ -446,93 +444,185 @@ export function CardDetailDrawer({
                   </label>
                   <Textarea
                     id="drawer-card-desc"
-                    rows={4}
+                    rows={8}
                     value={description}
                     onChange={(e) => {
                       setDescription(e.target.value);
                       setDirty(true);
                     }}
                     placeholder="Acceptance criteria, context, or implementation notes…"
+                    className="min-h-[180px]"
                   />
                 </div>
-
-                {/* Tags editor */}
-                <div>
-                  <span className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                    <Tag className="h-3 w-3" />
-                    <span>Tags</span>
-                  </span>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {tags.map((tag) => (
-                      <Badge key={tag} variant="secondary" className="gap-1 pr-1.5">
-                        <span>{tag}</span>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveTag(tag)}
-                          aria-label={`Remove tag ${tag}`}
-                          className="rounded-full p-0.5 hover:bg-zinc-200 dark:hover:bg-zinc-700 cursor-pointer"
-                        >
-                          <X className="h-2.5 w-2.5" />
-                        </button>
-                      </Badge>
-                    ))}
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="text"
-                        value={newTag}
-                        onChange={(e) => setNewTag(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            handleAddTag();
-                          }
-                        }}
-                        placeholder="Add tag…"
-                        aria-label="Add tag"
-                        className="h-7 w-28 rounded-md border border-zinc-300 bg-white px-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                      />
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 px-2"
-                        onClick={handleAddTag}
-                      >
-                        <Plus className="h-3 w-3" />
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-
-                {dirty && (
-                  <div className="flex items-center justify-end gap-2 pt-1">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        setTitle(card.title);
-                        setDescription(card.description ?? "");
-                        setColumn(card.column);
-                        setPriority(card.priority);
-                        setTags(card.tags);
-                        setDirty(false);
-                      }}
-                    >
-                      Reset
-                    </Button>
-                    <Button
-                      type="submit"
-                      size="sm"
-                      variant="primary"
-                      disabled={updateCardMutation.isPending}
-                    >
-                      {updateCardMutation.isPending ? "Saving…" : "Save Changes"}
-                    </Button>
-                  </div>
-                )}
               </form>
 
+              {/* Activity & Comments timeline */}
+              <section className="space-y-3 border-t border-zinc-200 pt-5 dark:border-zinc-800">
+                <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  <span>Activity & Comments ({events.length})</span>
+                </h3>
+
+                {cardQuery.isLoading ? (
+                  <p className="text-xs text-zinc-500">Loading activity…</p>
+                ) : events.length === 0 ? (
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">No activity yet.</p>
+                ) : (
+                  <ol className="space-y-2.5">
+                    {events.map((ev) => (
+                      <li
+                        key={ev.id}
+                        className="rounded-lg border border-zinc-200/80 bg-zinc-50/70 px-3.5 py-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-900/50"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            {ev.actorType === "agent" ? (
+                              <Bot className="h-3.5 w-3.5 text-indigo-500" />
+                            ) : (
+                              <User className="h-3.5 w-3.5 text-zinc-500" />
+                            )}
+                            <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                              {ev.actorName}
+                            </span>
+                            <span className="text-zinc-500 dark:text-zinc-400">
+                              {formatEventKindLabel(ev.kind)}
+                            </span>
+                          </div>
+                          <span className="font-mono text-[10px] text-zinc-400">
+                            {formatRelativeTime(ev.createdAt)}
+                          </span>
+                        </div>
+                        {ev.body !== null && ev.body.length > 0 && (
+                          <p className="mt-1.5 whitespace-pre-wrap text-zinc-700 dark:text-zinc-300">
+                            {ev.body}
+                          </p>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+
+                <form onSubmit={handlePostComment} className="flex items-start gap-2 pt-1">
+                  <Textarea
+                    rows={2}
+                    value={commentBody}
+                    onChange={(e) => setCommentBody(e.target.value)}
+                    placeholder="Add a comment or guidance for agents…"
+                    aria-label="Add comment"
+                    className="min-h-[64px] flex-1 text-xs"
+                  />
+                  <Button
+                    type="submit"
+                    size="sm"
+                    variant="primary"
+                    disabled={commentBody.trim().length === 0 || addCommentMutation.isPending}
+                  >
+                    {addCommentMutation.isPending ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" />
+                    )}
+                    <span>Post</span>
+                  </Button>
+                </form>
+              </section>
+            </div>
+
+            {/* Right metadata rail */}
+            <aside className="space-y-6 border-t border-zinc-200 bg-zinc-50/50 px-5 py-6 lg:overflow-y-auto lg:border-t-0 lg:border-l dark:border-zinc-800 dark:bg-zinc-900/30">
+              {/* Column & Priority */}
+              <section className="grid grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="drawer-card-column"
+                    className="mb-1 block text-xs font-medium text-zinc-500 dark:text-zinc-400"
+                  >
+                    Column
+                  </label>
+                  <Select
+                    id="drawer-card-column"
+                    value={column}
+                    onChange={(e) => {
+                      setColumn(e.target.value as BoardColumn);
+                      setDirty(true);
+                    }}
+                  >
+                    {BOARD_COLUMNS.map((col) => (
+                      <option key={col} value={col}>
+                        {BOARD_COLUMN_META[col].label}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="drawer-card-priority"
+                    className="mb-1 block text-xs font-medium text-zinc-500 dark:text-zinc-400"
+                  >
+                    Priority
+                  </label>
+                  <Select
+                    id="drawer-card-priority"
+                    value={priority}
+                    onChange={(e) => {
+                      setPriority(e.target.value as CardPriority);
+                      setDirty(true);
+                    }}
+                  >
+                    {CARD_PRIORITIES.map((p) => (
+                      <option key={p} value={p}>
+                        {CARD_PRIORITY_META[p].label}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </section>
+
+              {/* Tags editor */}
+              <section>
+                <span className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                  <Tag className="h-3 w-3" />
+                  <span>Tags (first tag = Topic lane)</span>
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {tags.map((tag) => (
+                    <Badge key={tag} variant="secondary" className="gap-1 pr-1.5">
+                      <span>{tag}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveTag(tag)}
+                        aria-label={`Remove tag ${tag}`}
+                        className="cursor-pointer rounded-full p-0.5 hover:bg-zinc-200 dark:hover:bg-zinc-700"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    </Badge>
+                  ))}
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={newTag}
+                      onChange={(e) => setNewTag(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleAddTag();
+                        }
+                      }}
+                      placeholder="Add tag…"
+                      aria-label="Add tag"
+                      className="h-7 w-28 rounded-md border border-zinc-300 bg-white px-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                    />
+                    <Button size="sm" variant="outline" className="h-7 px-2" onClick={handleAddTag}>
+                      <Plus className="h-3 w-3" />
+                    </Button>
+                  </div>
+                </div>
+              </section>
+
               {/* Claim status section */}
-              <section className="space-y-2.5 rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 dark:border-zinc-800 dark:bg-zinc-900/50">
+              <section className="space-y-2.5 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
                     <Bot className="h-3.5 w-3.5" />
@@ -546,7 +636,7 @@ export function CardDetailDrawer({
                       onClick={() => releaseClaimMutation.mutate()}
                     >
                       <Unlock className="h-3 w-3" />
-                      <span>{releaseClaimMutation.isPending ? "Releasing…" : "Release Claim"}</span>
+                      <span>{releaseClaimMutation.isPending ? "Releasing…" : "Release"}</span>
                     </Button>
                   )}
                 </div>
@@ -591,7 +681,7 @@ export function CardDetailDrawer({
               <section className="space-y-2.5">
                 <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
                   <FileCode2 className="h-3.5 w-3.5" />
-                  <span>Linked Arti Artifacts ({card.linkedArtifactIds.length})</span>
+                  <span>Linked Artifacts ({card.linkedArtifactIds.length})</span>
                 </h3>
 
                 {card.linkedArtifactIds.length > 0 && (
@@ -613,21 +703,22 @@ export function CardDetailDrawer({
                               </p>
                             )}
                           </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
+                          <div className="flex shrink-0 items-center gap-1">
                             <a
                               href={`/a/${encodeURIComponent(artId)}`}
                               target="_blank"
                               rel="noreferrer"
+                              title="Open in Studio"
                               className="inline-flex items-center gap-1 rounded-md border border-zinc-200 px-2 py-1 text-[11px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
                             >
-                              <span>Open in Studio</span>
+                              <span>Open</span>
                               <ExternalLink className="h-3 w-3" />
                             </a>
                             <button
                               type="button"
                               onClick={() => handleUnlinkArtifact(artId)}
                               aria-label={`Unlink ${art?.title ?? artId}`}
-                              className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-red-600 dark:hover:bg-zinc-800 dark:hover:text-red-400 cursor-pointer"
+                              className="cursor-pointer rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-red-600 dark:hover:bg-zinc-800 dark:hover:text-red-400"
                             >
                               <X className="h-3.5 w-3.5" />
                             </button>
@@ -643,12 +734,12 @@ export function CardDetailDrawer({
                     aria-label="Select artifact to link"
                     value={linkArtifactId}
                     onChange={(e) => setLinkArtifactId(e.target.value)}
-                    className="flex-1"
+                    className="min-w-0 flex-1"
                   >
-                    <option value="">Select workspace artifact…</option>
+                    <option value="">Link workspace artifact…</option>
                     {availableArtifactsToLink.map((art) => (
                       <option key={art.id} value={art.id}>
-                        {art.title} ({art.id})
+                        {art.title}
                       </option>
                     ))}
                   </Select>
@@ -659,7 +750,7 @@ export function CardDetailDrawer({
                     onClick={handleLinkArtifact}
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    <span>Link Artifact</span>
+                    <span>Link</span>
                   </Button>
                 </div>
               </section>
@@ -691,7 +782,7 @@ export function CardDetailDrawer({
                           type="button"
                           onClick={() => handleRemoveExternalLink(idx)}
                           aria-label={`Remove link ${link.label}`}
-                          className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-red-600 dark:hover:bg-zinc-800 dark:hover:text-red-400 cursor-pointer"
+                          className="cursor-pointer rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-red-600 dark:hover:bg-zinc-800 dark:hover:text-red-400"
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>
@@ -700,115 +791,43 @@ export function CardDetailDrawer({
                   </ul>
                 )}
 
-                <form
-                  onSubmit={handleAddExternalLink}
-                  className="flex flex-wrap items-center gap-2"
-                >
+                <form onSubmit={handleAddExternalLink} className="space-y-2">
                   <Input
                     value={extLabel}
                     onChange={(e) => setExtLabel(e.target.value)}
                     placeholder="Label (e.g. GitHub PR #42)"
                     aria-label="External link label"
-                    className="h-8 min-w-[130px] flex-1 text-xs"
+                    className="h-8 text-xs"
                   />
-                  <Input
-                    type="url"
-                    value={extUrl}
-                    onChange={(e) => setExtUrl(e.target.value)}
-                    placeholder="https://…"
-                    aria-label="External link URL"
-                    className="h-8 min-w-[160px] flex-[1.4] text-xs"
-                  />
-                  <Button
-                    type="submit"
-                    size="sm"
-                    variant="outline"
-                    disabled={
-                      extLabel.trim().length === 0 ||
-                      extUrl.trim().length === 0 ||
-                      updateCardMutation.isPending
-                    }
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>Add</span>
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      type="url"
+                      value={extUrl}
+                      onChange={(e) => setExtUrl(e.target.value)}
+                      placeholder="https://…"
+                      aria-label="External link URL"
+                      className="h-8 flex-1 text-xs"
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      variant="outline"
+                      disabled={
+                        extLabel.trim().length === 0 ||
+                        extUrl.trim().length === 0 ||
+                        updateCardMutation.isPending
+                      }
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Add</span>
+                    </Button>
+                  </div>
                 </form>
               </section>
-
-              {/* Activity & Comments timeline */}
-              <section className="space-y-3 border-t border-zinc-200 pt-5 dark:border-zinc-800">
-                <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
-                  <MessageSquare className="h-3.5 w-3.5" />
-                  <span>Activity & Comments ({events.length})</span>
-                </h3>
-
-                {cardQuery.isLoading ? (
-                  <p className="text-xs text-zinc-500">Loading activity…</p>
-                ) : events.length === 0 ? (
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">No activity yet.</p>
-                ) : (
-                  <ol className="space-y-2.5">
-                    {events.map((ev) => (
-                      <li
-                        key={ev.id}
-                        className="rounded-lg border border-zinc-200/80 bg-zinc-50/70 px-3 py-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-900/50"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            {ev.actorType === "agent" ? (
-                              <Bot className="h-3.5 w-3.5 text-indigo-500" />
-                            ) : (
-                              <User className="h-3.5 w-3.5 text-zinc-500" />
-                            )}
-                            <span className="font-medium text-zinc-900 dark:text-zinc-100">
-                              {ev.actorName}
-                            </span>
-                            <span className="text-zinc-500 dark:text-zinc-400">
-                              {formatEventKindLabel(ev.kind)}
-                            </span>
-                          </div>
-                          <span className="font-mono text-[10px] text-zinc-400">
-                            {formatRelativeTime(ev.createdAt)}
-                          </span>
-                        </div>
-                        {ev.body !== null && ev.body.length > 0 && (
-                          <p className="mt-1.5 whitespace-pre-wrap text-zinc-700 dark:text-zinc-300">
-                            {ev.body}
-                          </p>
-                        )}
-                      </li>
-                    ))}
-                  </ol>
-                )}
-
-                <form onSubmit={handlePostComment} className="flex items-start gap-2 pt-1">
-                  <Textarea
-                    rows={2}
-                    value={commentBody}
-                    onChange={(e) => setCommentBody(e.target.value)}
-                    placeholder="Add a comment or guidance for agents…"
-                    aria-label="Add comment"
-                    className="min-h-[60px] flex-1 text-xs"
-                  />
-                  <Button
-                    type="submit"
-                    size="sm"
-                    variant="primary"
-                    disabled={commentBody.trim().length === 0 || addCommentMutation.isPending}
-                  >
-                    {addCommentMutation.isPending ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Send className="h-3.5 w-3.5" />
-                    )}
-                    <span>Post</span>
-                  </Button>
-                </form>
-              </section>
-            </>
-          )}
-        </div>
-      </aside>
+            </aside>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
