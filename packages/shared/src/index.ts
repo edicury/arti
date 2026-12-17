@@ -1,5 +1,6 @@
 export * from "./api/index.js";
 export * from "./auth.js";
+export * from "./boards.js";
 export * from "./bridge.js";
 export {
   type Artifact,
@@ -52,9 +53,18 @@ export {
   apiKeyIdSchema,
   artifactIdSchema,
   auditEventIdSchema,
+  type BoardCardEventId,
+  type BoardCardId,
+  type BoardId,
+  boardCardEventIdSchema,
+  boardCardIdSchema,
+  boardIdSchema,
   createApiKeyId,
   createArtifactId,
   createAuditEventId,
+  createBoardCardEventId,
+  createBoardCardId,
+  createBoardId,
   createFolderId,
   createInspectionId,
   createOAuthClientId,

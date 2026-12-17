@@ -1,6 +1,8 @@
 import { createRootRoute, createRoute, createRouter, Outlet } from "@tanstack/react-router";
 import type { EmbedChrome, EmbedTheme } from "./features/sharing/embed-helpers";
 import { LoginPage, OAuthConsentPage, RegisterPage } from "./pages/AuthPages";
+import { BoardDetailPage } from "./pages/BoardDetailPage";
+import { BoardsPage } from "./pages/BoardsPage";
 import { DiffPage } from "./pages/DiffPage";
 import { EmbedViewerPage } from "./pages/EmbedViewerPage";
 import { LibraryPage } from "./pages/LibraryPage";
@@ -17,6 +19,21 @@ const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
   component: LibraryPage,
+});
+
+const boardsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/boards",
+  component: BoardsPage,
+});
+
+const boardDetailRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/b/$boardId",
+  component: function BoardDetailRouteComponent() {
+    const { boardId } = boardDetailRoute.useParams();
+    return <BoardDetailPage boardId={boardId} />;
+  },
 });
 
 const studioRoute = createRoute({
@@ -111,6 +128,8 @@ const oauthConsentRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   indexRoute,
+  boardsRoute,
+  boardDetailRoute,
   studioRoute,
   studioVersionRoute,
   diffRoute,

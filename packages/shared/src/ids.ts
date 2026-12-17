@@ -19,6 +19,9 @@ export const ID_PREFIXES = {
   streamSession: "str",
   inspection: "ins",
   folder: "fld",
+  board: "brd",
+  boardCard: "crd",
+  boardCardEvent: "cev",
 } as const;
 
 export type IdPrefix = (typeof ID_PREFIXES)[keyof typeof ID_PREFIXES];
@@ -106,6 +109,21 @@ export const folderIdSchema = z
   .string()
   .regex(new RegExp(`^${ID_PREFIXES.folder}_${ULID_PATTERN}$`), "Invalid folder ID");
 
+export const boardIdSchema = z
+  .string()
+  .regex(new RegExp(`^${ID_PREFIXES.board}_${ULID_PATTERN}$`), "Invalid board ID");
+
+export const boardCardIdSchema = z
+  .string()
+  .regex(new RegExp(`^${ID_PREFIXES.boardCard}_${ULID_PATTERN}$`), "Invalid board card ID");
+
+export const boardCardEventIdSchema = z
+  .string()
+  .regex(
+    new RegExp(`^${ID_PREFIXES.boardCardEvent}_${ULID_PATTERN}$`),
+    "Invalid board card event ID",
+  );
+
 export type ArtifactId = z.infer<typeof artifactIdSchema>;
 export type VersionId = z.infer<typeof versionIdSchema>;
 export type WorkspaceId = z.infer<typeof workspaceIdSchema>;
@@ -119,6 +137,9 @@ export type OAuthClientId = z.infer<typeof oauthClientIdSchema>;
 export type StreamSessionId = z.infer<typeof streamSessionIdSchema>;
 export type InspectionId = z.infer<typeof inspectionIdSchema>;
 export type FolderId = z.infer<typeof folderIdSchema>;
+export type BoardId = z.infer<typeof boardIdSchema>;
+export type BoardCardId = z.infer<typeof boardCardIdSchema>;
+export type BoardCardEventId = z.infer<typeof boardCardEventIdSchema>;
 
 export function createArtifactId(now?: number): ArtifactId {
   return `${ID_PREFIXES.artifact}_${generateUlid(now)}`;
@@ -170,4 +191,16 @@ export function createInspectionId(now?: number): InspectionId {
 
 export function createFolderId(now?: number): FolderId {
   return `${ID_PREFIXES.folder}_${generateUlid(now)}`;
+}
+
+export function createBoardId(now?: number): BoardId {
+  return `${ID_PREFIXES.board}_${generateUlid(now)}`;
+}
+
+export function createBoardCardId(now?: number): BoardCardId {
+  return `${ID_PREFIXES.boardCard}_${generateUlid(now)}`;
+}
+
+export function createBoardCardEventId(now?: number): BoardCardEventId {
+  return `${ID_PREFIXES.boardCardEvent}_${generateUlid(now)}`;
 }

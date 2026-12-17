@@ -1,0 +1,12 @@
+{
+  "name": "boards",
+  "version": "0.1.0",
+  "description": "Coordinate human + agent Kanban delivery boards in Arti with atomic card claiming, lease heartbeats, structured needs_input questions, spec-to-board sync, and review handover.",
+  "author": {
+    "name": "edicury"
+  },
+  "license": "MIT",
+  "keywords": ["arti", "boards", "kanban", "agents", "loop", "workflow", "review", "specs"],
+  "skills": "./skills",
+  "mcpServers": "./.mcp.json"
+}

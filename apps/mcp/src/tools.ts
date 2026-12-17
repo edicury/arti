@@ -2,11 +2,20 @@ import {
   type Artifact,
   type ArtifactDetailResponse,
   type ArtifactVersion,
+  artifactIdSchema,
   artifactMimeTypeSchema,
   artifactSortFieldSchema,
+  type BoardCard,
+  boardCardIdSchema,
+  boardColumnSchema,
+  boardIdSchema,
   buildFolderTree,
   buildMcpAppResourceMeta,
   buildMcpAppToolMeta,
+  cardAgentStatusSchema,
+  cardExternalLinkSchema,
+  cardInputKindSchema,
+  cardPrioritySchema,
   customSlugSchema,
   detectLayoutWarnings,
   type FolderTreeNode,
@@ -67,6 +76,22 @@ function buildWorkbenchUrl(config: McpConfig, artifactId: string, versionNumber?
 
 function buildPreviewUrl(config: McpConfig, artifactId: string, versionNumber: number): string {
   return `${config.previewOrigin}/p/${encodeURIComponent(artifactId)}/v/${versionNumber}`;
+}
+
+function buildBoardUrl(config: McpConfig, boardId: string): string {
+  return `${config.webOrigin}/b/${encodeURIComponent(boardId)}`;
+}
+
+function formatBoardCardLine(card: BoardCard): string {
+  const claimPart = card.claimedBy !== null ? `, claimed by ${card.claimedBy}` : "";
+  const inputPart =
+    card.inputRequest !== null
+      ? card.inputRequest.answer !== undefined
+        ? ` | Answer: "${card.inputRequest.answer}"`
+        : ` | Needs input (${card.inputRequest.kind}): "${card.inputRequest.question}"`
+      : "";
+  const progressPart = card.progressNote !== null ? ` | Progress: ${card.progressNote}` : "";
+  return `- [${card.column}] [${card.priority}] ${card.title} (${card.id}) [status: ${card.agentStatus}${claimPart}]${progressPart}${inputPart}`;
 }
 
 function formatFolderTreeLines(nodes: readonly FolderTreeNode[], depth = 0): string[] {
@@ -1191,6 +1216,523 @@ export function registerArtiToolsAndResources(
             publicUrl: published.publicUrl,
             shareUrl: published.publicUrl,
             visibility: published.folder.visibility,
+          },
+        };
+      }),
+  );
+
+  // 16. list_boards
+  server.registerTool(
+    "list_boards",
+    {
+      title: MCP_TOOL_ANNOTATIONS.list_boards.title,
+      description:
+        "List Arti Boards in the active workspace with per-column card counts, needs-input counts, and Studio URLs.",
+      inputSchema: {
+        folderId: folderIdSchema.optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.list_boards,
+    },
+    async (args) =>
+      runTool(async () => {
+        const response = await apiClient.listBoards(args.folderId);
+        const items = response.items.map((board) => ({
+          ...board,
+          studioUrl: buildBoardUrl(config, board.id),
+        }));
+
+        const lines =
+          items.length === 0
+            ? ["No boards found."]
+            : [
+                `Found ${items.length} board(s):`,
+                ...items.map((board) => {
+                  const counts = board.cardCounts;
+                  return `- ${board.title} (${board.id}) [ready: ${counts.ready}, in_progress: ${counts.in_progress}, needs_input: ${board.needsInputCount}, in_review: ${counts.in_review}, done: ${counts.done}] — ${board.studioUrl}`;
+                }),
+              ];
+
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          structuredContent: {
+            items,
+          },
+        };
+      }),
+  );
+
+  // 17. create_board
+  server.registerTool(
+    "create_board",
+    {
+      title: MCP_TOOL_ANNOTATIONS.create_board.title,
+      description:
+        "Create a new Arti Board (optionally linked to a folder and/or spec artifact to auto-seed phase cards).",
+      inputSchema: {
+        title: z.string().trim().min(1).max(200),
+        description: z.string().max(4000).nullable().optional(),
+        folderId: folderIdSchema.nullable().optional(),
+        specArtifactId: artifactIdSchema.nullable().optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.create_board,
+    },
+    async (args) =>
+      runTool(async () => {
+        const board = await apiClient.createBoard({
+          title: args.title,
+          ...(args.description !== undefined ? { description: args.description } : {}),
+          ...(args.folderId !== undefined ? { folderId: args.folderId } : {}),
+          ...(args.specArtifactId !== undefined ? { specArtifactId: args.specArtifactId } : {}),
+        });
+        const studioUrl = buildBoardUrl(config, board.id);
+
+        const lines = [`Created board "${board.title}" (${board.id})`, `Studio URL: ${studioUrl}`];
+        if (board.specArtifactId !== null) {
+          lines.push(`Linked spec artifact: ${board.specArtifactId}`);
+        }
+
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          structuredContent: {
+            board,
+            studioUrl,
+          },
+        };
+      }),
+  );
+
+  // 18. get_board
+  server.registerTool(
+    "get_board",
+    {
+      title: MCP_TOOL_ANNOTATIONS.get_board.title,
+      description:
+        "Fetch a board summary and its ordered cards (including inputRequest answers for resuming blocked work), with optional column/agent filters.",
+      inputSchema: {
+        boardId: boardIdSchema,
+        column: boardColumnSchema.optional(),
+        claimedBy: z.string().min(1).max(120).optional(),
+        needsInputOnly: z.boolean().optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.get_board,
+    },
+    async (args) =>
+      runTool(async () => {
+        const detail = await apiClient.getBoard(args.boardId, {
+          ...(args.column !== undefined ? { column: args.column } : {}),
+          ...(args.claimedBy !== undefined ? { claimedBy: args.claimedBy } : {}),
+          ...(args.needsInputOnly !== undefined ? { needsInputOnly: args.needsInputOnly } : {}),
+        });
+        const studioUrl = buildBoardUrl(config, detail.board.id);
+        const counts = detail.board.cardCounts;
+
+        const lines = [
+          `Board "${detail.board.title}" (${detail.board.id})`,
+          `Studio URL: ${studioUrl}`,
+          `Counts: backlog=${counts.backlog}, ready=${counts.ready}, in_progress=${counts.in_progress}, needs_input=${detail.board.needsInputCount}, in_review=${counts.in_review}, done=${counts.done}`,
+          ...(detail.cards.length === 0
+            ? ["No matching cards."]
+            : [`Cards (${detail.cards.length}):`, ...detail.cards.map(formatBoardCardLine)]),
+        ];
+
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          structuredContent: {
+            board: detail.board,
+            cards: detail.cards,
+            studioUrl,
+          },
+        };
+      }),
+  );
+
+  // 19. create_card
+  server.registerTool(
+    "create_card",
+    {
+      title: MCP_TOOL_ANNOTATIONS.create_card.title,
+      description: "Create a new work card on an Arti Board.",
+      inputSchema: {
+        boardId: boardIdSchema,
+        title: z.string().trim().min(1).max(240),
+        description: z.string().max(16000).nullable().optional(),
+        column: boardColumnSchema.optional(),
+        priority: cardPrioritySchema.optional(),
+        tags: z.array(z.string().trim().min(1).max(48)).max(32).optional(),
+        linkedArtifactIds: z.array(artifactIdSchema).max(64).optional(),
+        externalLinks: z.array(cardExternalLinkSchema).max(64).optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.create_card,
+    },
+    async (args) =>
+      runTool(async () => {
+        const card = await apiClient.createCard(args.boardId, {
+          title: args.title,
+          ...(args.description !== undefined ? { description: args.description } : {}),
+          ...(args.column !== undefined ? { column: args.column } : {}),
+          ...(args.priority !== undefined ? { priority: args.priority } : {}),
+          ...(args.tags !== undefined ? { tags: args.tags } : {}),
+          ...(args.linkedArtifactIds !== undefined
+            ? { linkedArtifactIds: args.linkedArtifactIds }
+            : {}),
+          ...(args.externalLinks !== undefined ? { externalLinks: args.externalLinks } : {}),
+          actorType: "agent",
+        });
+        const studioUrl = buildBoardUrl(config, args.boardId);
+
+        const text = [
+          `Created card "${card.title}" (${card.id}) on board ${args.boardId}`,
+          `Column: ${card.column} | Priority: ${card.priority}`,
+          `Board: ${studioUrl}`,
+        ].join("\n");
+
+        return {
+          content: [{ type: "text", text }],
+          structuredContent: {
+            card,
+            studioUrl,
+          },
+        };
+      }),
+  );
+
+  // 20. update_card
+  server.registerTool(
+    "update_card",
+    {
+      title: MCP_TOOL_ANNOTATIONS.update_card.title,
+      description:
+        "Update a board card's fields, move it across columns, extend its lease via heartbeat, or release its claim.",
+      inputSchema: {
+        boardId: boardIdSchema,
+        cardId: boardCardIdSchema,
+        title: z.string().trim().min(1).max(240).optional(),
+        description: z.string().max(16000).nullable().optional(),
+        column: boardColumnSchema.optional(),
+        position: z.number().int().nonnegative().optional(),
+        priority: cardPrioritySchema.optional(),
+        tags: z.array(z.string().trim().min(1).max(48)).max(32).optional(),
+        linkedArtifactIds: z.array(artifactIdSchema).max(64).optional(),
+        externalLinks: z.array(cardExternalLinkSchema).max(64).optional(),
+        progressNote: z.string().max(2000).nullable().optional(),
+        agentStatus: cardAgentStatusSchema.optional(),
+        heartbeat: z.boolean().optional(),
+        release: z.boolean().optional(),
+        agentName: z.string().trim().min(1).max(120).optional(),
+        leaseSeconds: z.number().int().min(30).max(86400).optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.update_card,
+    },
+    async (args) =>
+      runTool(async () => {
+        if (args.heartbeat === true && args.release === true) {
+          return validationErrorResult(
+            "Cannot set both 'heartbeat' and 'release' to true in the same update_card call.",
+          );
+        }
+
+        const hasFieldPatch =
+          args.title !== undefined ||
+          args.description !== undefined ||
+          args.column !== undefined ||
+          args.position !== undefined ||
+          args.priority !== undefined ||
+          args.tags !== undefined ||
+          args.linkedArtifactIds !== undefined ||
+          args.externalLinks !== undefined;
+        const hasStatusPatch = args.progressNote !== undefined || args.agentStatus !== undefined;
+
+        let card: BoardCard;
+
+        if (args.heartbeat === true) {
+          if (args.agentName === undefined) {
+            return validationErrorResult("Provide 'agentName' when 'heartbeat' is true.");
+          }
+          if (hasFieldPatch) {
+            await apiClient.updateCard(args.boardId, args.cardId, {
+              ...(args.title !== undefined ? { title: args.title } : {}),
+              ...(args.description !== undefined ? { description: args.description } : {}),
+              ...(args.column !== undefined ? { column: args.column } : {}),
+              ...(args.position !== undefined ? { position: args.position } : {}),
+              ...(args.priority !== undefined ? { priority: args.priority } : {}),
+              ...(args.tags !== undefined ? { tags: args.tags } : {}),
+              ...(args.linkedArtifactIds !== undefined
+                ? { linkedArtifactIds: args.linkedArtifactIds }
+                : {}),
+              ...(args.externalLinks !== undefined ? { externalLinks: args.externalLinks } : {}),
+              actorType: "agent",
+              actorName: args.agentName,
+            });
+          }
+          card = await apiClient.heartbeatCard(args.boardId, args.cardId, {
+            agentName: args.agentName,
+            ...(args.leaseSeconds !== undefined ? { leaseSeconds: args.leaseSeconds } : {}),
+            ...(args.progressNote !== undefined ? { progressNote: args.progressNote } : {}),
+            ...(args.agentStatus !== undefined ? { agentStatus: args.agentStatus } : {}),
+          });
+        } else if (args.release === true) {
+          if (hasFieldPatch || hasStatusPatch) {
+            await apiClient.updateCard(args.boardId, args.cardId, {
+              ...(args.title !== undefined ? { title: args.title } : {}),
+              ...(args.description !== undefined ? { description: args.description } : {}),
+              ...(args.column !== undefined ? { column: args.column } : {}),
+              ...(args.position !== undefined ? { position: args.position } : {}),
+              ...(args.priority !== undefined ? { priority: args.priority } : {}),
+              ...(args.tags !== undefined ? { tags: args.tags } : {}),
+              ...(args.linkedArtifactIds !== undefined
+                ? { linkedArtifactIds: args.linkedArtifactIds }
+                : {}),
+              ...(args.externalLinks !== undefined ? { externalLinks: args.externalLinks } : {}),
+              ...(args.progressNote !== undefined ? { progressNote: args.progressNote } : {}),
+              ...(args.agentStatus !== undefined ? { agentStatus: args.agentStatus } : {}),
+              actorType: "agent",
+              ...(args.agentName !== undefined ? { actorName: args.agentName } : {}),
+            });
+          }
+          card = await apiClient.releaseCard(args.boardId, args.cardId, {
+            ...(args.agentName !== undefined ? { agentName: args.agentName } : {}),
+            ...(args.progressNote !== undefined && args.progressNote !== null
+              ? { reason: args.progressNote }
+              : {}),
+          });
+        } else {
+          if (!hasFieldPatch && !hasStatusPatch) {
+            return validationErrorResult(
+              "Provide at least one card field to update, or set 'heartbeat: true' or 'release: true'.",
+            );
+          }
+          card = await apiClient.updateCard(args.boardId, args.cardId, {
+            ...(args.title !== undefined ? { title: args.title } : {}),
+            ...(args.description !== undefined ? { description: args.description } : {}),
+            ...(args.column !== undefined ? { column: args.column } : {}),
+            ...(args.position !== undefined ? { position: args.position } : {}),
+            ...(args.priority !== undefined ? { priority: args.priority } : {}),
+            ...(args.tags !== undefined ? { tags: args.tags } : {}),
+            ...(args.linkedArtifactIds !== undefined
+              ? { linkedArtifactIds: args.linkedArtifactIds }
+              : {}),
+            ...(args.externalLinks !== undefined ? { externalLinks: args.externalLinks } : {}),
+            ...(args.progressNote !== undefined ? { progressNote: args.progressNote } : {}),
+            ...(args.agentStatus !== undefined ? { agentStatus: args.agentStatus } : {}),
+            actorType: "agent",
+            ...(args.agentName !== undefined ? { actorName: args.agentName } : {}),
+          });
+        }
+
+        const studioUrl = buildBoardUrl(config, args.boardId);
+        const actionLabel =
+          args.heartbeat === true
+            ? "Renewed lease on"
+            : args.release === true
+              ? "Released claim on"
+              : "Updated";
+
+        const text = [
+          `${actionLabel} card "${card.title}" (${card.id})`,
+          `Column: ${card.column} | Status: ${card.agentStatus}${card.claimedBy !== null ? ` | Claimed by: ${card.claimedBy}` : ""}`,
+          ...(card.leaseExpiresAt !== null ? [`Lease expires: ${card.leaseExpiresAt}`] : []),
+          ...(card.progressNote !== null ? [`Progress: ${card.progressNote}`] : []),
+          `Board: ${studioUrl}`,
+        ].join("\n");
+
+        return {
+          content: [{ type: "text", text }],
+          structuredContent: {
+            card,
+            studioUrl,
+          },
+        };
+      }),
+  );
+
+  // 21. claim_card
+  server.registerTool(
+    "claim_card",
+    {
+      title: MCP_TOOL_ANNOTATIONS.claim_card.title,
+      description:
+        "Atomically claim a specific ready card or omit cardId to claim the highest-priority ready card on the board.",
+      inputSchema: {
+        boardId: boardIdSchema,
+        agentName: z.string().trim().min(1).max(120),
+        cardId: boardCardIdSchema.optional(),
+        leaseSeconds: z.number().int().min(30).max(86400).optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.claim_card,
+    },
+    async (args) =>
+      runTool(async () => {
+        const studioUrl = buildBoardUrl(config, args.boardId);
+        const claimPayload = {
+          agentName: args.agentName,
+          ...(args.leaseSeconds !== undefined ? { leaseSeconds: args.leaseSeconds } : {}),
+        };
+
+        let card: BoardCard | null;
+        if (args.cardId !== undefined) {
+          card = await apiClient.claimCard(args.boardId, args.cardId, claimPayload);
+        } else {
+          const next = await apiClient.claimNextCard(args.boardId, claimPayload);
+          card = next.card;
+        }
+
+        if (card === null) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `No ready cards available to claim on board ${args.boardId}.\nBoard: ${studioUrl}`,
+              },
+            ],
+            structuredContent: {
+              claimed: false,
+              card: null,
+              studioUrl,
+            },
+          };
+        }
+
+        const textLines = [
+          `Claimed card "${card.title}" (${card.id}) as ${args.agentName}`,
+          `Column: ${card.column} | Priority: ${card.priority}${card.leaseExpiresAt !== null ? ` | Lease expires: ${card.leaseExpiresAt}` : ""}`,
+          `Board: ${studioUrl}`,
+        ];
+        if (card.inputRequest?.answer !== undefined) {
+          textLines.push(`Human answer to previous input request: ${card.inputRequest.answer}`);
+        }
+
+        return {
+          content: [{ type: "text", text: textLines.join("\n") }],
+          structuredContent: {
+            claimed: true,
+            card,
+            studioUrl,
+          },
+        };
+      }),
+  );
+
+  // 22. request_input
+  server.registerTool(
+    "request_input",
+    {
+      title: MCP_TOOL_ANNOTATIONS.request_input.title,
+      description:
+        "Move a card to needs_input and ask a structured question (text, choice, or approval) for human input.",
+      inputSchema: {
+        boardId: boardIdSchema,
+        cardId: boardCardIdSchema,
+        question: z.string().trim().min(1).max(2000),
+        kind: cardInputKindSchema.optional(),
+        options: z.array(z.string().trim().min(1).max(200)).max(20).optional(),
+        actorName: z.string().trim().min(1).max(120).optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.request_input,
+    },
+    async (args) =>
+      runTool(async () => {
+        const card = await apiClient.requestCardInput(args.boardId, args.cardId, {
+          question: args.question,
+          kind: args.kind ?? "text",
+          ...(args.options !== undefined ? { options: args.options } : {}),
+          ...(args.actorName !== undefined ? { agentName: args.actorName } : {}),
+        });
+        const studioUrl = buildBoardUrl(config, args.boardId);
+
+        const text = [
+          `Requested human input on card "${card.title}" (${card.id})`,
+          `Kind: ${card.inputRequest?.kind ?? args.kind ?? "text"} | Question: ${args.question}`,
+          `Board: ${studioUrl}`,
+        ].join("\n");
+
+        return {
+          content: [{ type: "text", text }],
+          structuredContent: {
+            card,
+            studioUrl,
+          },
+        };
+      }),
+  );
+
+  // 23. submit_for_review
+  server.registerTool(
+    "submit_for_review",
+    {
+      title: MCP_TOOL_ANNOTATIONS.submit_for_review.title,
+      description:
+        "Move a card to in_review with a deliverable summary, linked Arti artifact IDs, and external links (e.g. PR URL).",
+      inputSchema: {
+        boardId: boardIdSchema,
+        cardId: boardCardIdSchema,
+        summary: z.string().trim().min(1).max(8000).optional(),
+        linkedArtifactIds: z.array(artifactIdSchema).max(64).optional(),
+        externalLinks: z.array(cardExternalLinkSchema).max(64).optional(),
+        actorName: z.string().trim().min(1).max(120).optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.submit_for_review,
+    },
+    async (args) =>
+      runTool(async () => {
+        const summary = args.summary ?? "Submitted for review";
+        const card = await apiClient.submitCardForReview(args.boardId, args.cardId, {
+          summary,
+          ...(args.linkedArtifactIds !== undefined
+            ? { linkedArtifactIds: args.linkedArtifactIds }
+            : {}),
+          ...(args.externalLinks !== undefined ? { externalLinks: args.externalLinks } : {}),
+          ...(args.actorName !== undefined ? { agentName: args.actorName } : {}),
+        });
+        const studioUrl = buildBoardUrl(config, args.boardId);
+
+        const text = [
+          `Submitted card "${card.title}" (${card.id}) for review`,
+          `Summary: ${summary}`,
+          `Linked artifacts: ${card.linkedArtifactIds.length} | External links: ${card.externalLinks.length}`,
+          `Board: ${studioUrl}`,
+        ].join("\n");
+
+        return {
+          content: [{ type: "text", text }],
+          structuredContent: {
+            card,
+            studioUrl,
+          },
+        };
+      }),
+  );
+
+  // 24. sync_board_from_spec
+  server.registerTool(
+    "sync_board_from_spec",
+    {
+      title: MCP_TOOL_ANNOTATIONS.sync_board_from_spec.title,
+      description:
+        "Idempotently seed or update board cards from a linked arti:specs artifact's spec-meta.json phases.",
+      inputSchema: {
+        boardId: boardIdSchema,
+        specArtifactId: artifactIdSchema.optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.sync_board_from_spec,
+    },
+    async (args) =>
+      runTool(async () => {
+        const result = await apiClient.syncBoardFromSpec(args.boardId, {
+          ...(args.specArtifactId !== undefined ? { specArtifactId: args.specArtifactId } : {}),
+        });
+        const studioUrl = buildBoardUrl(config, args.boardId);
+
+        const text = [
+          `Synced board ${args.boardId} from spec`,
+          `Synced: ${result.syncedCount} (created: ${result.createdCount}, updated: ${result.updatedCount})`,
+          `Board: ${studioUrl}`,
+        ].join("\n");
+
+        return {
+          content: [{ type: "text", text }],
+          structuredContent: {
+            ...result,
+            studioUrl,
           },
         };
       }),

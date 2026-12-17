@@ -22,6 +22,7 @@ import { StreamSessionService } from "./modules/streaming/service.js";
 import { registerApiKeyRoutes } from "./routes/api-keys.js";
 import { registerArtifactRoutes } from "./routes/artifacts.js";
 import { registerAuthRoutes } from "./routes/auth.js";
+import { registerBoardRoutes } from "./routes/boards.js";
 import { registerFolderRoutes } from "./routes/folders.js";
 import { API_VERSION, registerHealthRoutes } from "./routes/health.js";
 import { registerOAuthRoutes } from "./routes/oauth.js";
@@ -30,6 +31,7 @@ import { registerRuntimeRoutes } from "./routes/runtime.js";
 import { registerShareRoutes } from "./routes/shares.js";
 import { registerVersionRoutes } from "./routes/versions.js";
 import { ArtifactService } from "./services/artifact-service.js";
+import { BoardService } from "./services/board-service.js";
 import { DiffService } from "./services/diff-service.js";
 import { FolderService } from "./services/folder-service.js";
 import { ShareService } from "./services/share-service.js";
@@ -219,6 +221,7 @@ export function createApp(deps: CreateAppDeps): OpenAPIHono<ApiEnv> {
   const artifactService = new ArtifactService({ db, storage, config });
   const folderService = new FolderService({ db });
   const versionService = new VersionService({ db, storage, config });
+  const boardService = new BoardService({ db, versionService });
   const diffService = new DiffService({ db, storage, versionService });
   const shareService = new ShareService({ db, storage, versionService });
   const sharingService = new SharingService({ db, config, versionService });
@@ -240,6 +243,7 @@ export function createApp(deps: CreateAppDeps): OpenAPIHono<ApiEnv> {
   registerOAuthRoutes(app, { oauthService, config });
   registerArtifactRoutes(app, { artifactService });
   registerFolderRoutes(app, { folderService, artifactService, versionService, config });
+  registerBoardRoutes(app, { boardService });
   registerVersionRoutes(app, { versionService, diffService });
   registerPreviewTokenRoutes(app, { artifactService, versionService, config });
   registerInspectorRoutes(app, {

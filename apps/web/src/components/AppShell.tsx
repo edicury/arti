@@ -1,6 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { Layers, LogOut, Moon, Settings, Sun, User } from "lucide-react";
+import { Kanban, Layers, LogOut, Moon, Settings, Sun, User } from "lucide-react";
 import type { ReactNode } from "react";
+import { apiClient } from "../lib/api-client";
 import { useAuth } from "../lib/auth";
 import { useTheme } from "../lib/theme";
 import { ArtiLogoMark } from "./ArtiLogo";
@@ -16,6 +18,23 @@ export function AppShell({ children, fullBleed = false }: AppShellProps) {
   const { authMode, user, isAuthenticated, logout } = useAuth();
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+
+  const inboxQuery = useQuery({
+    queryKey: ["boards-inbox"],
+    queryFn: async () => {
+      try {
+        return await apiClient.getBoardsInbox();
+      } catch {
+        return { items: [], totalNeedsInput: 0 };
+      }
+    },
+    enabled: authMode === "local" || isAuthenticated,
+    refetchInterval: 15_000,
+    retry: false,
+  });
+
+  const totalNeedsInput = inboxQuery.data?.totalNeedsInput ?? 0;
+  const isBoardsActive = pathname === "/boards" || pathname.startsWith("/b/");
 
   const handleLogout = async (): Promise<void> => {
     await logout();
@@ -48,6 +67,26 @@ export function AppShell({ children, fullBleed = false }: AppShellProps) {
               >
                 <Layers className="h-4 w-4" />
                 <span>Library</span>
+              </Link>
+              <Link
+                to="/boards"
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
+                  isBoardsActive
+                    ? "bg-zinc-100 text-zinc-950 dark:bg-zinc-800 dark:text-zinc-50"
+                    : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-50",
+                )}
+              >
+                <Kanban className="h-4 w-4" />
+                <span>Boards</span>
+                {totalNeedsInput > 0 && (
+                  <span
+                    title={`${totalNeedsInput} cards need input`}
+                    className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-100 px-1.5 font-mono text-[10px] font-semibold text-amber-800 dark:bg-amber-950/80 dark:text-amber-300"
+                  >
+                    {totalNeedsInput}
+                  </span>
+                )}
               </Link>
               <Link
                 to="/settings"

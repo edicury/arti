@@ -594,7 +594,7 @@ function resolveBinCommand(): { readonly command: string; readonly args: readonl
 }
 
 describe("stdio child-process JSON-RPC round-trip", () => {
-  it("emits strictly valid JSON-RPC frames on stdout and exposes all 15 tools", async () => {
+  it("emits strictly valid JSON-RPC frames on stdout and exposes all 24 tools", async () => {
     const { command, args } = resolveBinCommand();
     const child = spawn(command, [...args], {
       cwd: PACKAGE_DIR,
@@ -782,4 +782,283 @@ describe("stdio child-process JSON-RPC round-trip", () => {
     const allStderr = Buffer.concat(stderrChunks).toString("utf8");
     expect(allStderr).toContain("[arti-mcp]");
   }, 15_000);
+});
+
+describe("createStdioMcpServer board tools", () => {
+  it("executes all 9 board tools end-to-end", async () => {
+    const now = "2026-01-15T12:00:00.000Z";
+    const workspaceId = "ws_01HZX8K3J5M7N9P2Q4R6S8T0WS";
+    const folderId = "fld_01HZX8K3J5M7N9P2Q4R6S8T0F1";
+    const artifactId = "art_01HZX8K3J5M7N9P2Q4R6S8T0VW";
+    const boardId = "brd_01HZX8K3J5M7N9P2Q4R6S8T0B1";
+    const cardId = "crd_01HZX8K3J5M7N9P2Q4R6S8T0C1";
+
+    const sampleBoard = {
+      id: boardId,
+      workspaceId,
+      ownerId: "usr_01",
+      folderId,
+      title: "Delivery Board",
+      description: "Tracks delivery phases",
+      specArtifactId: artifactId,
+      visibility: "private" as const,
+      slug: null,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+      cardCounts: {
+        backlog: 0,
+        ready: 1,
+        in_progress: 0,
+        needs_input: 1,
+        in_review: 0,
+        done: 0,
+      },
+      needsInputCount: 1,
+    };
+
+    const sampleCard = {
+      id: cardId,
+      boardId,
+      column: "ready" as const,
+      position: 0,
+      title: "Implement Phase 2A",
+      description: "Board MCP tools",
+      priority: "p1" as const,
+      tags: ["mcp"],
+      claimedBy: null,
+      claimedAt: null,
+      leaseExpiresAt: null,
+      agentStatus: "idle" as const,
+      progressNote: null,
+      inputRequest: {
+        question: "Proceed with option A?",
+        kind: "approval" as const,
+        options: ["Approve", "Reject"],
+        answer: "Approve",
+        answeredBy: "Human",
+        answeredAt: now,
+      },
+      linkedArtifactIds: [artifactId],
+      externalLinks: [],
+      specPhaseId: "phase-2a",
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const recorded: Array<{ method: string; url: string; body: unknown }> = [];
+    const fetchFn: FetchFn = async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body =
+        typeof init?.body === "string"
+          ? (JSON.parse(init.body) as Record<string, unknown>)
+          : undefined;
+      recorded.push({ method, url, body });
+      const pathname = new URL(url).pathname;
+
+      if (method === "GET" && pathname === "/v1/boards") {
+        return new Response(JSON.stringify({ items: [sampleBoard] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (method === "POST" && pathname === "/v1/boards") {
+        return new Response(JSON.stringify(sampleBoard), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (method === "GET" && pathname === `/v1/boards/${boardId}`) {
+        return new Response(JSON.stringify({ board: sampleBoard, cards: [sampleCard] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (method === "POST" && pathname === `/v1/boards/${boardId}/cards`) {
+        return new Response(JSON.stringify(sampleCard), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (method === "PATCH" && pathname === `/v1/boards/${boardId}/cards/${cardId}`) {
+        return new Response(
+          JSON.stringify({ ...sampleCard, progressNote: body?.progressNote ?? null }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "POST" && pathname === `/v1/boards/${boardId}/cards/claim-next`) {
+        return new Response(
+          JSON.stringify({
+            card: {
+              ...sampleCard,
+              column: "in_progress",
+              claimedBy: body?.agentName ?? "worker",
+              agentStatus: "working",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "POST" && pathname === `/v1/boards/${boardId}/cards/${cardId}/heartbeat`) {
+        return new Response(
+          JSON.stringify({
+            ...sampleCard,
+            column: "in_progress",
+            claimedBy: body?.agentName ?? "worker",
+            leaseExpiresAt: now,
+            progressNote: body?.progressNote ?? null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "POST" && pathname === `/v1/boards/${boardId}/cards/${cardId}/release`) {
+        return new Response(
+          JSON.stringify({ ...sampleCard, column: "ready", claimedBy: null, agentStatus: "idle" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "POST" && pathname === `/v1/boards/${boardId}/cards/${cardId}/request-input`) {
+        return new Response(
+          JSON.stringify({ ...sampleCard, column: "needs_input", agentStatus: "waiting_input" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "POST" && pathname === `/v1/boards/${boardId}/cards/${cardId}/submit-review`) {
+        return new Response(
+          JSON.stringify({ ...sampleCard, column: "in_review", agentStatus: "idle" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "POST" && pathname === `/v1/boards/${boardId}/sync-spec`) {
+        return new Response(
+          JSON.stringify({
+            syncedCount: 1,
+            createdCount: 1,
+            updatedCount: 0,
+            cards: [sampleCard],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const server = createStdioMcpServer({
+      apiUrl: "http://localhost:4000",
+      webUrl: "http://localhost:5173",
+      fetchFn,
+    });
+    const client = new Client({ name: "board-test-client", version: "0.0.1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const listed = await client.callTool({ name: "list_boards", arguments: { folderId } });
+      expect(listed.isError).toBeUndefined();
+      expect(
+        (listed.structuredContent as { items: Array<{ studioUrl: string }> }).items[0]?.studioUrl,
+      ).toBe(`http://localhost:5173/b/${boardId}`);
+
+      const created = await client.callTool({
+        name: "create_board",
+        arguments: { title: "Delivery Board", folderId, specArtifactId: artifactId },
+      });
+      expect(created.isError).toBeUndefined();
+
+      const detail = await client.callTool({
+        name: "get_board",
+        arguments: { boardId, column: "ready" },
+      });
+      expect(detail.isError).toBeUndefined();
+      expect(
+        (
+          detail.structuredContent as {
+            cards: Array<{ inputRequest?: { answer?: string } }>;
+          }
+        ).cards[0]?.inputRequest?.answer,
+      ).toBe("Approve");
+
+      const cardCreated = await client.callTool({
+        name: "create_card",
+        arguments: { boardId, title: "Implement Phase 2A", column: "ready", priority: "p1" },
+      });
+      expect(cardCreated.isError).toBeUndefined();
+
+      const claimed = await client.callTool({
+        name: "claim_card",
+        arguments: { boardId, agentName: "loop-agent" },
+      });
+      expect(claimed.isError).toBeUndefined();
+      expect((claimed.structuredContent as { claimed: boolean }).claimed).toBe(true);
+
+      const heartbeated = await client.callTool({
+        name: "update_card",
+        arguments: {
+          boardId,
+          cardId,
+          heartbeat: true,
+          agentName: "loop-agent",
+          leaseSeconds: 600,
+          progressNote: "Halfway done",
+        },
+      });
+      expect(heartbeated.isError).toBeUndefined();
+
+      const released = await client.callTool({
+        name: "update_card",
+        arguments: { boardId, cardId, release: true, agentName: "loop-agent" },
+      });
+      expect(released.isError).toBeUndefined();
+
+      const asked = await client.callTool({
+        name: "request_input",
+        arguments: {
+          boardId,
+          cardId,
+          question: "Use dark mode by default?",
+          kind: "choice",
+          options: ["Yes", "No"],
+          actorName: "loop-agent",
+        },
+      });
+      expect(asked.isError).toBeUndefined();
+
+      const submitted = await client.callTool({
+        name: "submit_for_review",
+        arguments: {
+          boardId,
+          cardId,
+          summary: "All tests passing",
+          linkedArtifactIds: [artifactId],
+          externalLinks: [{ label: "PR #7", url: "https://github.com/org/repo/pull/7" }],
+          actorName: "loop-agent",
+        },
+      });
+      expect(submitted.isError).toBeUndefined();
+
+      const synced = await client.callTool({
+        name: "sync_board_from_spec",
+        arguments: { boardId, specArtifactId: artifactId },
+      });
+      expect(synced.isError).toBeUndefined();
+      expect((synced.structuredContent as { syncedCount: number }).syncedCount).toBe(1);
+
+      expect(recorded.map((r) => `${r.method} ${new URL(r.url).pathname}`)).toEqual([
+        "GET /v1/boards",
+        "POST /v1/boards",
+        `GET /v1/boards/${boardId}`,
+        `POST /v1/boards/${boardId}/cards`,
+        `POST /v1/boards/${boardId}/cards/claim-next`,
+        `POST /v1/boards/${boardId}/cards/${cardId}/heartbeat`,
+        `POST /v1/boards/${boardId}/cards/${cardId}/release`,
+        `POST /v1/boards/${boardId}/cards/${cardId}/request-input`,
+        `POST /v1/boards/${boardId}/cards/${cardId}/submit-review`,
+        `POST /v1/boards/${boardId}/sync-spec`,
+      ]);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
 });

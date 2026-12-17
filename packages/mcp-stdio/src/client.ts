@@ -3,18 +3,34 @@ import {
   type ArtifactDetailResponse,
   type ArtifactListResponse,
   apiErrorSchema,
+  type BoardCard,
+  type BoardColumn,
+  type BoardDetailResponse,
+  type BoardSummary,
+  type ClaimCardRequest,
+  type ClaimNextCardResponse,
   type CreateArtifactRequestInput,
+  type CreateBoardCardRequest,
+  type CreateBoardRequest,
   type CreateFolderRequest,
   type CreateVersionRequest,
   type Folder,
+  type HeartbeatCardRequest,
   type ListArtifactsQueryInput,
+  type ListBoardsResponse,
   type ListFoldersResponse,
   type PublishArtifactRequestInput,
   type PublishArtifactResponse,
   type PublishFolderRequestInput,
   type PublishFolderResponse,
+  type ReleaseCardRequest,
+  type RequestInput,
   type RestoreVersionRequest,
+  type SubmitReview,
+  type SyncBoardFromSpecRequest,
+  type SyncBoardFromSpecResponse,
   type UpdateArtifactRequest,
+  type UpdateBoardCardRequest,
   type UpdateFolderRequest,
   type VersionDetailResponse,
 } from "@arti/shared";
@@ -272,6 +288,128 @@ export class StdioApiClient {
     return this.#requestJson<PublishFolderResponse>(
       "POST",
       `/v1/folders/${encodeURIComponent(id)}/publish`,
+      input,
+    );
+  }
+
+  async listBoards(folderId?: string): Promise<ListBoardsResponse> {
+    const query = folderId !== undefined ? `?folderId=${encodeURIComponent(folderId)}` : "";
+    return this.#requestJson<ListBoardsResponse>("GET", `/v1/boards${query}`);
+  }
+
+  async createBoard(input: CreateBoardRequest): Promise<BoardSummary> {
+    return this.#requestJson<BoardSummary>("POST", "/v1/boards", input);
+  }
+
+  async getBoard(
+    boardId: string,
+    options?: {
+      readonly column?: BoardColumn;
+      readonly claimedBy?: string;
+      readonly needsInputOnly?: boolean;
+    },
+  ): Promise<BoardDetailResponse> {
+    const params = new URLSearchParams();
+    if (options?.column !== undefined) params.set("column", options.column);
+    if (options?.claimedBy !== undefined) params.set("claimedBy", options.claimedBy);
+    if (options?.needsInputOnly !== undefined) {
+      params.set("needsInputOnly", options.needsInputOnly ? "true" : "false");
+    }
+    const qs = params.toString();
+    const path =
+      qs.length > 0
+        ? `/v1/boards/${encodeURIComponent(boardId)}?${qs}`
+        : `/v1/boards/${encodeURIComponent(boardId)}`;
+    return this.#requestJson<BoardDetailResponse>("GET", path);
+  }
+
+  async createCard(boardId: string, input: CreateBoardCardRequest): Promise<BoardCard> {
+    return this.#requestJson<BoardCard>(
+      "POST",
+      `/v1/boards/${encodeURIComponent(boardId)}/cards`,
+      input,
+    );
+  }
+
+  async updateCard(
+    boardId: string,
+    cardId: string,
+    input: UpdateBoardCardRequest,
+  ): Promise<BoardCard> {
+    return this.#requestJson<BoardCard>(
+      "PATCH",
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}`,
+      input,
+    );
+  }
+
+  async claimCard(boardId: string, cardId: string, input: ClaimCardRequest): Promise<BoardCard> {
+    return this.#requestJson<BoardCard>(
+      "POST",
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/claim`,
+      input,
+    );
+  }
+
+  async claimNextCard(boardId: string, input: ClaimCardRequest): Promise<ClaimNextCardResponse> {
+    return this.#requestJson<ClaimNextCardResponse>(
+      "POST",
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/claim-next`,
+      input,
+    );
+  }
+
+  async heartbeatCard(
+    boardId: string,
+    cardId: string,
+    input: HeartbeatCardRequest,
+  ): Promise<BoardCard> {
+    return this.#requestJson<BoardCard>(
+      "POST",
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/heartbeat`,
+      input,
+    );
+  }
+
+  async releaseCard(
+    boardId: string,
+    cardId: string,
+    input: ReleaseCardRequest = {},
+  ): Promise<BoardCard> {
+    return this.#requestJson<BoardCard>(
+      "POST",
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/release`,
+      input,
+    );
+  }
+
+  async requestCardInput(boardId: string, cardId: string, input: RequestInput): Promise<BoardCard> {
+    return this.#requestJson<BoardCard>(
+      "POST",
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/request-input`,
+      input,
+    );
+  }
+
+  async submitCardForReview(
+    boardId: string,
+    cardId: string,
+    input: SubmitReview,
+  ): Promise<BoardCard> {
+    return this.#requestJson<BoardCard>(
+      "POST",
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/submit-review`,
+      input,
+    );
+  }
+
+  async syncBoardFromSpec(
+    boardId: string,
+    input: SyncBoardFromSpecRequest = {},
+  ): Promise<SyncBoardFromSpecResponse> {
+    return this.#requestJson<SyncBoardFromSpecResponse>(
+      "POST",
+      `/v1/boards/${encodeURIComponent(boardId)}/sync-spec`,
       input,
     );
   }

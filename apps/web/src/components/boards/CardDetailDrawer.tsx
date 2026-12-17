@@ -1,0 +1,814 @@
+import {
+  type Artifact,
+  BOARD_COLUMNS,
+  type BoardCard,
+  type BoardColumn,
+  CARD_PRIORITIES,
+  type CardExternalLink,
+  type CardPriority,
+} from "@arti/shared";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  AlertTriangle,
+  Bot,
+  Clock,
+  ExternalLink,
+  FileCode2,
+  Link2,
+  Loader2,
+  MessageSquare,
+  Plus,
+  Send,
+  Tag,
+  Trash2,
+  Unlock,
+  User,
+  X,
+} from "lucide-react";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { ApiClientError, apiClient } from "../../lib/api-client";
+import { useAuth } from "../../lib/auth";
+import { Badge, Button, cn, Input, Select, Textarea } from "../ui";
+import {
+  BOARD_COLUMN_META,
+  CARD_PRIORITY_META,
+  formatEventKindLabel,
+  formatLeaseRemaining,
+  formatRelativeTime,
+} from "./board-helpers";
+import { InlineInputResolver } from "./InlineInputResolver";
+
+export interface CardDetailDrawerProps {
+  readonly boardId: string;
+  readonly cardId: string;
+  readonly initialCard?: BoardCard | undefined;
+  readonly workspaceArtifacts: readonly Artifact[];
+  readonly onClose: () => void;
+  readonly onDeleted: () => void;
+}
+
+export function CardDetailDrawer({
+  boardId,
+  cardId,
+  initialCard,
+  workspaceArtifacts,
+  onClose,
+  onDeleted,
+}: CardDetailDrawerProps) {
+  const queryClient = useQueryClient();
+  const { user } = useAuth();
+
+  const cardQuery = useQuery({
+    queryKey: ["board-card", boardId, cardId],
+    queryFn: () => apiClient.getBoardCard(boardId, cardId),
+  });
+
+  const card = cardQuery.data?.card ?? initialCard ?? null;
+  const events = cardQuery.data?.events ?? [];
+
+  const [title, setTitle] = useState(card?.title ?? "");
+  const [description, setDescription] = useState(card?.description ?? "");
+  const [column, setColumn] = useState<BoardColumn>(card?.column ?? "backlog");
+  const [priority, setPriority] = useState<CardPriority>(card?.priority ?? "p2");
+  const [tags, setTags] = useState<string[]>(card?.tags ?? []);
+  const [newTag, setNewTag] = useState("");
+  const [dirty, setDirty] = useState(false);
+
+  const [linkArtifactId, setLinkArtifactId] = useState("");
+  const [extLabel, setExtLabel] = useState("");
+  const [extUrl, setExtUrl] = useState("");
+  const [commentBody, setCommentBody] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Sync local form state when card loads or updates
+  useEffect(() => {
+    if (card !== null && !dirty) {
+      setTitle(card.title);
+      setDescription(card.description ?? "");
+      setColumn(card.column);
+      setPriority(card.priority);
+      setTags(card.tags);
+    }
+  }, [card, dirty]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
+  const artifactMap = useMemo(() => {
+    const map = new Map<string, Artifact>();
+    for (const art of workspaceArtifacts) {
+      map.set(art.id, art);
+    }
+    return map;
+  }, [workspaceArtifacts]);
+
+  const availableArtifactsToLink = useMemo(() => {
+    const linked = new Set(card?.linkedArtifactIds ?? []);
+    return workspaceArtifacts.filter((a) => !linked.has(a.id));
+  }, [workspaceArtifacts, card?.linkedArtifactIds]);
+
+  const invalidateAll = (): void => {
+    void queryClient.invalidateQueries({ queryKey: ["board-card", boardId, cardId] });
+    void queryClient.invalidateQueries({ queryKey: ["board", boardId] });
+    void queryClient.invalidateQueries({ queryKey: ["boards"] });
+    void queryClient.invalidateQueries({ queryKey: ["boards-inbox"] });
+  };
+
+  const updateCardMutation = useMutation({
+    mutationFn: (payload: Parameters<typeof apiClient.updateBoardCard>[2]) =>
+      apiClient.updateBoardCard(boardId, cardId, payload),
+    onSuccess: () => {
+      setDirty(false);
+      setErrorMsg(null);
+      invalidateAll();
+    },
+    onError: (err) => {
+      setErrorMsg(err instanceof ApiClientError ? err.message : "Failed to update card");
+    },
+  });
+
+  const deleteCardMutation = useMutation({
+    mutationFn: () => apiClient.deleteBoardCard(boardId, cardId),
+    onSuccess: () => {
+      invalidateAll();
+      onDeleted();
+    },
+    onError: (err) => {
+      setErrorMsg(err instanceof ApiClientError ? err.message : "Failed to delete card");
+    },
+  });
+
+  const releaseClaimMutation = useMutation({
+    mutationFn: () =>
+      apiClient.releaseBoardCard(boardId, cardId, {
+        requeue: true,
+        reason: "Released manually from Studio",
+      }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      invalidateAll();
+    },
+    onError: (err) => {
+      setErrorMsg(err instanceof ApiClientError ? err.message : "Failed to release claim");
+    },
+  });
+
+  const answerInputMutation = useMutation({
+    mutationFn: (answer: string) =>
+      apiClient.answerBoardCardInput(boardId, cardId, {
+        answer,
+        answeredBy: user?.name || user?.email || "Human",
+      }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      invalidateAll();
+    },
+    onError: (err) => {
+      setErrorMsg(err instanceof ApiClientError ? err.message : "Failed to submit answer");
+    },
+  });
+
+  const addCommentMutation = useMutation({
+    mutationFn: (body: string) =>
+      apiClient.addBoardCardComment(boardId, cardId, {
+        actorType: "human",
+        actorName: user?.name || user?.email || "Human",
+        body,
+      }),
+    onSuccess: () => {
+      setCommentBody("");
+      setErrorMsg(null);
+      void queryClient.invalidateQueries({ queryKey: ["board-card", boardId, cardId] });
+    },
+    onError: (err) => {
+      setErrorMsg(err instanceof ApiClientError ? err.message : "Failed to post comment");
+    },
+  });
+
+  const handleSaveDetails = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    if (title.trim().length === 0) {
+      setErrorMsg("Card title cannot be empty");
+      return;
+    }
+    updateCardMutation.mutate({
+      title: title.trim(),
+      description: description.trim().length > 0 ? description : null,
+      column,
+      priority,
+      tags,
+    });
+  };
+
+  const handleAddTag = (): void => {
+    const cleaned = newTag.trim();
+    if (cleaned.length === 0 || tags.includes(cleaned)) {
+      setNewTag("");
+      return;
+    }
+    const nextTags = [...tags, cleaned];
+    setTags(nextTags);
+    setNewTag("");
+    setDirty(true);
+  };
+
+  const handleRemoveTag = (tagToRemove: string): void => {
+    setTags((prev) => prev.filter((t) => t !== tagToRemove));
+    setDirty(true);
+  };
+
+  const handleLinkArtifact = (): void => {
+    if (card === null || linkArtifactId.length === 0) return;
+    const nextIds = [...card.linkedArtifactIds, linkArtifactId];
+    setLinkArtifactId("");
+    updateCardMutation.mutate({ linkedArtifactIds: nextIds });
+  };
+
+  const handleUnlinkArtifact = (artifactId: string): void => {
+    if (card === null) return;
+    const nextIds = card.linkedArtifactIds.filter((id) => id !== artifactId);
+    updateCardMutation.mutate({ linkedArtifactIds: nextIds });
+  };
+
+  const handleAddExternalLink = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    if (card === null) return;
+    const label = extLabel.trim();
+    const url = extUrl.trim();
+    if (label.length === 0 || url.length === 0) return;
+    const nextLinks: CardExternalLink[] = [...card.externalLinks, { label, url }];
+    setExtLabel("");
+    setExtUrl("");
+    updateCardMutation.mutate({ externalLinks: nextLinks });
+  };
+
+  const handleRemoveExternalLink = (index: number): void => {
+    if (card === null) return;
+    const nextLinks = card.externalLinks.filter((_, idx) => idx !== index);
+    updateCardMutation.mutate({ externalLinks: nextLinks });
+  };
+
+  const handlePostComment = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    const trimmed = commentBody.trim();
+    if (trimmed.length === 0) return;
+    addCommentMutation.mutate(trimmed);
+  };
+
+  const leaseStatus = card !== null ? formatLeaseRemaining(card.leaseExpiresAt) : null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end">
+      <button
+        type="button"
+        aria-label="Close card drawer"
+        onClick={onClose}
+        className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
+      />
+
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-label={card?.title ?? "Card details"}
+        className="relative z-10 flex h-full w-full max-w-xl flex-col border-l border-zinc-200 bg-white text-zinc-950 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-50"
+      >
+        {/* Top bar */}
+        <div className="flex items-center justify-between gap-3 border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
+          <div className="flex min-w-0 items-center gap-2">
+            {card !== null && (
+              <span
+                className={cn(
+                  "rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold",
+                  CARD_PRIORITY_META[card.priority].badgeClass,
+                )}
+              >
+                {CARD_PRIORITY_META[card.priority].label}
+              </span>
+            )}
+            <span className="truncate font-mono text-xs text-zinc-500 dark:text-zinc-400">
+              {cardId}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {confirmDelete ? (
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={deleteCardMutation.isPending}
+                  onClick={() => deleteCardMutation.mutate()}
+                >
+                  {deleteCardMutation.isPending ? "Deleting…" : "Confirm delete"}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>
+                  Cancel
+                </Button>
+              </div>
+            ) : (
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label="Delete card"
+                title="Delete card"
+                className="text-zinc-500 hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400"
+                onClick={() => setConfirmDelete(true)}
+              >
+                <Trash2 className="h-4 w-4" />
+              </Button>
+            )}
+            <Button size="icon" variant="ghost" aria-label="Close" onClick={onClose}>
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+        </div>
+
+        {/* Scrollable content */}
+        <div className="flex-1 space-y-6 overflow-y-auto px-5 py-5">
+          {errorMsg !== null && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
+              {errorMsg}
+            </div>
+          )}
+
+          {card === null ? (
+            <div className="flex items-center justify-center py-12 text-sm text-zinc-500">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              <span>Loading card…</span>
+            </div>
+          ) : (
+            <>
+              {/* Active input request banner */}
+              {card.inputRequest !== null && card.inputRequest.answer === undefined && (
+                <section className="rounded-xl border border-amber-300 bg-amber-50/70 p-4 dark:border-amber-500/40 dark:bg-amber-950/30">
+                  <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    <span>Needs Input</span>
+                    {card.claimedBy !== null && (
+                      <span className="font-normal text-amber-700/80 dark:text-amber-400/80">
+                        · asked by {card.claimedBy}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mb-3 text-sm text-zinc-900 dark:text-zinc-100">
+                    {card.inputRequest.question}
+                  </p>
+                  <InlineInputResolver
+                    inputRequest={card.inputRequest}
+                    isSubmitting={answerInputMutation.isPending}
+                    onSubmit={(answer) => answerInputMutation.mutate(answer)}
+                  />
+                </section>
+              )}
+
+              {/* Editable metadata form */}
+              <form onSubmit={handleSaveDetails} className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="drawer-card-title"
+                    className="mb-1 block text-xs font-medium text-zinc-500 dark:text-zinc-400"
+                  >
+                    Title
+                  </label>
+                  <Input
+                    id="drawer-card-title"
+                    value={title}
+                    onChange={(e) => {
+                      setTitle(e.target.value);
+                      setDirty(true);
+                    }}
+                    placeholder="Card title"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="drawer-card-column"
+                      className="mb-1 block text-xs font-medium text-zinc-500 dark:text-zinc-400"
+                    >
+                      Column
+                    </label>
+                    <Select
+                      id="drawer-card-column"
+                      value={column}
+                      onChange={(e) => {
+                        setColumn(e.target.value as BoardColumn);
+                        setDirty(true);
+                      }}
+                    >
+                      {BOARD_COLUMNS.map((col) => (
+                        <option key={col} value={col}>
+                          {BOARD_COLUMN_META[col].label}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="drawer-card-priority"
+                      className="mb-1 block text-xs font-medium text-zinc-500 dark:text-zinc-400"
+                    >
+                      Priority
+                    </label>
+                    <Select
+                      id="drawer-card-priority"
+                      value={priority}
+                      onChange={(e) => {
+                        setPriority(e.target.value as CardPriority);
+                        setDirty(true);
+                      }}
+                    >
+                      {CARD_PRIORITIES.map((p) => (
+                        <option key={p} value={p}>
+                          {CARD_PRIORITY_META[p].label}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="drawer-card-desc"
+                    className="mb-1 block text-xs font-medium text-zinc-500 dark:text-zinc-400"
+                  >
+                    Description
+                  </label>
+                  <Textarea
+                    id="drawer-card-desc"
+                    rows={4}
+                    value={description}
+                    onChange={(e) => {
+                      setDescription(e.target.value);
+                      setDirty(true);
+                    }}
+                    placeholder="Acceptance criteria, context, or implementation notes…"
+                  />
+                </div>
+
+                {/* Tags editor */}
+                <div>
+                  <span className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                    <Tag className="h-3 w-3" />
+                    <span>Tags</span>
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {tags.map((tag) => (
+                      <Badge key={tag} variant="secondary" className="gap-1 pr-1.5">
+                        <span>{tag}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveTag(tag)}
+                          aria-label={`Remove tag ${tag}`}
+                          className="rounded-full p-0.5 hover:bg-zinc-200 dark:hover:bg-zinc-700 cursor-pointer"
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </Badge>
+                    ))}
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="text"
+                        value={newTag}
+                        onChange={(e) => setNewTag(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleAddTag();
+                          }
+                        }}
+                        placeholder="Add tag…"
+                        aria-label="Add tag"
+                        className="h-7 w-28 rounded-md border border-zinc-300 bg-white px-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2"
+                        onClick={handleAddTag}
+                      >
+                        <Plus className="h-3 w-3" />
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+
+                {dirty && (
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setTitle(card.title);
+                        setDescription(card.description ?? "");
+                        setColumn(card.column);
+                        setPriority(card.priority);
+                        setTags(card.tags);
+                        setDirty(false);
+                      }}
+                    >
+                      Reset
+                    </Button>
+                    <Button
+                      type="submit"
+                      size="sm"
+                      variant="primary"
+                      disabled={updateCardMutation.isPending}
+                    >
+                      {updateCardMutation.isPending ? "Saving…" : "Save Changes"}
+                    </Button>
+                  </div>
+                )}
+              </form>
+
+              {/* Claim status section */}
+              <section className="space-y-2.5 rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 dark:border-zinc-800 dark:bg-zinc-900/50">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
+                    <Bot className="h-3.5 w-3.5" />
+                    <span>Agent Claim & Lease</span>
+                  </h3>
+                  {card.claimedBy !== null && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={releaseClaimMutation.isPending}
+                      onClick={() => releaseClaimMutation.mutate()}
+                    >
+                      <Unlock className="h-3 w-3" />
+                      <span>{releaseClaimMutation.isPending ? "Releasing…" : "Release Claim"}</span>
+                    </Button>
+                  )}
+                </div>
+
+                {card.claimedBy === null ? (
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Unclaimed ({card.agentStatus}). Move to Ready for an agent to claim.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="default" className="gap-1 font-mono text-[11px]">
+                        <Bot className="h-3 w-3" />
+                        <span>{card.claimedBy}</span>
+                      </Badge>
+                      <Badge variant="outline" className="font-mono text-[11px]">
+                        {card.agentStatus}
+                      </Badge>
+                      {leaseStatus !== null && (
+                        <Badge
+                          variant={leaseStatus.isStale ? "warning" : "secondary"}
+                          className="gap-1 font-mono text-[11px]"
+                        >
+                          <Clock className="h-3 w-3" />
+                          <span>{leaseStatus.label}</span>
+                        </Badge>
+                      )}
+                    </div>
+                    {card.progressNote !== null && card.progressNote.length > 0 && (
+                      <p className="text-zinc-700 dark:text-zinc-300">{card.progressNote}</p>
+                    )}
+                    {card.leaseExpiresAt !== null && (
+                      <p className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                        Lease expires: {new Date(card.leaseExpiresAt).toLocaleString()}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </section>
+
+              {/* Linked Arti Artifacts */}
+              <section className="space-y-2.5">
+                <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
+                  <FileCode2 className="h-3.5 w-3.5" />
+                  <span>Linked Arti Artifacts ({card.linkedArtifactIds.length})</span>
+                </h3>
+
+                {card.linkedArtifactIds.length > 0 && (
+                  <ul className="space-y-1.5">
+                    {card.linkedArtifactIds.map((artId) => {
+                      const art = artifactMap.get(artId);
+                      return (
+                        <li
+                          key={artId}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs dark:border-zinc-800 dark:bg-zinc-900"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-zinc-900 dark:text-zinc-100">
+                              {art?.title ?? artId}
+                            </p>
+                            {art !== undefined && (
+                              <p className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                                {art.id} · v{art.latestVersionNumber}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <a
+                              href={`/a/${encodeURIComponent(artId)}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 rounded-md border border-zinc-200 px-2 py-1 text-[11px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                            >
+                              <span>Open in Studio</span>
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => handleUnlinkArtifact(artId)}
+                              aria-label={`Unlink ${art?.title ?? artId}`}
+                              className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-red-600 dark:hover:bg-zinc-800 dark:hover:text-red-400 cursor-pointer"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <Select
+                    aria-label="Select artifact to link"
+                    value={linkArtifactId}
+                    onChange={(e) => setLinkArtifactId(e.target.value)}
+                    className="flex-1"
+                  >
+                    <option value="">Select workspace artifact…</option>
+                    {availableArtifactsToLink.map((art) => (
+                      <option key={art.id} value={art.id}>
+                        {art.title} ({art.id})
+                      </option>
+                    ))}
+                  </Select>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={linkArtifactId.length === 0 || updateCardMutation.isPending}
+                    onClick={handleLinkArtifact}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Link Artifact</span>
+                  </Button>
+                </div>
+              </section>
+
+              {/* External Links */}
+              <section className="space-y-2.5">
+                <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
+                  <Link2 className="h-3.5 w-3.5" />
+                  <span>External Links ({card.externalLinks.length})</span>
+                </h3>
+
+                {card.externalLinks.length > 0 && (
+                  <ul className="space-y-1.5">
+                    {card.externalLinks.map((link, idx) => (
+                      <li
+                        key={`${link.label}:${link.url}`}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs dark:border-zinc-800 dark:bg-zinc-900"
+                      >
+                        <a
+                          href={link.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="flex min-w-0 items-center gap-1.5 font-medium text-zinc-900 hover:underline dark:text-zinc-100"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                          <span className="truncate">{link.label}</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveExternalLink(idx)}
+                          aria-label={`Remove link ${link.label}`}
+                          className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-red-600 dark:hover:bg-zinc-800 dark:hover:text-red-400 cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                <form
+                  onSubmit={handleAddExternalLink}
+                  className="flex flex-wrap items-center gap-2"
+                >
+                  <Input
+                    value={extLabel}
+                    onChange={(e) => setExtLabel(e.target.value)}
+                    placeholder="Label (e.g. GitHub PR #42)"
+                    aria-label="External link label"
+                    className="h-8 min-w-[130px] flex-1 text-xs"
+                  />
+                  <Input
+                    type="url"
+                    value={extUrl}
+                    onChange={(e) => setExtUrl(e.target.value)}
+                    placeholder="https://…"
+                    aria-label="External link URL"
+                    className="h-8 min-w-[160px] flex-[1.4] text-xs"
+                  />
+                  <Button
+                    type="submit"
+                    size="sm"
+                    variant="outline"
+                    disabled={
+                      extLabel.trim().length === 0 ||
+                      extUrl.trim().length === 0 ||
+                      updateCardMutation.isPending
+                    }
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Add</span>
+                  </Button>
+                </form>
+              </section>
+
+              {/* Activity & Comments timeline */}
+              <section className="space-y-3 border-t border-zinc-200 pt-5 dark:border-zinc-800">
+                <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  <span>Activity & Comments ({events.length})</span>
+                </h3>
+
+                {cardQuery.isLoading ? (
+                  <p className="text-xs text-zinc-500">Loading activity…</p>
+                ) : events.length === 0 ? (
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">No activity yet.</p>
+                ) : (
+                  <ol className="space-y-2.5">
+                    {events.map((ev) => (
+                      <li
+                        key={ev.id}
+                        className="rounded-lg border border-zinc-200/80 bg-zinc-50/70 px-3 py-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-900/50"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            {ev.actorType === "agent" ? (
+                              <Bot className="h-3.5 w-3.5 text-indigo-500" />
+                            ) : (
+                              <User className="h-3.5 w-3.5 text-zinc-500" />
+                            )}
+                            <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                              {ev.actorName}
+                            </span>
+                            <span className="text-zinc-500 dark:text-zinc-400">
+                              {formatEventKindLabel(ev.kind)}
+                            </span>
+                          </div>
+                          <span className="font-mono text-[10px] text-zinc-400">
+                            {formatRelativeTime(ev.createdAt)}
+                          </span>
+                        </div>
+                        {ev.body !== null && ev.body.length > 0 && (
+                          <p className="mt-1.5 whitespace-pre-wrap text-zinc-700 dark:text-zinc-300">
+                            {ev.body}
+                          </p>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+
+                <form onSubmit={handlePostComment} className="flex items-start gap-2 pt-1">
+                  <Textarea
+                    rows={2}
+                    value={commentBody}
+                    onChange={(e) => setCommentBody(e.target.value)}
+                    placeholder="Add a comment or guidance for agents…"
+                    aria-label="Add comment"
+                    className="min-h-[60px] flex-1 text-xs"
+                  />
+                  <Button
+                    type="submit"
+                    size="sm"
+                    variant="primary"
+                    disabled={commentBody.trim().length === 0 || addCommentMutation.isPending}
+                  >
+                    {addCommentMutation.isPending ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" />
+                    )}
+                    <span>Post</span>
+                  </Button>
+                </form>
+              </section>
+            </>
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}

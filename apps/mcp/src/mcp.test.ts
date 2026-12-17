@@ -13,6 +13,61 @@ const VERSION_3_ID = "ver_01HZX8K3J5M7N9P2Q4R6S8T0V3";
 const WORKSPACE_ID = "ws_01HZX8K3J5M7N9P2Q4R6S8T0WS";
 const FOLDER_ID = "fld_01HZX8K3J5M7N9P2Q4R6S8T0F1";
 const CHILD_FOLDER_ID = "fld_01HZX8K3J5M7N9P2Q4R6S8T0F2";
+const BOARD_ID = "brd_01HZX8K3J5M7N9P2Q4R6S8T0B1";
+const CARD_ID = "crd_01HZX8K3J5M7N9P2Q4R6S8T0C1";
+
+const SAMPLE_BOARD_SUMMARY = {
+  id: BOARD_ID,
+  workspaceId: WORKSPACE_ID,
+  ownerId: "usr_01HZX8K3J5M7N9P2Q4R6S8T0US",
+  folderId: FOLDER_ID,
+  title: "Phase 2 Delivery Board",
+  description: "Tracks Phase 2 implementation cards",
+  specArtifactId: ARTIFACT_ID,
+  visibility: "private",
+  slug: null,
+  createdAt: NOW,
+  updatedAt: NOW,
+  deletedAt: null,
+  cardCounts: {
+    backlog: 1,
+    ready: 2,
+    in_progress: 1,
+    needs_input: 1,
+    in_review: 0,
+    done: 0,
+  },
+  needsInputCount: 1,
+} as const;
+
+const SAMPLE_BOARD_CARD = {
+  id: CARD_ID,
+  boardId: BOARD_ID,
+  column: "ready",
+  position: 0,
+  title: "Implement MCP board tools",
+  description: "Add 9 board tools to HTTP and stdio MCP",
+  priority: "p1",
+  tags: ["mcp", "boards"],
+  claimedBy: null,
+  claimedAt: null,
+  leaseExpiresAt: null,
+  agentStatus: "idle",
+  progressNote: null,
+  inputRequest: {
+    question: "Should claim_card default leaseSeconds to 900?",
+    kind: "approval",
+    options: ["Yes (900s)", "Use 1800s"],
+    answer: "Yes (900s)",
+    answeredBy: "Edison",
+    answeredAt: NOW,
+  },
+  linkedArtifactIds: [ARTIFACT_ID],
+  externalLinks: [],
+  specPhaseId: "phase-2a",
+  createdAt: NOW,
+  updatedAt: NOW,
+} as const;
 
 const SAMPLE_FOLDER = {
   id: FOLDER_ID,
@@ -309,6 +364,168 @@ function createMockFetch(options?: {
         },
         slug,
         publicUrl: `http://localhost:5173/f/${slug}`,
+      });
+    }
+
+    if (method === "GET" && pathname === "/v1/boards") {
+      return jsonResponse({ items: [SAMPLE_BOARD_SUMMARY] });
+    }
+
+    if (method === "POST" && pathname === "/v1/boards") {
+      const payload = (body ?? {}) as {
+        readonly title?: string;
+        readonly description?: string | null;
+        readonly folderId?: string | null;
+        readonly specArtifactId?: string | null;
+      };
+      return jsonResponse(
+        {
+          ...SAMPLE_BOARD_SUMMARY,
+          title: payload.title ?? SAMPLE_BOARD_SUMMARY.title,
+          description:
+            payload.description !== undefined
+              ? payload.description
+              : SAMPLE_BOARD_SUMMARY.description,
+          folderId: payload.folderId !== undefined ? payload.folderId : null,
+          specArtifactId: payload.specArtifactId !== undefined ? payload.specArtifactId : null,
+        },
+        201,
+      );
+    }
+
+    if (method === "GET" && pathname === `/v1/boards/${BOARD_ID}`) {
+      return jsonResponse({
+        board: SAMPLE_BOARD_SUMMARY,
+        cards: [SAMPLE_BOARD_CARD],
+      });
+    }
+
+    if (method === "POST" && pathname === `/v1/boards/${BOARD_ID}/cards`) {
+      const payload = (body ?? {}) as {
+        readonly title?: string;
+        readonly column?: string;
+        readonly priority?: string;
+        readonly tags?: string[];
+      };
+      return jsonResponse(
+        {
+          ...SAMPLE_BOARD_CARD,
+          title: payload.title ?? SAMPLE_BOARD_CARD.title,
+          column: payload.column ?? "backlog",
+          priority: payload.priority ?? "p2",
+          tags: payload.tags ?? [],
+        },
+        201,
+      );
+    }
+
+    if (method === "PATCH" && pathname === `/v1/boards/${BOARD_ID}/cards/${CARD_ID}`) {
+      const patch = (body ?? {}) as {
+        readonly title?: string;
+        readonly column?: string;
+        readonly progressNote?: string | null;
+        readonly agentStatus?: string;
+      };
+      return jsonResponse({
+        ...SAMPLE_BOARD_CARD,
+        title: patch.title ?? SAMPLE_BOARD_CARD.title,
+        column: patch.column ?? SAMPLE_BOARD_CARD.column,
+        progressNote:
+          patch.progressNote !== undefined ? patch.progressNote : SAMPLE_BOARD_CARD.progressNote,
+        agentStatus: patch.agentStatus ?? SAMPLE_BOARD_CARD.agentStatus,
+      });
+    }
+
+    if (method === "POST" && pathname === `/v1/boards/${BOARD_ID}/cards/${CARD_ID}/claim`) {
+      const payload = (body ?? {}) as { readonly agentName?: string };
+      return jsonResponse({
+        ...SAMPLE_BOARD_CARD,
+        column: "in_progress",
+        claimedBy: payload.agentName ?? "worker-1",
+        claimedAt: NOW,
+        leaseExpiresAt: NOW,
+        agentStatus: "working",
+      });
+    }
+
+    if (method === "POST" && pathname === `/v1/boards/${BOARD_ID}/cards/claim-next`) {
+      const payload = (body ?? {}) as { readonly agentName?: string };
+      return jsonResponse({
+        card: {
+          ...SAMPLE_BOARD_CARD,
+          column: "in_progress",
+          claimedBy: payload.agentName ?? "worker-1",
+          claimedAt: NOW,
+          leaseExpiresAt: NOW,
+          agentStatus: "working",
+        },
+      });
+    }
+
+    if (method === "POST" && pathname === `/v1/boards/${BOARD_ID}/cards/${CARD_ID}/heartbeat`) {
+      const payload = (body ?? {}) as {
+        readonly agentName?: string;
+        readonly progressNote?: string | null;
+      };
+      return jsonResponse({
+        ...SAMPLE_BOARD_CARD,
+        column: "in_progress",
+        claimedBy: payload.agentName ?? "worker-1",
+        leaseExpiresAt: NOW,
+        agentStatus: "working",
+        progressNote: payload.progressNote ?? "Still running tests",
+      });
+    }
+
+    if (method === "POST" && pathname === `/v1/boards/${BOARD_ID}/cards/${CARD_ID}/release`) {
+      return jsonResponse({
+        ...SAMPLE_BOARD_CARD,
+        column: "ready",
+        claimedBy: null,
+        claimedAt: null,
+        leaseExpiresAt: null,
+        agentStatus: "idle",
+      });
+    }
+
+    if (method === "POST" && pathname === `/v1/boards/${BOARD_ID}/cards/${CARD_ID}/request-input`) {
+      const payload = (body ?? {}) as {
+        readonly question?: string;
+        readonly kind?: string;
+        readonly options?: string[];
+      };
+      return jsonResponse({
+        ...SAMPLE_BOARD_CARD,
+        column: "needs_input",
+        agentStatus: "waiting_input",
+        inputRequest: {
+          question: payload.question ?? "Need clarification",
+          kind: payload.kind ?? "text",
+          ...(payload.options !== undefined ? { options: payload.options } : {}),
+        },
+      });
+    }
+
+    if (method === "POST" && pathname === `/v1/boards/${BOARD_ID}/cards/${CARD_ID}/submit-review`) {
+      const payload = (body ?? {}) as {
+        readonly linkedArtifactIds?: string[];
+        readonly externalLinks?: Array<{ readonly label: string; readonly url: string }>;
+      };
+      return jsonResponse({
+        ...SAMPLE_BOARD_CARD,
+        column: "in_review",
+        agentStatus: "idle",
+        linkedArtifactIds: payload.linkedArtifactIds ?? SAMPLE_BOARD_CARD.linkedArtifactIds,
+        externalLinks: payload.externalLinks ?? [],
+      });
+    }
+
+    if (method === "POST" && pathname === `/v1/boards/${BOARD_ID}/sync-spec`) {
+      return jsonResponse({
+        syncedCount: 2,
+        createdCount: 1,
+        updatedCount: 1,
+        cards: [SAMPLE_BOARD_CARD],
       });
     }
 
@@ -620,7 +837,7 @@ describe("@arti/mcp Streamable HTTP server", () => {
     }>;
 
     const toolNames = tools.map((t) => t.name);
-    expect(toolNames).toHaveLength(15);
+    expect(toolNames).toHaveLength(24);
     for (const expectedName of ARTI_TOOL_NAMES) {
       expect(toolNames).toContain(expectedName);
     }
@@ -1420,5 +1637,323 @@ describe("@arti/mcp Streamable HTTP server", () => {
     expect(deleteFolderResult.isError).toBeUndefined();
     expect(deleteFolderResult.structuredContent?.folderId).toBe(FOLDER_ID);
     expect(deleteFolderResult.structuredContent?.deleted).toBe(true);
+  });
+
+  it("executes all 9 board MCP tools end-to-end", async () => {
+    const { fetchFn, calls } = createMockFetch();
+    const app = createMcpApp({
+      config: makeConfig({ webOrigin: "http://localhost:5173" }),
+      fetchFn,
+    });
+    const sessionId = await initializeSession(app);
+    const sessionHeaders = { "Mcp-Session-Id": sessionId };
+
+    // 1. list_boards
+    const listRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 70,
+        method: "tools/call",
+        params: { name: "list_boards", arguments: { folderId: FOLDER_ID } },
+      },
+      sessionHeaders,
+    );
+    expect(listRes.response.status).toBe(200);
+    const listResult = listRes.json?.result as {
+      readonly isError?: boolean;
+      readonly structuredContent?: {
+        readonly items?: Array<{
+          readonly id: string;
+          readonly needsInputCount: number;
+          readonly studioUrl: string;
+        }>;
+      };
+    };
+    expect(listResult.isError).toBeUndefined();
+    expect(listResult.structuredContent?.items?.[0]?.id).toBe(BOARD_ID);
+    expect(listResult.structuredContent?.items?.[0]?.needsInputCount).toBe(1);
+    expect(listResult.structuredContent?.items?.[0]?.studioUrl).toBe(
+      `http://localhost:5173/b/${BOARD_ID}`,
+    );
+    expect(calls.some((c) => c.url.includes(`/v1/boards?folderId=${FOLDER_ID}`))).toBe(true);
+
+    // 2. create_board
+    const createBoardRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 71,
+        method: "tools/call",
+        params: {
+          name: "create_board",
+          arguments: {
+            title: "Sprint 12",
+            folderId: FOLDER_ID,
+            specArtifactId: ARTIFACT_ID,
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(createBoardRes.response.status).toBe(200);
+    const createBoardResult = createBoardRes.json?.result as {
+      readonly isError?: boolean;
+      readonly structuredContent?: {
+        readonly board?: { readonly title: string };
+        readonly studioUrl?: string;
+      };
+    };
+    expect(createBoardResult.isError).toBeUndefined();
+    expect(createBoardResult.structuredContent?.board?.title).toBe("Sprint 12");
+    expect(createBoardResult.structuredContent?.studioUrl).toBe(
+      `http://localhost:5173/b/${BOARD_ID}`,
+    );
+
+    // 3. get_board (verifies query forwarding and inputRequest.answer visibility)
+    const getBoardRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 72,
+        method: "tools/call",
+        params: {
+          name: "get_board",
+          arguments: {
+            boardId: BOARD_ID,
+            column: "ready",
+            needsInputOnly: false,
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(getBoardRes.response.status).toBe(200);
+    const getBoardResult = getBoardRes.json?.result as {
+      readonly isError?: boolean;
+      readonly structuredContent?: {
+        readonly cards?: Array<{
+          readonly inputRequest?: { readonly answer?: string } | null;
+        }>;
+      };
+    };
+    expect(getBoardResult.isError).toBeUndefined();
+    expect(getBoardResult.structuredContent?.cards?.[0]?.inputRequest?.answer).toBe("Yes (900s)");
+    expect(
+      calls.some((c) => c.url.includes(`/v1/boards/${BOARD_ID}?column=ready&needsInputOnly=false`)),
+    ).toBe(true);
+
+    // 4. create_card
+    const createCardRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 73,
+        method: "tools/call",
+        params: {
+          name: "create_card",
+          arguments: {
+            boardId: BOARD_ID,
+            title: "Write unit tests",
+            column: "ready",
+            priority: "p1",
+            tags: ["testing"],
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(createCardRes.response.status).toBe(200);
+    const createCardResult = createCardRes.json?.result as {
+      readonly isError?: boolean;
+      readonly structuredContent?: { readonly card?: { readonly title: string } };
+    };
+    expect(createCardResult.isError).toBeUndefined();
+    expect(createCardResult.structuredContent?.card?.title).toBe("Write unit tests");
+
+    // 5. claim_card (without cardId -> claim-next, and with cardId -> specific claim)
+    const claimNextRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 74,
+        method: "tools/call",
+        params: {
+          name: "claim_card",
+          arguments: { boardId: BOARD_ID, agentName: "codex-worker", leaseSeconds: 900 },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(claimNextRes.response.status).toBe(200);
+    const claimNextResult = claimNextRes.json?.result as {
+      readonly isError?: boolean;
+      readonly structuredContent?: {
+        readonly claimed?: boolean;
+        readonly card?: { readonly claimedBy?: string | null };
+      };
+    };
+    expect(claimNextResult.isError).toBeUndefined();
+    expect(claimNextResult.structuredContent?.claimed).toBe(true);
+    expect(claimNextResult.structuredContent?.card?.claimedBy).toBe("codex-worker");
+    expect(calls.some((c) => c.url.endsWith(`/v1/boards/${BOARD_ID}/cards/claim-next`))).toBe(true);
+
+    const claimSpecificRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 75,
+        method: "tools/call",
+        params: {
+          name: "claim_card",
+          arguments: { boardId: BOARD_ID, cardId: CARD_ID, agentName: "codex-worker" },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(claimSpecificRes.response.status).toBe(200);
+    expect(calls.some((c) => c.url.endsWith(`/v1/boards/${BOARD_ID}/cards/${CARD_ID}/claim`))).toBe(
+      true,
+    );
+
+    // 6. update_card (heartbeat + release)
+    const heartbeatRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 76,
+        method: "tools/call",
+        params: {
+          name: "update_card",
+          arguments: {
+            boardId: BOARD_ID,
+            cardId: CARD_ID,
+            heartbeat: true,
+            agentName: "codex-worker",
+            leaseSeconds: 600,
+            progressNote: "Running test suite",
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(heartbeatRes.response.status).toBe(200);
+    expect(
+      calls.some((c) => c.url.endsWith(`/v1/boards/${BOARD_ID}/cards/${CARD_ID}/heartbeat`)),
+    ).toBe(true);
+
+    const releaseRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 77,
+        method: "tools/call",
+        params: {
+          name: "update_card",
+          arguments: {
+            boardId: BOARD_ID,
+            cardId: CARD_ID,
+            release: true,
+            agentName: "codex-worker",
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(releaseRes.response.status).toBe(200);
+    expect(
+      calls.some((c) => c.url.endsWith(`/v1/boards/${BOARD_ID}/cards/${CARD_ID}/release`)),
+    ).toBe(true);
+
+    // 7. request_input
+    const requestInputRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 78,
+        method: "tools/call",
+        params: {
+          name: "request_input",
+          arguments: {
+            boardId: BOARD_ID,
+            cardId: CARD_ID,
+            question: "Pick auth strategy",
+            kind: "choice",
+            options: ["OAuth", "API Key"],
+            actorName: "codex-worker",
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(requestInputRes.response.status).toBe(200);
+    const reqInputCall = calls.find((c) =>
+      c.url.endsWith(`/v1/boards/${BOARD_ID}/cards/${CARD_ID}/request-input`),
+    );
+    expect(reqInputCall?.body).toMatchObject({
+      question: "Pick auth strategy",
+      kind: "choice",
+      options: ["OAuth", "API Key"],
+      agentName: "codex-worker",
+    });
+
+    // 8. submit_for_review
+    const submitReviewRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 79,
+        method: "tools/call",
+        params: {
+          name: "submit_for_review",
+          arguments: {
+            boardId: BOARD_ID,
+            cardId: CARD_ID,
+            summary: "Implemented all 9 MCP board tools",
+            linkedArtifactIds: [ARTIFACT_ID],
+            externalLinks: [{ label: "PR #42", url: "https://github.com/org/repo/pull/42" }],
+            actorName: "codex-worker",
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(submitReviewRes.response.status).toBe(200);
+    const submitCall = calls.find((c) =>
+      c.url.endsWith(`/v1/boards/${BOARD_ID}/cards/${CARD_ID}/submit-review`),
+    );
+    expect(submitCall?.body).toMatchObject({
+      summary: "Implemented all 9 MCP board tools",
+      linkedArtifactIds: [ARTIFACT_ID],
+      externalLinks: [{ label: "PR #42", url: "https://github.com/org/repo/pull/42" }],
+      agentName: "codex-worker",
+    });
+
+    // 9. sync_board_from_spec
+    const syncRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 80,
+        method: "tools/call",
+        params: {
+          name: "sync_board_from_spec",
+          arguments: { boardId: BOARD_ID, specArtifactId: ARTIFACT_ID },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(syncRes.response.status).toBe(200);
+    const syncResult = syncRes.json?.result as {
+      readonly isError?: boolean;
+      readonly structuredContent?: {
+        readonly syncedCount?: number;
+        readonly createdCount?: number;
+        readonly updatedCount?: number;
+      };
+    };
+    expect(syncResult.isError).toBeUndefined();
+    expect(syncResult.structuredContent?.syncedCount).toBe(2);
+    expect(calls.some((c) => c.url.endsWith(`/v1/boards/${BOARD_ID}/sync-spec`))).toBe(true);
   });
 });

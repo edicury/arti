@@ -1,4 +1,6 @@
 import {
+  type AddCardComment,
+  type AnswerInput,
   type ApiErrorCode,
   type Artifact,
   type ArtifactDetailResponse,
@@ -9,9 +11,18 @@ import {
   type AuthMeResponse,
   type AuthSessionResponse,
   apiErrorSchema,
+  type BoardCard,
+  type BoardCardDetailResponse,
+  type BoardCardEvent,
+  type BoardColumn,
+  type BoardDetailResponse,
+  type BoardInboxResponse,
+  type BoardSummary,
   type CreateApiKeyRequest,
   type CreateApiKeyResponse,
   type CreateArtifactRequestInput,
+  type CreateBoardCardRequest,
+  type CreateBoardRequest,
   type CreateFolderRequest,
   type CreateShareRequest,
   type CreateVersionRequest,
@@ -20,6 +31,7 @@ import {
   type GetFolderResponse,
   type ListApiKeysResponse,
   type ListArtifactsQueryInput,
+  type ListBoardsResponse,
   type ListFoldersResponse,
   type ListSharesResponse,
   type ListVersionsResponse,
@@ -36,9 +48,14 @@ import {
   type PublishFolderRequestInput,
   type PublishFolderResponse,
   type RegisterRequest,
+  type ReleaseCardRequest,
   type RestoreVersionRequest,
+  type ReviewDecision,
   type ShareLink,
+  type SyncBoardFromSpecResponse,
   type UpdateArtifactRequest,
+  type UpdateBoardCardRequest,
+  type UpdateBoardRequest,
   type UpdateFolderRequest,
   type UpdateVisibilityRequest,
   type VersionDetailResponse,
@@ -608,6 +625,172 @@ export class ArtiApiClient {
       {
         skipAuth: true,
         skipAuthRefresh: true,
+      },
+    );
+  }
+
+  // Boards API
+
+  async listBoards(folderId?: string): Promise<ListBoardsResponse> {
+    const params = new URLSearchParams();
+    if (folderId !== undefined && folderId.length > 0) {
+      params.set("folderId", folderId);
+    }
+    const qs = params.toString();
+    return this.request<ListBoardsResponse>(qs.length > 0 ? `/v1/boards?${qs}` : "/v1/boards");
+  }
+
+  async createBoard(input: CreateBoardRequest): Promise<BoardSummary> {
+    return this.request<BoardSummary>("/v1/boards", {
+      method: "POST",
+      body: input,
+    });
+  }
+
+  async getBoardsInbox(): Promise<BoardInboxResponse> {
+    return this.request<BoardInboxResponse>("/v1/boards/inbox");
+  }
+
+  async getBoard(
+    boardId: string,
+    filters?: {
+      readonly column?: BoardColumn;
+      readonly claimedBy?: string;
+      readonly needsInputOnly?: boolean;
+    },
+  ): Promise<BoardDetailResponse> {
+    const params = new URLSearchParams();
+    if (filters?.column !== undefined) {
+      params.set("column", filters.column);
+    }
+    if (filters?.claimedBy !== undefined && filters.claimedBy.length > 0) {
+      params.set("claimedBy", filters.claimedBy);
+    }
+    if (filters?.needsInputOnly !== undefined) {
+      params.set("needsInputOnly", filters.needsInputOnly ? "true" : "false");
+    }
+    const qs = params.toString();
+    return this.request<BoardDetailResponse>(
+      `/v1/boards/${encodeURIComponent(boardId)}${qs.length > 0 ? `?${qs}` : ""}`,
+    );
+  }
+
+  async updateBoard(boardId: string, input: UpdateBoardRequest): Promise<BoardSummary> {
+    return this.request<BoardSummary>(`/v1/boards/${encodeURIComponent(boardId)}`, {
+      method: "PATCH",
+      body: input,
+    });
+  }
+
+  async deleteBoard(boardId: string): Promise<void> {
+    return this.request<void>(`/v1/boards/${encodeURIComponent(boardId)}`, {
+      method: "DELETE",
+      responseType: "void",
+    });
+  }
+
+  async createBoardCard(boardId: string, input: CreateBoardCardRequest): Promise<BoardCard> {
+    return this.request<BoardCard>(`/v1/boards/${encodeURIComponent(boardId)}/cards`, {
+      method: "POST",
+      body: input,
+    });
+  }
+
+  async getBoardCard(boardId: string, cardId: string): Promise<BoardCardDetailResponse> {
+    return this.request<BoardCardDetailResponse>(
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}`,
+    );
+  }
+
+  async updateBoardCard(
+    boardId: string,
+    cardId: string,
+    input: UpdateBoardCardRequest,
+  ): Promise<BoardCard> {
+    return this.request<BoardCard>(
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}`,
+      {
+        method: "PATCH",
+        body: input,
+      },
+    );
+  }
+
+  async deleteBoardCard(boardId: string, cardId: string): Promise<void> {
+    return this.request<void>(
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}`,
+      {
+        method: "DELETE",
+        responseType: "void",
+      },
+    );
+  }
+
+  async releaseBoardCard(
+    boardId: string,
+    cardId: string,
+    input?: ReleaseCardRequest,
+  ): Promise<BoardCard> {
+    return this.request<BoardCard>(
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/release`,
+      {
+        method: "POST",
+        body: input ?? {},
+      },
+    );
+  }
+
+  async answerBoardCardInput(
+    boardId: string,
+    cardId: string,
+    input: AnswerInput,
+  ): Promise<BoardCard> {
+    return this.request<BoardCard>(
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/answer-input`,
+      {
+        method: "POST",
+        body: input,
+      },
+    );
+  }
+
+  async submitBoardCardReviewDecision(
+    boardId: string,
+    cardId: string,
+    input: ReviewDecision,
+  ): Promise<BoardCard> {
+    return this.request<BoardCard>(
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/review-decision`,
+      {
+        method: "POST",
+        body: input,
+      },
+    );
+  }
+
+  async addBoardCardComment(
+    boardId: string,
+    cardId: string,
+    input: AddCardComment,
+  ): Promise<BoardCardEvent> {
+    return this.request<BoardCardEvent>(
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/comments`,
+      {
+        method: "POST",
+        body: input,
+      },
+    );
+  }
+
+  async syncBoardFromSpec(
+    boardId: string,
+    specArtifactId?: string,
+  ): Promise<SyncBoardFromSpecResponse> {
+    return this.request<SyncBoardFromSpecResponse>(
+      `/v1/boards/${encodeURIComponent(boardId)}/sync-spec`,
+      {
+        method: "POST",
+        body: specArtifactId !== undefined ? { specArtifactId } : {},
       },
     );
   }
