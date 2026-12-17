@@ -1155,6 +1155,9 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
         tags: z.array(z.string().trim().min(1).max(48)).max(32).optional(),
         linkedArtifactIds: z.array(artifactIdSchema).max(64).optional(),
         externalLinks: z.array(cardExternalLinkSchema).max(64).optional(),
+        blocked: z.boolean().optional(),
+        blockedReason: z.string().max(500).nullable().optional(),
+        blockedByCardIds: z.array(boardCardIdSchema).max(20).optional(),
       },
       annotations: MCP_TOOL_ANNOTATIONS.create_card,
     },
@@ -1170,6 +1173,11 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
             ? { linkedArtifactIds: args.linkedArtifactIds }
             : {}),
           ...(args.externalLinks !== undefined ? { externalLinks: args.externalLinks } : {}),
+          ...(args.blocked !== undefined ? { blocked: args.blocked } : {}),
+          ...(args.blockedReason !== undefined ? { blockedReason: args.blockedReason } : {}),
+          ...(args.blockedByCardIds !== undefined
+            ? { blockedByCardIds: args.blockedByCardIds }
+            : {}),
           actorType: "agent",
         });
         return okResult({
@@ -1202,6 +1210,9 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
         externalLinks: z.array(cardExternalLinkSchema).max(64).optional(),
         progressNote: z.string().max(2000).nullable().optional(),
         agentStatus: cardAgentStatusSchema.optional(),
+        blocked: z.boolean().optional(),
+        blockedReason: z.string().max(500).nullable().optional(),
+        blockedByCardIds: z.array(boardCardIdSchema).max(20).optional(),
         heartbeat: z.boolean().optional(),
         release: z.boolean().optional(),
         agentName: z.string().trim().min(1).max(120).optional(),
@@ -1229,7 +1240,10 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
           args.priority !== undefined ||
           args.tags !== undefined ||
           args.linkedArtifactIds !== undefined ||
-          args.externalLinks !== undefined;
+          args.externalLinks !== undefined ||
+          args.blocked !== undefined ||
+          args.blockedReason !== undefined ||
+          args.blockedByCardIds !== undefined;
         const hasStatusPatch = args.progressNote !== undefined || args.agentStatus !== undefined;
 
         let card: BoardCard;
@@ -1255,6 +1269,11 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
                 ? { linkedArtifactIds: args.linkedArtifactIds }
                 : {}),
               ...(args.externalLinks !== undefined ? { externalLinks: args.externalLinks } : {}),
+              ...(args.blocked !== undefined ? { blocked: args.blocked } : {}),
+              ...(args.blockedReason !== undefined ? { blockedReason: args.blockedReason } : {}),
+              ...(args.blockedByCardIds !== undefined
+                ? { blockedByCardIds: args.blockedByCardIds }
+                : {}),
               actorType: "agent",
               actorName: args.agentName,
             });
@@ -1280,6 +1299,11 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
               ...(args.externalLinks !== undefined ? { externalLinks: args.externalLinks } : {}),
               ...(args.progressNote !== undefined ? { progressNote: args.progressNote } : {}),
               ...(args.agentStatus !== undefined ? { agentStatus: args.agentStatus } : {}),
+              ...(args.blocked !== undefined ? { blocked: args.blocked } : {}),
+              ...(args.blockedReason !== undefined ? { blockedReason: args.blockedReason } : {}),
+              ...(args.blockedByCardIds !== undefined
+                ? { blockedByCardIds: args.blockedByCardIds }
+                : {}),
               actorType: "agent",
               ...(args.agentName !== undefined ? { actorName: args.agentName } : {}),
             });
@@ -1313,6 +1337,11 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
             ...(args.externalLinks !== undefined ? { externalLinks: args.externalLinks } : {}),
             ...(args.progressNote !== undefined ? { progressNote: args.progressNote } : {}),
             ...(args.agentStatus !== undefined ? { agentStatus: args.agentStatus } : {}),
+            ...(args.blocked !== undefined ? { blocked: args.blocked } : {}),
+            ...(args.blockedReason !== undefined ? { blockedReason: args.blockedReason } : {}),
+            ...(args.blockedByCardIds !== undefined
+              ? { blockedByCardIds: args.blockedByCardIds }
+              : {}),
             actorType: "agent",
             ...(args.agentName !== undefined ? { actorName: args.agentName } : {}),
           });

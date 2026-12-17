@@ -83,6 +83,9 @@ function buildBoardUrl(config: McpConfig, boardId: string): string {
 }
 
 function formatBoardCardLine(card: BoardCard): string {
+  const blockedPart = card.blocked
+    ? ` [BLOCKED${card.blockedReason !== null && card.blockedReason.length > 0 ? `: ${card.blockedReason}` : ""}]`
+    : "";
   const claimPart = card.claimedBy !== null ? `, claimed by ${card.claimedBy}` : "";
   const inputPart =
     card.inputRequest !== null
@@ -91,7 +94,7 @@ function formatBoardCardLine(card: BoardCard): string {
         : ` | Needs input (${card.inputRequest.kind}): "${card.inputRequest.question}"`
       : "";
   const progressPart = card.progressNote !== null ? ` | Progress: ${card.progressNote}` : "";
-  return `- [${card.column}] [${card.priority}] ${card.title} (${card.id}) [status: ${card.agentStatus}${claimPart}]${progressPart}${inputPart}`;
+  return `- [${card.column}] [${card.priority}]${blockedPart} ${card.title} (${card.id}) [status: ${card.agentStatus}${claimPart}]${progressPart}${inputPart}`;
 }
 
 function formatFolderTreeLines(nodes: readonly FolderTreeNode[], depth = 0): string[] {
@@ -1361,6 +1364,9 @@ export function registerArtiToolsAndResources(
         tags: z.array(z.string().trim().min(1).max(48)).max(32).optional(),
         linkedArtifactIds: z.array(artifactIdSchema).max(64).optional(),
         externalLinks: z.array(cardExternalLinkSchema).max(64).optional(),
+        blocked: z.boolean().optional(),
+        blockedReason: z.string().max(500).nullable().optional(),
+        blockedByCardIds: z.array(boardCardIdSchema).max(20).optional(),
       },
       annotations: MCP_TOOL_ANNOTATIONS.create_card,
     },
@@ -1376,6 +1382,11 @@ export function registerArtiToolsAndResources(
             ? { linkedArtifactIds: args.linkedArtifactIds }
             : {}),
           ...(args.externalLinks !== undefined ? { externalLinks: args.externalLinks } : {}),
+          ...(args.blocked !== undefined ? { blocked: args.blocked } : {}),
+          ...(args.blockedReason !== undefined ? { blockedReason: args.blockedReason } : {}),
+          ...(args.blockedByCardIds !== undefined
+            ? { blockedByCardIds: args.blockedByCardIds }
+            : {}),
           actorType: "agent",
         });
         const studioUrl = buildBoardUrl(config, args.boardId);
@@ -1416,6 +1427,9 @@ export function registerArtiToolsAndResources(
         externalLinks: z.array(cardExternalLinkSchema).max(64).optional(),
         progressNote: z.string().max(2000).nullable().optional(),
         agentStatus: cardAgentStatusSchema.optional(),
+        blocked: z.boolean().optional(),
+        blockedReason: z.string().max(500).nullable().optional(),
+        blockedByCardIds: z.array(boardCardIdSchema).max(20).optional(),
         heartbeat: z.boolean().optional(),
         release: z.boolean().optional(),
         agentName: z.string().trim().min(1).max(120).optional(),
@@ -1439,7 +1453,10 @@ export function registerArtiToolsAndResources(
           args.priority !== undefined ||
           args.tags !== undefined ||
           args.linkedArtifactIds !== undefined ||
-          args.externalLinks !== undefined;
+          args.externalLinks !== undefined ||
+          args.blocked !== undefined ||
+          args.blockedReason !== undefined ||
+          args.blockedByCardIds !== undefined;
         const hasStatusPatch = args.progressNote !== undefined || args.agentStatus !== undefined;
 
         let card: BoardCard;
@@ -1460,6 +1477,11 @@ export function registerArtiToolsAndResources(
                 ? { linkedArtifactIds: args.linkedArtifactIds }
                 : {}),
               ...(args.externalLinks !== undefined ? { externalLinks: args.externalLinks } : {}),
+              ...(args.blocked !== undefined ? { blocked: args.blocked } : {}),
+              ...(args.blockedReason !== undefined ? { blockedReason: args.blockedReason } : {}),
+              ...(args.blockedByCardIds !== undefined
+                ? { blockedByCardIds: args.blockedByCardIds }
+                : {}),
               actorType: "agent",
               actorName: args.agentName,
             });
@@ -1485,6 +1507,11 @@ export function registerArtiToolsAndResources(
               ...(args.externalLinks !== undefined ? { externalLinks: args.externalLinks } : {}),
               ...(args.progressNote !== undefined ? { progressNote: args.progressNote } : {}),
               ...(args.agentStatus !== undefined ? { agentStatus: args.agentStatus } : {}),
+              ...(args.blocked !== undefined ? { blocked: args.blocked } : {}),
+              ...(args.blockedReason !== undefined ? { blockedReason: args.blockedReason } : {}),
+              ...(args.blockedByCardIds !== undefined
+                ? { blockedByCardIds: args.blockedByCardIds }
+                : {}),
               actorType: "agent",
               ...(args.agentName !== undefined ? { actorName: args.agentName } : {}),
             });
@@ -1514,6 +1541,11 @@ export function registerArtiToolsAndResources(
             ...(args.externalLinks !== undefined ? { externalLinks: args.externalLinks } : {}),
             ...(args.progressNote !== undefined ? { progressNote: args.progressNote } : {}),
             ...(args.agentStatus !== undefined ? { agentStatus: args.agentStatus } : {}),
+            ...(args.blocked !== undefined ? { blocked: args.blocked } : {}),
+            ...(args.blockedReason !== undefined ? { blockedReason: args.blockedReason } : {}),
+            ...(args.blockedByCardIds !== undefined
+              ? { blockedByCardIds: args.blockedByCardIds }
+              : {}),
             actorType: "agent",
             ...(args.agentName !== undefined ? { actorName: args.agentName } : {}),
           });
@@ -1592,8 +1624,9 @@ export function registerArtiToolsAndResources(
           };
         }
 
+        const blockedTag = card.blocked ? " [BLOCKED]" : "";
         const textLines = [
-          `Claimed card "${card.title}" (${card.id}) as ${args.agentName}`,
+          `Claimed card "${card.title}" (${card.id})${blockedTag} as ${args.agentName}`,
           `Column: ${card.column} | Priority: ${card.priority}${card.leaseExpiresAt !== null ? ` | Lease expires: ${card.leaseExpiresAt}` : ""}`,
           `Board: ${studioUrl}`,
         ];

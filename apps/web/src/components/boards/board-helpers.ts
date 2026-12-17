@@ -141,7 +141,7 @@ export function isLeaseStale(leaseExpiresAt: string | null, nowMs: number = Date
   return formatLeaseRemaining(leaseExpiresAt, nowMs)?.isStale === true;
 }
 
-export type AttentionReason = "needs_input" | "in_review" | "stale_lease";
+export type AttentionReason = "needs_input" | "in_review" | "stale_lease" | "blocked";
 
 export interface AttentionItem {
   readonly card: BoardCard;
@@ -152,6 +152,7 @@ const ATTENTION_REASON_RANK: Record<AttentionReason, number> = {
   needs_input: 0,
   in_review: 1,
   stale_lease: 2,
+  blocked: 3,
 };
 
 const CARD_PRIORITY_RANK: Record<CardPriority, number> = {
@@ -173,6 +174,8 @@ export function getAttentionItems(
       items.push({ card, reason: "in_review" });
     } else if (card.column === "in_progress" && isLeaseStale(card.leaseExpiresAt, nowMs)) {
       items.push({ card, reason: "stale_lease" });
+    } else if (card.column !== "done" && card.blocked) {
+      items.push({ card, reason: "blocked" });
     }
   }
 

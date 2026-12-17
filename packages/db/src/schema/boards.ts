@@ -8,7 +8,8 @@ import type {
   CardPriority,
   Visibility,
 } from "@arti/shared";
-import { index, integer, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { boolean, index, integer, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core";
 import { artifacts } from "./artifacts.js";
 import { folders } from "./folders.js";
 import { workspaces } from "./workspaces.js";
@@ -65,6 +66,12 @@ export const boardCards = pgTable(
     linkedArtifactIds: jsonb("linked_artifact_ids").$type<string[]>().notNull().default([]),
     externalLinks: jsonb("external_links").$type<CardExternalLink[]>().notNull().default([]),
     specPhaseId: text("spec_phase_id"),
+    blocked: boolean("blocked").notNull().default(false),
+    blockedReason: text("blocked_reason"),
+    blockedByCardIds: jsonb("blocked_by_card_ids")
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),

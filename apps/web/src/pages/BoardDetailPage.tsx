@@ -15,6 +15,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Ban,
   Bot,
   Check,
   CheckCircle2,
@@ -276,6 +277,14 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
     return map;
   }, [workspaceArtifacts]);
 
+  const cardById = useMemo(() => {
+    const map = new Map<string, BoardCard>();
+    for (const card of cards) {
+      map.set(card.id, card);
+    }
+    return map;
+  }, [cards]);
+
   const specPickerArtifacts = useMemo(
     () => sortArtifactsForSpecPicker(workspaceArtifacts),
     [workspaceArtifacts],
@@ -301,10 +310,12 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
     let needsInput = 0;
     let inReview = 0;
     let staleLease = 0;
+    let blockedCount = 0;
     for (const item of attentionItems) {
       if (item.reason === "needs_input") needsInput += 1;
       else if (item.reason === "in_review") inReview += 1;
-      else staleLease += 1;
+      else if (item.reason === "stale_lease") staleLease += 1;
+      else blockedCount += 1;
     }
     const parts: string[] = [];
     if (needsInput > 0) parts.push(`${needsInput} needs input`);
@@ -312,6 +323,7 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
     if (staleLease > 0) {
       parts.push(`${staleLease} stale ${staleLease === 1 ? "lease" : "leases"}`);
     }
+    if (blockedCount > 0) parts.push(`${blockedCount} blocked`);
     return parts.join(" · ");
   }, [attentionItems]);
 
@@ -788,6 +800,21 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
     const isInProgress = card.column === "in_progress";
     const isInReview = card.column === "in_review";
     const isFocused = focusedCardId === card.id;
+    const trimmedBlockedReason = card.blockedReason?.trim() ?? "";
+    const firstBlockerId = card.blockedByCardIds[0];
+    const firstBlockerLabel =
+      firstBlockerId !== undefined ? (cardById.get(firstBlockerId)?.title ?? firstBlockerId) : null;
+    const extraBlockerCount = Math.max(0, card.blockedByCardIds.length - 1);
+    const blockedCalloutParts: string[] = [];
+    if (trimmedBlockedReason.length > 0) {
+      blockedCalloutParts.push(trimmedBlockedReason);
+    }
+    if (firstBlockerLabel !== null) {
+      blockedCalloutParts.push(
+        `Blocked by: ${firstBlockerLabel}${extraBlockerCount > 0 ? ` +${extraBlockerCount} more` : ""}`,
+      );
+    }
+    const blockedCalloutText = blockedCalloutParts.join(" · ");
 
     return (
       <article
@@ -803,7 +830,9 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
             ? "border-amber-400 ring-2 ring-amber-400 dark:border-amber-400 dark:ring-amber-400/90 shadow-[0_0_0_4px_rgba(245,158,11,0.18)] transition-shadow duration-300"
             : isNeedsInput
               ? "border-amber-400/80 ring-1 ring-amber-400/30 dark:border-amber-500/60 dark:ring-amber-500/20"
-              : "border-zinc-200 dark:border-zinc-800",
+              : card.blocked
+                ? "border-red-300/90 dark:border-red-500/40"
+                : "border-zinc-200 dark:border-zinc-800",
         )}
       >
         <button
@@ -811,7 +840,7 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
           onClick={() => setSelectedCardId(card.id)}
           className="block w-full text-left cursor-pointer"
         >
-          {/* Top metadata row: priority + tags + counts */}
+          {/* Top metadata row: priority + blocked + tags + counts */}
           <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
             <div className="flex flex-wrap items-center gap-1">
               <span
@@ -822,6 +851,12 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
               >
                 {CARD_PRIORITY_META[card.priority].label}
               </span>
+              {card.blocked && (
+                <span className="inline-flex items-center gap-0.5 rounded border border-red-200 bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold text-red-700 dark:border-red-900/70 dark:bg-red-950/70 dark:text-red-300">
+                  <Ban className="h-2.5 w-2.5" />
+                  <span>Blocked</span>
+                </span>
+              )}
               {card.tags.slice(0, 2).map((tag) => (
                 <span
                   key={tag}
@@ -862,6 +897,17 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
             {card.title}
           </p>
         </button>
+
+        {/* Blocked reason / dependency callout strip */}
+        {card.blocked && blockedCalloutText.length > 0 && (
+          <div
+            title={blockedCalloutText}
+            className="mt-2 flex items-center gap-1.5 rounded-md border border-red-200/90 bg-red-50/70 px-2 py-1 text-[11px] text-red-700 dark:border-red-900/50 dark:bg-red-950/35 dark:text-red-300"
+          >
+            <Ban className="h-3 w-3 shrink-0" />
+            <span className="truncate">{blockedCalloutText}</span>
+          </div>
+        )}
 
         {/* In Progress agent claim & lease */}
         {isInProgress && (
@@ -1776,7 +1822,9 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
           boardId={boardId}
           cardId={selectedCardId}
           initialCard={selectedCard}
+          boardCards={cards}
           workspaceArtifacts={workspaceArtifacts}
+          onSelectCard={(id) => setSelectedCardId(id)}
           onClose={() => setSelectedCardId(null)}
           onDeleted={() => setSelectedCardId(null)}
         />

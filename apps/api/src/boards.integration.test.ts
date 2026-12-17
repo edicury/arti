@@ -899,4 +899,137 @@ describe("Boards REST API integration", () => {
     expect(claimNextAfterRestore.card?.id).toBe(billingReady.id);
     expect(claimNextAfterRestore.card?.deletedAt).toBeNull();
   });
+
+  it("supports blocked flag, reason, blockedByCardIds self-reference filtering, and skips blocked cards when claiming", async () => {
+    const boardRes = await harness.app.request(
+      jsonRequest("/v1/boards", {
+        method: "POST",
+        body: { title: "Blocked Cards Test Board" },
+      }),
+    );
+    expect(boardRes.status).toBe(201);
+    const board = (await boardRes.json()) as BoardSummary;
+
+    // Create a prerequisite card
+    const prereqRes = await harness.app.request(
+      jsonRequest(`/v1/boards/${board.id}/cards`, {
+        method: "POST",
+        body: { title: "Provision DB cluster", column: "in_progress", priority: "p1" },
+      }),
+    );
+    expect(prereqRes.status).toBe(201);
+    const prereqCard = (await prereqRes.json()) as BoardCard;
+    expect(prereqCard.blocked).toBe(false);
+    expect(prereqCard.blockedReason).toBeNull();
+    expect(prereqCard.blockedByCardIds).toEqual([]);
+
+    // Create high-priority (p0) ready card and lower-priority (p2) ready card
+    const highPrioRes = await harness.app.request(
+      jsonRequest(`/v1/boards/${board.id}/cards`, {
+        method: "POST",
+        body: { title: "Run migrations", column: "ready", priority: "p0" },
+      }),
+    );
+    expect(highPrioRes.status).toBe(201);
+    const highPrioCard = (await highPrioRes.json()) as BoardCard;
+
+    const lowerPrioRes = await harness.app.request(
+      jsonRequest(`/v1/boards/${board.id}/cards`, {
+        method: "POST",
+        body: { title: "Write docs", column: "ready", priority: "p2" },
+      }),
+    );
+    expect(lowerPrioRes.status).toBe(201);
+    const lowerPrioCard = (await lowerPrioRes.json()) as BoardCard;
+
+    // Mark highPrioCard blocked with reason and blockedByCardIds (including self-reference & duplicate)
+    const blockRes = await harness.app.request(
+      jsonRequest(`/v1/boards/${board.id}/cards/${highPrioCard.id}`, {
+        method: "PATCH",
+        body: {
+          blocked: true,
+          blockedReason: "Waiting on DB cluster",
+          blockedByCardIds: [prereqCard.id, highPrioCard.id, prereqCard.id],
+        },
+      }),
+    );
+    expect(blockRes.status).toBe(200);
+    const blockedCard = (await blockRes.json()) as BoardCard;
+    expect(blockedCard.blocked).toBe(true);
+    expect(blockedCard.blockedReason).toBe("Waiting on DB cluster");
+    expect(blockedCard.blockedByCardIds).toEqual([prereqCard.id]);
+
+    // Verify status_change event was logged
+    const detailAfterBlock = (await (
+      await harness.app.request(jsonRequest(`/v1/boards/${board.id}/cards/${highPrioCard.id}`))
+    ).json()) as BoardCardDetailResponse;
+    expect(detailAfterBlock.card.blocked).toBe(true);
+    expect(detailAfterBlock.card.blockedByCardIds).toEqual([prereqCard.id]);
+    expect(
+      detailAfterBlock.events.some(
+        (ev) => ev.kind === "status_change" && ev.body?.includes("Marked as blocked"),
+      ),
+    ).toBe(true);
+
+    // Direct claim on blocked card returns 409 CONFLICT
+    const directClaimRes = await harness.app.request(
+      jsonRequest(`/v1/boards/${board.id}/cards/${highPrioCard.id}/claim`, {
+        method: "POST",
+        body: { agentName: "worker-1" },
+      }),
+    );
+    expect(directClaimRes.status).toBe(409);
+    const directClaimErr = (await directClaimRes.json()) as ApiError;
+    expect(directClaimErr.error.code).toBe("CONFLICT");
+    expect(directClaimErr.error.message).toContain("Card is blocked and cannot be claimed");
+
+    // claim-next skips the blocked p0 card and claims the unblocked p2 card
+    const claimNextRes = await harness.app.request(
+      jsonRequest(`/v1/boards/${board.id}/cards/claim-next`, {
+        method: "POST",
+        body: { agentName: "worker-1" },
+      }),
+    );
+    expect(claimNextRes.status).toBe(200);
+    const claimNextBody = (await claimNextRes.json()) as ClaimNextCardResponse;
+    expect(claimNextBody.card?.id).toBe(lowerPrioCard.id);
+
+    // Unblock highPrioCard -> now claimable again
+    const unblockRes = await harness.app.request(
+      jsonRequest(`/v1/boards/${board.id}/cards/${highPrioCard.id}`, {
+        method: "PATCH",
+        body: {
+          blocked: false,
+          blockedReason: null,
+          blockedByCardIds: [],
+        },
+      }),
+    );
+    expect(unblockRes.status).toBe(200);
+    const unblockedCard = (await unblockRes.json()) as BoardCard;
+    expect(unblockedCard.blocked).toBe(false);
+    expect(unblockedCard.blockedReason).toBeNull();
+    expect(unblockedCard.blockedByCardIds).toEqual([]);
+
+    const detailAfterUnblock = (await (
+      await harness.app.request(jsonRequest(`/v1/boards/${board.id}/cards/${highPrioCard.id}`))
+    ).json()) as BoardCardDetailResponse;
+    expect(
+      detailAfterUnblock.events.some(
+        (ev) => ev.kind === "status_change" && ev.body === "Unblocked",
+      ),
+    ).toBe(true);
+
+    const claimAfterUnblockRes = await harness.app.request(
+      jsonRequest(`/v1/boards/${board.id}/cards/${highPrioCard.id}/claim`, {
+        method: "POST",
+        body: { agentName: "worker-2" },
+      }),
+    );
+    expect(claimAfterUnblockRes.status).toBe(200);
+    const claimedAfterUnblock = (await claimAfterUnblockRes.json()) as BoardCard;
+    expect(claimedAfterUnblock.id).toBe(highPrioCard.id);
+    expect(claimedAfterUnblock.column).toBe("in_progress");
+    expect(claimedAfterUnblock.claimedBy).toBe("worker-2");
+  });
 });

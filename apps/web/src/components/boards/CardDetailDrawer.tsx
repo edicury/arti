@@ -10,6 +10,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  Ban,
   Bot,
   Clock,
   ExternalLink,
@@ -42,7 +43,9 @@ export interface CardDetailDrawerProps {
   readonly boardId: string;
   readonly cardId: string;
   readonly initialCard?: BoardCard | undefined;
+  readonly boardCards: readonly BoardCard[];
   readonly workspaceArtifacts: readonly Artifact[];
+  readonly onSelectCard?: (cardId: string) => void;
   readonly onClose: () => void;
   readonly onDeleted: () => void;
 }
@@ -51,7 +54,9 @@ export function CardDetailDrawer({
   boardId,
   cardId,
   initialCard,
+  boardCards,
   workspaceArtifacts,
+  onSelectCard,
   onClose,
   onDeleted,
 }: CardDetailDrawerProps) {
@@ -75,6 +80,8 @@ export function CardDetailDrawer({
   const [dirty, setDirty] = useState(false);
 
   const [linkArtifactId, setLinkArtifactId] = useState("");
+  const [blockedReasonDraft, setBlockedReasonDraft] = useState(card?.blockedReason ?? "");
+  const [linkBlockerCardId, setLinkBlockerCardId] = useState("");
   const [extLabel, setExtLabel] = useState("");
   const [extUrl, setExtUrl] = useState("");
   const [commentBody, setCommentBody] = useState("");
@@ -91,6 +98,12 @@ export function CardDetailDrawer({
       setTags(card.tags);
     }
   }, [card, dirty]);
+
+  useEffect(() => {
+    if (card !== null) {
+      setBlockedReasonDraft(card.blockedReason ?? "");
+    }
+  }, [card?.blockedReason, card]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent): void => {
@@ -114,6 +127,19 @@ export function CardDetailDrawer({
     const linked = new Set(card?.linkedArtifactIds ?? []);
     return workspaceArtifacts.filter((a) => !linked.has(a.id));
   }, [workspaceArtifacts, card?.linkedArtifactIds]);
+
+  const boardCardMap = useMemo(() => {
+    const map = new Map<string, BoardCard>();
+    for (const boardCard of boardCards) {
+      map.set(boardCard.id, boardCard);
+    }
+    return map;
+  }, [boardCards]);
+
+  const availableBlockerCards = useMemo(() => {
+    const linked = new Set(card?.blockedByCardIds ?? []);
+    return boardCards.filter((c) => c.id !== cardId && !linked.has(c.id));
+  }, [boardCards, cardId, card?.blockedByCardIds]);
 
   const invalidateAll = (): void => {
     void queryClient.invalidateQueries({ queryKey: ["board-card", boardId, cardId] });
@@ -238,6 +264,39 @@ export function CardDetailDrawer({
     updateCardMutation.mutate({ linkedArtifactIds: nextIds });
   };
 
+  const handleToggleBlocked = (): void => {
+    if (card === null) return;
+    updateCardMutation.mutate({ blocked: !card.blocked });
+  };
+
+  const handleSaveBlockedReason = (): void => {
+    if (card === null) return;
+    const trimmed = blockedReasonDraft.trim();
+    const nextReason = trimmed.length > 0 ? trimmed : null;
+    if (nextReason === card.blockedReason) return;
+    updateCardMutation.mutate({ blockedReason: nextReason });
+  };
+
+  const handleLinkBlockerCard = (): void => {
+    if (card === null || linkBlockerCardId.length === 0) return;
+    if (card.blockedByCardIds.includes(linkBlockerCardId)) {
+      setLinkBlockerCardId("");
+      return;
+    }
+    const nextIds = [...card.blockedByCardIds, linkBlockerCardId];
+    setLinkBlockerCardId("");
+    updateCardMutation.mutate({
+      blockedByCardIds: nextIds,
+      ...(card.blocked ? {} : { blocked: true }),
+    });
+  };
+
+  const handleUnlinkBlockerCard = (blockerId: string): void => {
+    if (card === null) return;
+    const nextIds = card.blockedByCardIds.filter((id) => id !== blockerId);
+    updateCardMutation.mutate({ blockedByCardIds: nextIds });
+  };
+
   const handleAddExternalLink = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
     if (card === null) return;
@@ -302,6 +361,12 @@ export function CardDetailDrawer({
                   />
                   <span>{BOARD_COLUMN_META[card.column].label}</span>
                 </Badge>
+                {card.blocked && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-red-200 bg-red-100 px-2 py-0.5 text-[11px] font-semibold text-red-700 dark:border-red-900/70 dark:bg-red-950/70 dark:text-red-300">
+                    <Ban className="h-3 w-3" />
+                    <span>Blocked</span>
+                  </span>
+                )}
               </>
             )}
             <span className="truncate font-mono text-xs text-zinc-500 dark:text-zinc-400">
@@ -616,6 +681,171 @@ export function CardDetailDrawer({
                     />
                     <Button size="sm" variant="outline" className="h-7 px-2" onClick={handleAddTag}>
                       <Plus className="h-3 w-3" />
+                    </Button>
+                  </div>
+                </div>
+              </section>
+
+              {/* Blocked & Dependencies section */}
+              <section
+                className={cn(
+                  "space-y-3 rounded-xl border p-4",
+                  card.blocked
+                    ? "border-red-200 bg-red-50/40 dark:border-red-900/60 dark:bg-red-950/20"
+                    : "border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950/60",
+                )}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
+                    <Ban
+                      className={cn(
+                        "h-3.5 w-3.5",
+                        card.blocked && "text-red-600 dark:text-red-400",
+                      )}
+                    />
+                    <span>Blocked & Dependencies</span>
+                  </h3>
+                  <Button
+                    size="sm"
+                    variant={card.blocked ? "danger" : "outline"}
+                    disabled={updateCardMutation.isPending}
+                    onClick={handleToggleBlocked}
+                    className={cn(
+                      "h-7 px-2.5 text-[11px]",
+                      card.blocked &&
+                        "bg-red-600 text-white hover:bg-red-700 dark:bg-red-600 dark:text-white dark:hover:bg-red-500",
+                    )}
+                  >
+                    <Ban className="h-3 w-3" />
+                    <span>{card.blocked ? "Blocked" : "Mark blocked"}</span>
+                  </Button>
+                </div>
+
+                {(card.blocked ||
+                  (card.blockedReason !== null && card.blockedReason.length > 0)) && (
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="drawer-blocked-reason"
+                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400"
+                    >
+                      Blocked reason
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        id="drawer-blocked-reason"
+                        value={blockedReasonDraft}
+                        onChange={(e) => setBlockedReasonDraft(e.target.value)}
+                        onBlur={handleSaveBlockedReason}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleSaveBlockedReason();
+                          }
+                        }}
+                        placeholder="Why is this card blocked?"
+                        className="h-8 flex-1 text-xs"
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={
+                          updateCardMutation.isPending ||
+                          (blockedReasonDraft.trim() || null) === card.blockedReason
+                        }
+                        onClick={handleSaveBlockedReason}
+                        className="h-8 px-2.5 text-xs"
+                      >
+                        Save
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <div className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                    Blocked by cards ({card.blockedByCardIds.length})
+                  </div>
+
+                  {card.blockedByCardIds.length > 0 && (
+                    <ul className="space-y-1.5">
+                      {card.blockedByCardIds.map((blockerId) => {
+                        const blocker = boardCardMap.get(blockerId);
+                        const isBlockerDone = blocker?.column === "done";
+                        return (
+                          <li
+                            key={blockerId}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs dark:border-zinc-800 dark:bg-zinc-900"
+                          >
+                            <button
+                              type="button"
+                              disabled={onSelectCard === undefined}
+                              onClick={() => onSelectCard?.(blockerId)}
+                              className={cn(
+                                "flex min-w-0 flex-1 items-center gap-2 text-left",
+                                onSelectCard !== undefined &&
+                                  "cursor-pointer hover:text-zinc-950 hover:underline dark:hover:text-zinc-50",
+                              )}
+                            >
+                              <span
+                                className={cn(
+                                  "h-2 w-2 shrink-0 rounded-full",
+                                  blocker !== undefined
+                                    ? BOARD_COLUMN_META[blocker.column].dotClass
+                                    : "bg-zinc-400",
+                                )}
+                                title={
+                                  blocker !== undefined
+                                    ? BOARD_COLUMN_META[blocker.column].label
+                                    : undefined
+                                }
+                              />
+                              <span className="truncate font-medium text-zinc-900 dark:text-zinc-100">
+                                {blocker?.title ?? blockerId}
+                              </span>
+                            </button>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {isBlockerDone && (
+                                <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300">
+                                  Done
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleUnlinkBlockerCard(blockerId)}
+                                aria-label={`Unlink blocker ${blocker?.title ?? blockerId}`}
+                                className="cursor-pointer rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-red-600 dark:hover:bg-zinc-800 dark:hover:text-red-400"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+
+                  <div className="flex items-center gap-2">
+                    <Select
+                      aria-label="Select blocking card to link"
+                      value={linkBlockerCardId}
+                      onChange={(e) => setLinkBlockerCardId(e.target.value)}
+                      className="min-w-0 flex-1"
+                    >
+                      <option value="">Select blocking card…</option>
+                      {availableBlockerCards.map((other) => (
+                        <option key={other.id} value={other.id}>
+                          [{BOARD_COLUMN_META[other.column].label}] {other.title}
+                        </option>
+                      ))}
+                    </Select>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={linkBlockerCardId.length === 0 || updateCardMutation.isPending}
+                      onClick={handleLinkBlockerCard}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Link</span>
                     </Button>
                   </div>
                 </div>

@@ -858,6 +858,9 @@ export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDe
       linkedArtifactIds: body.linkedArtifactIds,
       externalLinks: body.externalLinks,
       specPhaseId: body.specPhaseId,
+      blocked: body.blocked,
+      blockedReason: body.blockedReason,
+      blockedByCardIds: body.blockedByCardIds,
       actorType: body.actorType,
       actorName: body.actorName ?? c.get("user")?.name,
     });
@@ -889,6 +892,9 @@ export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDe
       externalLinks: body.externalLinks,
       progressNote: body.progressNote,
       agentStatus: body.agentStatus,
+      blocked: body.blocked,
+      blockedReason: body.blockedReason,
+      blockedByCardIds: body.blockedByCardIds,
       actorType: body.actorType,
       actorName: body.actorName ?? c.get("user")?.name,
     });

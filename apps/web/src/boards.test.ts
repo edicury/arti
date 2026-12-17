@@ -36,6 +36,9 @@ function makeCard(overrides: Partial<BoardCard> = {}): BoardCard {
     linkedArtifactIds: [],
     externalLinks: [],
     specPhaseId: null,
+    blocked: false,
+    blockedReason: null,
+    blockedByCardIds: [],
     createdAt: "2026-12-17T12:00:00.000Z",
     updatedAt: "2026-12-17T12:00:00.000Z",
     ...overrides,
@@ -576,6 +579,57 @@ describe("Arti Boards web helpers & API client", () => {
         { id: "crd_rev_p1_older", reason: "in_review" },
         { id: "crd_stale_p0", reason: "stale_lease" },
         { id: "crd_stale_p2", reason: "stale_lease" },
+      ]);
+    });
+
+    it("includes non-done blocked cards at rank 3 and excludes done blocked cards", () => {
+      const now = Date.parse("2026-12-17T12:00:00.000Z");
+
+      const cards = [
+        makeCard({
+          id: "crd_done_blocked",
+          column: "done",
+          priority: "p0",
+          blocked: true,
+          blockedReason: "Old blocker",
+        }),
+        makeCard({
+          id: "crd_ready_blocked_p2",
+          column: "ready",
+          priority: "p2",
+          blocked: true,
+          blockedReason: "Waiting on API",
+          updatedAt: "2026-12-17T11:30:00.000Z",
+        }),
+        makeCard({
+          id: "crd_backlog_blocked_p0",
+          column: "backlog",
+          priority: "p0",
+          blocked: true,
+          blockedByCardIds: ["crd_stale"],
+          updatedAt: "2026-12-17T10:00:00.000Z",
+        }),
+        makeCard({
+          id: "crd_stale",
+          column: "in_progress",
+          priority: "p3",
+          leaseExpiresAt: "2026-12-17T11:50:00.000Z",
+          blocked: true,
+        }),
+        makeCard({
+          id: "crd_input_blocked",
+          column: "needs_input",
+          priority: "p3",
+          blocked: true,
+        }),
+      ];
+
+      const items = getAttentionItems(cards, now);
+      expect(items.map((item) => ({ id: item.card.id, reason: item.reason }))).toEqual([
+        { id: "crd_input_blocked", reason: "needs_input" },
+        { id: "crd_stale", reason: "stale_lease" },
+        { id: "crd_backlog_blocked_p0", reason: "blocked" },
+        { id: "crd_ready_blocked_p2", reason: "blocked" },
       ]);
     });
 

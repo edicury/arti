@@ -99,6 +99,9 @@ export function mapBoardCardRow(row: BoardCardRow): BoardCard {
     linkedArtifactIds: row.linkedArtifactIds ?? [],
     externalLinks: row.externalLinks ?? [],
     specPhaseId: row.specPhaseId ?? null,
+    blocked: row.blocked ?? false,
+    blockedReason: row.blockedReason ?? null,
+    blockedByCardIds: row.blockedByCardIds ?? [],
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
@@ -180,6 +183,18 @@ function mergeUniqueStrings(existing: readonly string[], incoming: readonly stri
     }
   }
   return merged;
+}
+
+function normalizeBlockedByCardIds(cardIds: readonly string[], selfCardId: string): string[] {
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const id of cardIds) {
+    if (id !== selfCardId && !seen.has(id)) {
+      seen.add(id);
+      normalized.push(id);
+    }
+  }
+  return normalized;
 }
 
 function mergeExternalLinks(
@@ -279,6 +294,9 @@ export interface CreateBoardCardParams {
   readonly linkedArtifactIds?: readonly string[] | undefined;
   readonly externalLinks?: readonly CardExternalLink[] | undefined;
   readonly specPhaseId?: string | null | undefined;
+  readonly blocked?: boolean | undefined;
+  readonly blockedReason?: string | null | undefined;
+  readonly blockedByCardIds?: readonly string[] | undefined;
   readonly actorType?: CardActorType | undefined;
   readonly actorName?: string | undefined;
 }
@@ -297,6 +315,9 @@ export interface UpdateBoardCardParams {
   readonly externalLinks?: readonly CardExternalLink[] | undefined;
   readonly progressNote?: string | null | undefined;
   readonly agentStatus?: CardAgentStatus | undefined;
+  readonly blocked?: boolean | undefined;
+  readonly blockedReason?: string | null | undefined;
+  readonly blockedByCardIds?: readonly string[] | undefined;
   readonly actorType?: CardActorType | undefined;
   readonly actorName?: string | undefined;
 }
@@ -825,6 +846,11 @@ export class BoardService {
         linkedArtifactIds: params.linkedArtifactIds ? [...params.linkedArtifactIds] : [],
         externalLinks: params.externalLinks ? [...params.externalLinks] : [],
         specPhaseId: params.specPhaseId ?? null,
+        blocked: params.blocked ?? false,
+        blockedReason: params.blockedReason ?? null,
+        blockedByCardIds: params.blockedByCardIds
+          ? normalizeBlockedByCardIds(params.blockedByCardIds, id)
+          : [],
         createdAt: now,
         updatedAt: now,
       })
@@ -883,7 +909,13 @@ export class BoardService {
     if (params.externalLinks !== undefined) updates.externalLinks = [...params.externalLinks];
     if (params.progressNote !== undefined) updates.progressNote = params.progressNote;
     if (params.agentStatus !== undefined) updates.agentStatus = params.agentStatus;
+    if (params.blocked !== undefined) updates.blocked = params.blocked;
+    if (params.blockedReason !== undefined) updates.blockedReason = params.blockedReason;
+    if (params.blockedByCardIds !== undefined) {
+      updates.blockedByCardIds = normalizeBlockedByCardIds(params.blockedByCardIds, params.cardId);
+    }
 
+    const blockedChanged = params.blocked !== undefined && params.blocked !== existing.blocked;
     const columnChanged = params.column !== undefined && params.column !== existing.column;
     if (params.column !== undefined) {
       updates.column = params.column;
@@ -917,6 +949,21 @@ export class BoardService {
         actorName: params.actorName ?? "human",
         kind: "status_change",
         body: `Moved from ${existing.column} to ${params.column}`,
+        createdAt: now,
+      });
+    }
+
+    if (blockedChanged && params.blocked !== undefined) {
+      const reasonSuffix =
+        params.blocked && updated.blockedReason !== null && updated.blockedReason.trim().length > 0
+          ? `: ${updated.blockedReason.trim()}`
+          : "";
+      await this.logCardEvent({
+        cardId: updated.id,
+        actorType: params.actorType ?? "human",
+        actorName: params.actorName ?? "human",
+        kind: "status_change",
+        body: params.blocked ? `Marked as blocked${reasonSuffix}` : "Unblocked",
         createdAt: now,
       });
     }
@@ -965,6 +1012,7 @@ export class BoardService {
           eq(boardCards.boardId, params.boardId),
           isNull(boardCards.deletedAt),
           eq(boardCards.column, "ready"),
+          eq(boardCards.blocked, false),
           or(
             isNull(boardCards.claimedBy),
             isNull(boardCards.leaseExpiresAt),
@@ -992,6 +1040,16 @@ export class BoardService {
       const existing = existingRows[0];
       if (existing === undefined) {
         throw notFound(`Card "${params.cardId}" not found on board "${params.boardId}"`);
+      }
+
+      if (existing.blocked) {
+        throw conflict("Card is blocked and cannot be claimed", {
+          cardId: existing.id,
+          column: existing.column,
+          blocked: existing.blocked,
+          blockedReason: existing.blockedReason ?? null,
+          blockedByCardIds: existing.blockedByCardIds ?? [],
+        });
       }
 
       throw conflict(
@@ -1047,6 +1105,7 @@ export class BoardService {
             WHERE ${boardCards.boardId} = ${params.boardId}
               AND ${boardCards.deletedAt} IS NULL
               AND ${boardCards.column} = 'ready'
+              AND ${boardCards.blocked} = false
               AND (
                 ${boardCards.claimedBy} IS NULL
                 OR ${boardCards.leaseExpiresAt} IS NULL
