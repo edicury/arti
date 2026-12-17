@@ -6,6 +6,8 @@ import {
   buildSwimlaneDropPatch,
   formatEventKindLabel,
   formatLeaseRemaining,
+  getAttentionItems,
+  getCardSwimlaneId,
   groupCardsByColumn,
   groupCardsIntoSwimlanes,
   isSpecArtifact,
@@ -411,6 +413,112 @@ describe("Arti Boards web helpers & API client", () => {
         priority: "p0",
         tags: ["Frontend"],
       });
+    });
+  });
+
+  describe("attention queue & swimlane lookup helpers", () => {
+    it("orders attention items by reason (needs_input -> in_review -> stale_lease), then priority, then updatedAt desc", () => {
+      const now = Date.parse("2026-12-17T12:00:00.000Z");
+
+      const cards = [
+        // Excluded cards
+        makeCard({ id: "crd_backlog", column: "backlog", priority: "p0" }),
+        makeCard({ id: "crd_ready", column: "ready", priority: "p0" }),
+        makeCard({ id: "crd_done", column: "done", priority: "p0" }),
+        makeCard({
+          id: "crd_healthy_prog",
+          column: "in_progress",
+          priority: "p0",
+          leaseExpiresAt: "2026-12-17T12:15:00.000Z",
+        }),
+        makeCard({
+          id: "crd_no_lease_prog",
+          column: "in_progress",
+          priority: "p0",
+          leaseExpiresAt: null,
+        }),
+        // Included: stale leases
+        makeCard({
+          id: "crd_stale_p2",
+          column: "in_progress",
+          priority: "p2",
+          leaseExpiresAt: "2026-12-17T11:50:00.000Z",
+          updatedAt: "2026-12-17T11:55:00.000Z",
+        }),
+        makeCard({
+          id: "crd_stale_p0",
+          column: "in_progress",
+          priority: "p0",
+          leaseExpiresAt: "2026-12-17T11:45:00.000Z",
+          updatedAt: "2026-12-17T11:40:00.000Z",
+        }),
+        // Included: in_review
+        makeCard({
+          id: "crd_rev_p1_older",
+          column: "in_review",
+          priority: "p1",
+          updatedAt: "2026-12-17T10:00:00.000Z",
+        }),
+        makeCard({
+          id: "crd_rev_p1_newer",
+          column: "in_review",
+          priority: "p1",
+          updatedAt: "2026-12-17T11:30:00.000Z",
+        }),
+        makeCard({
+          id: "crd_rev_p0",
+          column: "in_review",
+          priority: "p0",
+          updatedAt: "2026-12-17T09:00:00.000Z",
+        }),
+        // Included: needs_input
+        makeCard({
+          id: "crd_input_p2",
+          column: "needs_input",
+          priority: "p2",
+          updatedAt: "2026-12-17T11:59:00.000Z",
+        }),
+        makeCard({
+          id: "crd_input_p0",
+          column: "needs_input",
+          priority: "p0",
+          updatedAt: "2026-12-17T08:00:00.000Z",
+        }),
+      ];
+
+      const items = getAttentionItems(cards, now);
+      expect(items.map((item) => ({ id: item.card.id, reason: item.reason }))).toEqual([
+        { id: "crd_input_p0", reason: "needs_input" },
+        { id: "crd_input_p2", reason: "needs_input" },
+        { id: "crd_rev_p0", reason: "in_review" },
+        { id: "crd_rev_p1_newer", reason: "in_review" },
+        { id: "crd_rev_p1_older", reason: "in_review" },
+        { id: "crd_stale_p0", reason: "stale_lease" },
+        { id: "crd_stale_p2", reason: "stale_lease" },
+      ]);
+    });
+
+    it("resolves card swimlane IDs across none, topic, priority, and agent groupings", () => {
+      const tagged = makeCard({
+        id: "crd_1",
+        tags: [" Backend ", "api"],
+        priority: "p1",
+        claimedBy: " worker-a ",
+      });
+      const untaggedUnassigned = makeCard({
+        id: "crd_2",
+        tags: ["  "],
+        priority: "p3",
+        claimedBy: null,
+      });
+
+      expect(getCardSwimlaneId(tagged, "none")).toBeNull();
+      expect(getCardSwimlaneId(tagged, "topic")).toBe("Backend");
+      expect(getCardSwimlaneId(untaggedUnassigned, "topic")).toBe(UNCATEGORIZED_SWIMLANE_ID);
+      expect(getCardSwimlaneId(tagged, "priority")).toBe("p1");
+      expect(getCardSwimlaneId(untaggedUnassigned, "priority")).toBe("p3");
+      expect(getCardSwimlaneId(tagged, "agent")).toBe("worker-a");
+      expect(getCardSwimlaneId(untaggedUnassigned, "agent")).toBe(UNASSIGNED_SWIMLANE_ID);
     });
   });
 });

@@ -13,9 +13,12 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   Bot,
   Check,
+  CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
@@ -33,7 +36,15 @@ import {
   Unlock,
   X,
 } from "lucide-react";
-import { type DragEvent, type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  type DragEvent,
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { AppShell } from "../components/AppShell";
 import {
   applyOptimisticCardPatch,
@@ -43,6 +54,8 @@ import {
   buildSwimlaneDropPatch,
   CARD_PRIORITY_META,
   formatLeaseRemaining,
+  getAttentionItems,
+  getCardSwimlaneId,
   groupCardsByColumn,
   groupCardsIntoSwimlanes,
   isBoardGroupBy,
@@ -100,6 +113,12 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
   const [groupBy, setGroupBy] = useState<BoardGroupBy>(() => readStoredGroupBy(boardId));
   const [collapsedLaneIds, setCollapsedLaneIds] = useState<Set<string>>(() => new Set());
 
+  // Needs-attention navigator state
+  const [focusedCardId, setFocusedCardId] = useState<string | null>(null);
+  const [attentionCursorId, setAttentionCursorId] = useState<string | null>(null);
+  const spotlightTimerRef = useRef<number | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+
   // Header edit & toast state
   const [draftTitle, setDraftTitle] = useState("");
   const [syncBanner, setSyncBanner] = useState<{
@@ -137,7 +156,20 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
   useEffect(() => {
     setGroupBy(readStoredGroupBy(boardId));
     setCollapsedLaneIds(new Set());
+    setFocusedCardId(null);
+    setAttentionCursorId(null);
   }, [boardId]);
+
+  useEffect(() => {
+    return () => {
+      if (spotlightTimerRef.current !== null) {
+        window.clearTimeout(spotlightTimerRef.current);
+      }
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
 
   const handleInputFocusChange = useCallback((focused: boolean): void => {
     setFocusedInputs((prev) => Math.max(0, prev + (focused ? 1 : -1)));
@@ -199,6 +231,126 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
   const cardsByColumn = useMemo(() => groupCardsByColumn(cards), [cards]);
 
   const swimlanes = useMemo(() => groupCardsIntoSwimlanes(cards, groupBy), [cards, groupBy]);
+
+  const attentionItems = useMemo(() => getAttentionItems(cards), [cards]);
+
+  const attentionCursorIndex = useMemo(() => {
+    if (attentionCursorId === null) return -1;
+    return attentionItems.findIndex((item) => item.card.id === attentionCursorId);
+  }, [attentionItems, attentionCursorId]);
+
+  const attentionBreakdown = useMemo(() => {
+    let needsInput = 0;
+    let inReview = 0;
+    let staleLease = 0;
+    for (const item of attentionItems) {
+      if (item.reason === "needs_input") needsInput += 1;
+      else if (item.reason === "in_review") inReview += 1;
+      else staleLease += 1;
+    }
+    const parts: string[] = [];
+    if (needsInput > 0) parts.push(`${needsInput} needs input`);
+    if (inReview > 0) parts.push(`${inReview} in review`);
+    if (staleLease > 0) {
+      parts.push(`${staleLease} stale ${staleLease === 1 ? "lease" : "leases"}`);
+    }
+    return parts.join(" · ");
+  }, [attentionItems]);
+
+  const jumpToAttentionItem = useCallback(
+    (direction: "next" | "prev"): void => {
+      if (attentionItems.length === 0) return;
+
+      const currentIdx =
+        attentionCursorId !== null
+          ? attentionItems.findIndex((item) => item.card.id === attentionCursorId)
+          : -1;
+      const nextIdx =
+        currentIdx === -1
+          ? direction === "next"
+            ? 0
+            : attentionItems.length - 1
+          : direction === "next"
+            ? (currentIdx + 1) % attentionItems.length
+            : (currentIdx - 1 + attentionItems.length) % attentionItems.length;
+
+      const target = attentionItems[nextIdx];
+      if (target === undefined) return;
+
+      if (groupBy !== "none") {
+        const laneId = getCardSwimlaneId(target.card, groupBy);
+        if (laneId !== null) {
+          setCollapsedLaneIds((prev) => {
+            if (prev.size === 0) return prev;
+            const next = new Set(prev);
+            let changed = next.delete(laneId);
+            if (!changed && groupBy === "topic") {
+              const lower = laneId.toLowerCase();
+              for (const id of prev) {
+                if (id.toLowerCase() === lower) {
+                  next.delete(id);
+                  changed = true;
+                }
+              }
+            }
+            return changed ? next : prev;
+          });
+        }
+      }
+
+      const targetCardId = target.card.id;
+      setFocusedCardId(targetCardId);
+      setAttentionCursorId(targetCardId);
+
+      if (spotlightTimerRef.current !== null) {
+        window.clearTimeout(spotlightTimerRef.current);
+      }
+      spotlightTimerRef.current = window.setTimeout(() => {
+        spotlightTimerRef.current = null;
+        setFocusedCardId((current) => (current === targetCardId ? null : current));
+      }, 2800);
+
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+      }
+      const scrollToCard = (retriesLeft: number): void => {
+        scrollRafRef.current = window.requestAnimationFrame(() => {
+          scrollRafRef.current = null;
+          const selector = `[data-board-card-id="${targetCardId.replace(/"/g, '\\"')}"]`;
+          const el = document.querySelector<HTMLElement>(selector);
+          if (el !== null) {
+            el.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
+          } else if (retriesLeft > 0) {
+            scrollToCard(retriesLeft - 1);
+          }
+        });
+      };
+      scrollToCard(1);
+    },
+    [attentionItems, attentionCursorId, groupBy],
+  );
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key !== "]" && event.key !== "[") return;
+      if (attentionItems.length === 0) return;
+
+      const target = event.target as HTMLElement | null;
+      if (target !== null) {
+        const tag = target.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) {
+          return;
+        }
+      }
+
+      event.preventDefault();
+      jumpToAttentionItem(event.key === "]" ? "next" : "prev");
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [attentionItems.length, jumpToAttentionItem]);
 
   const allLanesCollapsed =
     swimlanes.length > 0 && swimlanes.every((lane) => collapsedLaneIds.has(lane.id));
@@ -510,19 +662,23 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
     const isNeedsInput = card.column === "needs_input";
     const isInProgress = card.column === "in_progress";
     const isInReview = card.column === "in_review";
+    const isFocused = focusedCardId === card.id;
 
     return (
       <article
         key={card.id}
+        data-board-card-id={card.id}
         draggable
         onDragStart={(e) => handleDragStart(e, card)}
         onDragEnd={handleDragEnd}
         className={cn(
           "group rounded-lg border bg-white p-3 text-left shadow-2xs transition-all hover:border-zinc-400 dark:bg-zinc-950 dark:hover:border-zinc-600",
           draggingCardId === card.id && "opacity-45",
-          isNeedsInput
-            ? "border-amber-400/80 ring-1 ring-amber-400/30 dark:border-amber-500/60 dark:ring-amber-500/20"
-            : "border-zinc-200 dark:border-zinc-800",
+          isFocused
+            ? "border-amber-400 ring-2 ring-amber-400 dark:border-amber-400 dark:ring-amber-400/90 shadow-[0_0_0_4px_rgba(245,158,11,0.18)] transition-shadow duration-300"
+            : isNeedsInput
+              ? "border-amber-400/80 ring-1 ring-amber-400/30 dark:border-amber-500/60 dark:ring-amber-500/20"
+              : "border-zinc-200 dark:border-zinc-800",
         )}
       >
         <button
@@ -906,6 +1062,63 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {board !== null &&
+              (attentionItems.length > 0 ? (
+                <fieldset
+                  aria-label="Needs attention navigator"
+                  className="m-0 inline-flex items-center overflow-hidden rounded-lg border border-amber-300/80 bg-amber-50/80 p-0 shadow-2xs dark:border-amber-500/35 dark:bg-amber-950/35"
+                >
+                  <div
+                    title={attentionBreakdown}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-amber-900 dark:text-amber-200"
+                  >
+                    <span className="relative flex h-2 w-2 shrink-0">
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
+                      <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-500" />
+                    </span>
+                    <span>Needs attention</span>
+                    <span className="rounded-full bg-amber-200/80 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-amber-900 dark:bg-amber-500/25 dark:text-amber-200">
+                      {attentionItems.length}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center border-l border-amber-300/70 dark:border-amber-500/30">
+                    <button
+                      type="button"
+                      onClick={() => jumpToAttentionItem("prev")}
+                      title="Previous item needing attention ([)"
+                      aria-label="Previous item needing attention"
+                      className="inline-flex h-7 w-6 items-center justify-center text-amber-800 transition-colors hover:bg-amber-200/60 dark:text-amber-200 dark:hover:bg-amber-500/20 cursor-pointer"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => jumpToAttentionItem("next")}
+                      title="Next item needing attention (])"
+                      aria-label="Next item needing attention"
+                      className="inline-flex h-7 items-center gap-1 bg-zinc-900 px-2.5 text-xs font-medium text-white transition-colors hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200 cursor-pointer"
+                    >
+                      <span>Next</span>
+                      {attentionCursorIndex >= 0 && (
+                        <span className="font-mono text-[10px] opacity-75">
+                          {attentionCursorIndex + 1}/{attentionItems.length}
+                        </span>
+                      )}
+                      <ArrowRight className="h-3 w-3" />
+                    </button>
+                  </div>
+                </fieldset>
+              ) : (
+                <span
+                  title="No cards waiting on input, review, or stale leases"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200/90 bg-emerald-50/80 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-950/35 dark:text-emerald-300"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>All clear</span>
+                </span>
+              ))}
+
             <fieldset
               aria-label="Group cards by"
               className="m-0 inline-flex items-center rounded-lg border border-zinc-200 bg-zinc-100/90 p-0.5 dark:border-zinc-800 dark:bg-zinc-900"

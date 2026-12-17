@@ -137,6 +137,63 @@ export function formatLeaseRemaining(
   };
 }
 
+export function isLeaseStale(leaseExpiresAt: string | null, nowMs: number = Date.now()): boolean {
+  return formatLeaseRemaining(leaseExpiresAt, nowMs)?.isStale === true;
+}
+
+export type AttentionReason = "needs_input" | "in_review" | "stale_lease";
+
+export interface AttentionItem {
+  readonly card: BoardCard;
+  readonly reason: AttentionReason;
+}
+
+const ATTENTION_REASON_RANK: Record<AttentionReason, number> = {
+  needs_input: 0,
+  in_review: 1,
+  stale_lease: 2,
+};
+
+const CARD_PRIORITY_RANK: Record<CardPriority, number> = {
+  p0: 0,
+  p1: 1,
+  p2: 2,
+  p3: 3,
+};
+
+export function getAttentionItems(
+  cards: readonly BoardCard[],
+  nowMs: number = Date.now(),
+): AttentionItem[] {
+  const items: AttentionItem[] = [];
+  for (const card of cards) {
+    if (card.column === "needs_input") {
+      items.push({ card, reason: "needs_input" });
+    } else if (card.column === "in_review") {
+      items.push({ card, reason: "in_review" });
+    } else if (card.column === "in_progress" && isLeaseStale(card.leaseExpiresAt, nowMs)) {
+      items.push({ card, reason: "stale_lease" });
+    }
+  }
+
+  items.sort((a, b) => {
+    const rankDiff = ATTENTION_REASON_RANK[a.reason] - ATTENTION_REASON_RANK[b.reason];
+    if (rankDiff !== 0) return rankDiff;
+
+    const priorityDiff = CARD_PRIORITY_RANK[a.card.priority] - CARD_PRIORITY_RANK[b.card.priority];
+    if (priorityDiff !== 0) return priorityDiff;
+
+    const aUpdated = Date.parse(a.card.updatedAt);
+    const bUpdated = Date.parse(b.card.updatedAt);
+    if (!Number.isNaN(aUpdated) && !Number.isNaN(bUpdated) && aUpdated !== bUpdated) {
+      return bUpdated - aUpdated;
+    }
+    return b.card.updatedAt.localeCompare(a.card.updatedAt);
+  });
+
+  return items;
+}
+
 export function groupCardsByColumn(cards: readonly BoardCard[]): Record<BoardColumn, BoardCard[]> {
   const grouped: Record<BoardColumn, BoardCard[]> = {
     backlog: [],
@@ -310,6 +367,21 @@ export function groupCardsIntoSwimlanes(
     agentLanes.push(buildSwimlane(UNASSIGNED_SWIMLANE_ID, "Unassigned", unassigned));
   }
   return agentLanes;
+}
+
+export function getCardSwimlaneId(card: BoardCard, groupBy: BoardGroupBy): string | null {
+  if (groupBy === "none") {
+    return null;
+  }
+  if (groupBy === "topic") {
+    const primary = card.tags[0]?.trim() ?? "";
+    return primary.length > 0 ? primary : UNCATEGORIZED_SWIMLANE_ID;
+  }
+  if (groupBy === "priority") {
+    return card.priority;
+  }
+  const agent = card.claimedBy?.trim() ?? "";
+  return agent.length > 0 ? agent : UNASSIGNED_SWIMLANE_ID;
 }
 
 export function buildSwimlaneDropPatch(
