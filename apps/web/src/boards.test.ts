@@ -2,11 +2,16 @@ import type { Artifact, BoardCard } from "@arti/shared";
 import { describe, expect, it, vi } from "vitest";
 import {
   applyOptimisticCardMove,
+  applyOptimisticCardPatch,
+  buildSwimlaneDropPatch,
   formatEventKindLabel,
   formatLeaseRemaining,
   groupCardsByColumn,
+  groupCardsIntoSwimlanes,
   isSpecArtifact,
   sortArtifactsForSpecPicker,
+  UNASSIGNED_SWIMLANE_ID,
+  UNCATEGORIZED_SWIMLANE_ID,
 } from "./components/boards/board-helpers";
 import { createApiClient } from "./lib/api-client";
 
@@ -241,6 +246,171 @@ describe("Arti Boards web helpers & API client", () => {
       expect(formatEventKindLabel("input_requested")).toBe("requested input");
       expect(formatEventKindLabel("input_answered")).toBe("answered input");
       expect(formatEventKindLabel("spec_synced")).toBe("synced from spec");
+    });
+  });
+
+  describe("swimlane grouping & cross-lane drop helpers", () => {
+    it("returns an empty array when groupBy is 'none'", () => {
+      const cards = [makeCard({ id: "crd_1", tags: ["Backend"] })];
+      expect(groupCardsIntoSwimlanes(cards, "none")).toEqual([]);
+    });
+
+    it("groups cards by primary topic case-insensitively, sorts alphabetically, and places Uncategorized last", () => {
+      const cards = [
+        makeCard({ id: "crd_1", tags: ["Frontend", "ui"], column: "done", position: 1 }),
+        makeCard({ id: "crd_2", tags: ["Backend", "api"], column: "in_progress", position: 0 }),
+        makeCard({ id: "crd_3", tags: ["frontend", "css"], column: "needs_input", position: 0 }),
+        makeCard({ id: "crd_4", tags: [], column: "ready", position: 0 }),
+        makeCard({ id: "crd_5", tags: ["  "], column: "done", position: 1 }),
+        makeCard({ id: "crd_6", tags: ["backend"], column: "done", position: 2 }),
+      ];
+
+      const lanes = groupCardsIntoSwimlanes(cards, "topic");
+      expect(lanes.map((l) => ({ id: l.id, label: l.label }))).toEqual([
+        { id: "Backend", label: "Backend" },
+        { id: "Frontend", label: "Frontend" },
+        { id: UNCATEGORIZED_SWIMLANE_ID, label: "Uncategorized" },
+      ]);
+
+      expect(lanes[0]).toMatchObject({
+        id: "Backend",
+        doneCount: 1,
+        inProgressCount: 1,
+        needsInputCount: 0,
+      });
+      expect(lanes[0]?.cards.map((c) => c.id)).toEqual(["crd_2", "crd_6"]);
+
+      expect(lanes[1]).toMatchObject({
+        id: "Frontend",
+        doneCount: 1,
+        inProgressCount: 0,
+        needsInputCount: 1,
+      });
+      expect(lanes[1]?.cards.map((c) => c.id)).toEqual(["crd_3", "crd_1"]);
+
+      expect(lanes[2]).toMatchObject({
+        id: UNCATEGORIZED_SWIMLANE_ID,
+        label: "Uncategorized",
+        doneCount: 1,
+        inProgressCount: 0,
+        needsInputCount: 0,
+      });
+      expect(lanes[2]?.cards.map((c) => c.id)).toEqual(["crd_4", "crd_5"]);
+    });
+
+    it("groups cards by priority in strict p0-p3 order and omits empty priority lanes", () => {
+      const cards = [
+        makeCard({ id: "crd_p3", priority: "p3", column: "backlog" }),
+        makeCard({ id: "crd_p0", priority: "p0", column: "in_progress" }),
+        makeCard({ id: "crd_p1_a", priority: "p1", column: "done" }),
+        makeCard({ id: "crd_p1_b", priority: "p1", column: "needs_input" }),
+      ];
+
+      const lanes = groupCardsIntoSwimlanes(cards, "priority");
+      expect(lanes.map((l) => l.id)).toEqual(["p0", "p1", "p3"]);
+      expect(lanes.map((l) => l.label)).toEqual(["P0", "P1", "P3"]);
+      expect(lanes[0]).toMatchObject({ inProgressCount: 1, doneCount: 0, needsInputCount: 0 });
+      expect(lanes[1]).toMatchObject({ inProgressCount: 0, doneCount: 1, needsInputCount: 1 });
+    });
+
+    it("groups cards by agent alphabetically with Unassigned last", () => {
+      const cards = [
+        makeCard({ id: "crd_1", claimedBy: "worker-b", column: "in_progress" }),
+        makeCard({ id: "crd_2", claimedBy: null, column: "ready" }),
+        makeCard({ id: "crd_3", claimedBy: "worker-a", column: "done" }),
+        makeCard({ id: "crd_4", claimedBy: "worker-a", column: "needs_input" }),
+      ];
+
+      const lanes = groupCardsIntoSwimlanes(cards, "agent");
+      expect(lanes.map((l) => ({ id: l.id, label: l.label }))).toEqual([
+        { id: "worker-a", label: "worker-a" },
+        { id: "worker-b", label: "worker-b" },
+        { id: UNASSIGNED_SWIMLANE_ID, label: "Unassigned" },
+      ]);
+      expect(lanes[0]).toMatchObject({ doneCount: 1, needsInputCount: 1, inProgressCount: 0 });
+      expect(lanes[1]).toMatchObject({ doneCount: 0, needsInputCount: 0, inProgressCount: 1 });
+    });
+
+    it("builds topic drop patches preserving secondary tags and deduplicating case-insensitively", () => {
+      const card = makeCard({
+        id: "crd_1",
+        column: "ready",
+        tags: ["Backend", "frontend", "api", "API"],
+      });
+
+      // Cross-lane + cross-column drop
+      expect(buildSwimlaneDropPatch(card, "in_progress", "topic", "Frontend")).toEqual({
+        column: "in_progress",
+        tags: ["Frontend", "api"],
+      });
+
+      // Same column, move to Uncategorized
+      expect(buildSwimlaneDropPatch(card, "ready", "topic", UNCATEGORIZED_SWIMLANE_ID)).toEqual({
+        tags: [],
+      });
+
+      // Same lane (case-insensitive) + different column -> only column changes
+      expect(buildSwimlaneDropPatch(card, "done", "topic", "backend")).toEqual({
+        column: "done",
+      });
+
+      // Exact same lane & column -> null (no-op)
+      expect(buildSwimlaneDropPatch(card, "ready", "topic", "Backend")).toBeNull();
+
+      // Uncategorized card dropped on Uncategorized in same column -> null
+      const uncategorized = makeCard({ id: "crd_2", column: "backlog", tags: [] });
+      expect(
+        buildSwimlaneDropPatch(uncategorized, "backlog", "topic", UNCATEGORIZED_SWIMLANE_ID),
+      ).toBeNull();
+    });
+
+    it("builds priority and agent drop patches correctly", () => {
+      const card = makeCard({
+        id: "crd_1",
+        column: "ready",
+        priority: "p2",
+        claimedBy: "worker-a",
+      });
+
+      // Cross-priority + cross-column
+      expect(buildSwimlaneDropPatch(card, "in_review", "priority", "p0")).toEqual({
+        column: "in_review",
+        priority: "p0",
+      });
+
+      // Cross-priority, same column
+      expect(buildSwimlaneDropPatch(card, "ready", "priority", "p1")).toEqual({
+        priority: "p1",
+      });
+
+      // Same priority, same column -> null
+      expect(buildSwimlaneDropPatch(card, "ready", "priority", "p2")).toBeNull();
+
+      // Agent swimlanes only change column, never claimedBy
+      expect(buildSwimlaneDropPatch(card, "done", "agent", "worker-b")).toEqual({
+        column: "done",
+      });
+      expect(buildSwimlaneDropPatch(card, "ready", "agent", "worker-b")).toBeNull();
+    });
+
+    it("applies optimistic card patches across column, priority, and tags", () => {
+      const cards = [
+        makeCard({ id: "crd_1", column: "ready", priority: "p2", tags: ["Backend"], position: 0 }),
+        makeCard({ id: "crd_2", column: "in_progress", position: 2 }),
+      ];
+
+      const patched = applyOptimisticCardPatch(cards, "crd_1", {
+        column: "in_progress",
+        priority: "p0",
+        tags: ["Frontend"],
+      });
+
+      expect(patched.find((c) => c.id === "crd_1")).toMatchObject({
+        column: "in_progress",
+        position: 3,
+        priority: "p0",
+        tags: ["Frontend"],
+      });
     });
   });
 });

@@ -4,7 +4,9 @@ import {
   type BoardCard,
   type BoardCardEvent,
   type BoardColumn,
+  CARD_PRIORITIES,
   type CardPriority,
+  type UpdateBoardCardRequest,
 } from "@arti/shared";
 
 export interface BoardColumnMeta {
@@ -158,19 +160,203 @@ export function applyOptimisticCardMove(
   cardId: string,
   targetColumn: BoardColumn,
 ): BoardCard[] {
-  const targetCards = cards.filter((c) => c.column === targetColumn && c.id !== cardId);
-  const nextPosition =
-    targetCards.length > 0 ? Math.max(...targetCards.map((c) => c.position)) + 1 : 0;
+  return applyOptimisticCardPatch(cards, cardId, { column: targetColumn });
+}
+
+export function applyOptimisticCardPatch(
+  cards: readonly BoardCard[],
+  cardId: string,
+  patch: UpdateBoardCardRequest,
+): BoardCard[] {
+  let nextPosition: number | undefined;
+  if (patch.column !== undefined) {
+    const targetCards = cards.filter((c) => c.column === patch.column && c.id !== cardId);
+    nextPosition = targetCards.length > 0 ? Math.max(...targetCards.map((c) => c.position)) + 1 : 0;
+  }
 
   return cards.map((card) =>
     card.id === cardId
       ? {
           ...card,
-          column: targetColumn,
-          position: nextPosition,
+          ...(patch.column !== undefined && nextPosition !== undefined
+            ? { column: patch.column, position: nextPosition }
+            : {}),
+          ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+          ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
         }
       : card,
   );
+}
+
+export type BoardGroupBy = "none" | "topic" | "priority" | "agent";
+
+export const BOARD_GROUP_BY_OPTIONS: readonly {
+  readonly id: BoardGroupBy;
+  readonly label: string;
+}[] = [
+  { id: "none", label: "Flat" },
+  { id: "topic", label: "Topic" },
+  { id: "priority", label: "Priority" },
+  { id: "agent", label: "Agent" },
+];
+
+export const UNCATEGORIZED_SWIMLANE_ID = "__uncategorized__";
+export const UNASSIGNED_SWIMLANE_ID = "__unassigned__";
+
+export interface BoardSwimlane {
+  readonly id: string;
+  readonly label: string;
+  readonly cards: readonly BoardCard[];
+  readonly doneCount: number;
+  readonly needsInputCount: number;
+  readonly inProgressCount: number;
+}
+
+export function isBoardGroupBy(value: unknown): value is BoardGroupBy {
+  return value === "none" || value === "topic" || value === "priority" || value === "agent";
+}
+
+function buildSwimlane(id: string, label: string, laneCards: BoardCard[]): BoardSwimlane {
+  const sorted = [...laneCards].sort((a, b) => a.position - b.position);
+  let doneCount = 0;
+  let needsInputCount = 0;
+  let inProgressCount = 0;
+  for (const card of sorted) {
+    if (card.column === "done") doneCount += 1;
+    else if (card.column === "needs_input") needsInputCount += 1;
+    else if (card.column === "in_progress") inProgressCount += 1;
+  }
+  return {
+    id,
+    label,
+    cards: sorted,
+    doneCount,
+    needsInputCount,
+    inProgressCount,
+  };
+}
+
+export function groupCardsIntoSwimlanes(
+  cards: readonly BoardCard[],
+  groupBy: BoardGroupBy,
+): BoardSwimlane[] {
+  if (groupBy === "none") {
+    return [];
+  }
+
+  if (groupBy === "topic") {
+    const byTopic = new Map<string, { id: string; label: string; cards: BoardCard[] }>();
+    const uncategorized: BoardCard[] = [];
+
+    for (const card of cards) {
+      const primary = card.tags[0]?.trim() ?? "";
+      if (primary.length === 0) {
+        uncategorized.push(card);
+        continue;
+      }
+      const key = primary.toLowerCase();
+      const existing = byTopic.get(key);
+      if (existing !== undefined) {
+        existing.cards.push(card);
+      } else {
+        byTopic.set(key, { id: primary, label: primary, cards: [card] });
+      }
+    }
+
+    const namedLanes = [...byTopic.values()]
+      .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }))
+      .map((entry) => buildSwimlane(entry.id, entry.label, entry.cards));
+
+    if (uncategorized.length > 0) {
+      namedLanes.push(buildSwimlane(UNCATEGORIZED_SWIMLANE_ID, "Uncategorized", uncategorized));
+    }
+    return namedLanes;
+  }
+
+  if (groupBy === "priority") {
+    const lanes: BoardSwimlane[] = [];
+    for (const priority of CARD_PRIORITIES) {
+      const matching = cards.filter((c) => c.priority === priority);
+      if (matching.length > 0) {
+        lanes.push(buildSwimlane(priority, CARD_PRIORITY_META[priority].label, matching));
+      }
+    }
+    return lanes;
+  }
+
+  // groupBy === "agent"
+  const byAgent = new Map<string, BoardCard[]>();
+  const unassigned: BoardCard[] = [];
+
+  for (const card of cards) {
+    const agent = card.claimedBy?.trim() ?? "";
+    if (agent.length === 0) {
+      unassigned.push(card);
+      continue;
+    }
+    const existing = byAgent.get(agent);
+    if (existing !== undefined) {
+      existing.push(card);
+    } else {
+      byAgent.set(agent, [card]);
+    }
+  }
+
+  const agentLanes = [...byAgent.entries()]
+    .sort(([a], [b]) => a.localeCompare(b, undefined, { sensitivity: "base" }))
+    .map(([agent, agentCards]) => buildSwimlane(agent, agent, agentCards));
+
+  if (unassigned.length > 0) {
+    agentLanes.push(buildSwimlane(UNASSIGNED_SWIMLANE_ID, "Unassigned", unassigned));
+  }
+  return agentLanes;
+}
+
+export function buildSwimlaneDropPatch(
+  card: BoardCard,
+  targetColumn: BoardColumn,
+  groupBy: BoardGroupBy,
+  targetLaneId: string,
+): UpdateBoardCardRequest | null {
+  const patch: UpdateBoardCardRequest = {};
+
+  if (card.column !== targetColumn) {
+    patch.column = targetColumn;
+  }
+
+  if (groupBy === "topic") {
+    if (targetLaneId === UNCATEGORIZED_SWIMLANE_ID) {
+      if (card.tags.length > 0) {
+        patch.tags = [];
+      }
+    } else {
+      const targetTopic = targetLaneId.trim();
+      const targetNormalized = targetTopic.toLowerCase();
+      const currentNormalized = card.tags[0]?.trim().toLowerCase() ?? "";
+      if (targetTopic.length > 0 && currentNormalized !== targetNormalized) {
+        const seen = new Set<string>([targetNormalized]);
+        const nextTags: string[] = [targetTopic];
+        for (const rawTag of card.tags.slice(1)) {
+          const trimmed = rawTag.trim();
+          const lower = trimmed.toLowerCase();
+          if (trimmed.length > 0 && !seen.has(lower)) {
+            seen.add(lower);
+            nextTags.push(trimmed);
+          }
+        }
+        patch.tags = nextTags;
+      }
+    }
+  } else if (groupBy === "priority") {
+    if ((CARD_PRIORITIES as readonly string[]).includes(targetLaneId)) {
+      const targetPriority = targetLaneId as CardPriority;
+      if (card.priority !== targetPriority) {
+        patch.priority = targetPriority;
+      }
+    }
+  }
+
+  return Object.keys(patch).length > 0 ? patch : null;
 }
 
 export function isSpecArtifact(artifact: Artifact): boolean {

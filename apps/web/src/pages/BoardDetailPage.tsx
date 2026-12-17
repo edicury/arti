@@ -6,6 +6,7 @@ import {
   type BoardDetailResponse,
   CARD_PRIORITIES,
   type CardPriority,
+  type UpdateBoardCardRequest,
 } from "@arti/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -14,6 +15,10 @@ import {
   ArrowLeft,
   Bot,
   Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Clock,
   ExternalLink,
   FileCode2,
@@ -31,13 +36,20 @@ import {
 import { type DragEvent, type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import {
-  applyOptimisticCardMove,
+  applyOptimisticCardPatch,
   BOARD_COLUMN_META,
+  BOARD_GROUP_BY_OPTIONS,
+  type BoardGroupBy,
+  buildSwimlaneDropPatch,
   CARD_PRIORITY_META,
   formatLeaseRemaining,
   groupCardsByColumn,
+  groupCardsIntoSwimlanes,
+  isBoardGroupBy,
   isSpecArtifact,
   sortArtifactsForSpecPicker,
+  UNASSIGNED_SWIMLANE_ID,
+  UNCATEGORIZED_SWIMLANE_ID,
 } from "../components/boards/board-helpers";
 import { CardDetailDrawer } from "../components/boards/CardDetailDrawer";
 import { InlineInputResolver } from "../components/boards/InlineInputResolver";
@@ -49,6 +61,23 @@ export interface BoardDetailPageProps {
   readonly boardId: string;
 }
 
+function readStoredGroupBy(boardId: string): BoardGroupBy {
+  try {
+    const stored = window.localStorage.getItem(`arti.board.groupBy.${boardId}`);
+    return isBoardGroupBy(stored) ? stored : "none";
+  } catch {
+    return "none";
+  }
+}
+
+function writeStoredGroupBy(boardId: string, groupBy: BoardGroupBy): void {
+  try {
+    window.localStorage.setItem(`arti.board.groupBy.${boardId}`, groupBy);
+  } catch {
+    // Ignore storage errors (private browsing, quota, or non-browser environments)
+  }
+}
+
 export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
   const { authMode, isLoading: authLoading, isAuthenticated, user } = useAuth();
   const navigate = useNavigate();
@@ -57,11 +86,19 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
   // Interactive UI states that pause 4s live polling
   const [draggingCardId, setDraggingCardId] = useState<string | null>(null);
   const [dragOverColumn, setDragOverColumn] = useState<BoardColumn | null>(null);
+  const [dragOverCell, setDragOverCell] = useState<{
+    readonly laneId: string;
+    readonly column: BoardColumn;
+  } | null>(null);
   const [focusedInputs, setFocusedInputs] = useState(0);
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [newCardModalOpen, setNewCardModalOpen] = useState(false);
   const [specModalOpen, setSpecModalOpen] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
+
+  // Swimlane grouping & collapse state
+  const [groupBy, setGroupBy] = useState<BoardGroupBy>(() => readStoredGroupBy(boardId));
+  const [collapsedLaneIds, setCollapsedLaneIds] = useState<Set<string>>(() => new Set());
 
   // Header edit & toast state
   const [draftTitle, setDraftTitle] = useState("");
@@ -71,8 +108,11 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
   } | null>(null);
   const [selectedSpecId, setSelectedSpecId] = useState("");
 
-  // Quick-add per column state
-  const [quickAddColumn, setQuickAddColumn] = useState<BoardColumn | null>(null);
+  // Quick-add per column (or swimlane cell) state
+  const [quickAddTarget, setQuickAddTarget] = useState<{
+    readonly column: BoardColumn;
+    readonly laneId: string | null;
+  } | null>(null);
   const [quickAddTitle, setQuickAddTitle] = useState("");
 
   // New Card modal form state
@@ -94,6 +134,11 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
     }
   }, [authLoading, authMode, isAuthenticated, navigate]);
 
+  useEffect(() => {
+    setGroupBy(readStoredGroupBy(boardId));
+    setCollapsedLaneIds(new Set());
+  }, [boardId]);
+
   const handleInputFocusChange = useCallback((focused: boolean): void => {
     setFocusedInputs((prev) => Math.max(0, prev + (focused ? 1 : -1)));
   }, []);
@@ -105,7 +150,7 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
     newCardModalOpen ||
     specModalOpen ||
     editingTitle ||
-    quickAddColumn !== null ||
+    quickAddTarget !== null ||
     feedbackCardId !== null;
 
   const queryEnabled = !authLoading && (authMode === "local" || isAuthenticated);
@@ -152,6 +197,11 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
   }, [board?.folderId, foldersQuery.data?.items]);
 
   const cardsByColumn = useMemo(() => groupCardsByColumn(cards), [cards]);
+
+  const swimlanes = useMemo(() => groupCardsIntoSwimlanes(cards, groupBy), [cards, groupBy]);
+
+  const allLanesCollapsed =
+    swimlanes.length > 0 && swimlanes.every((lane) => collapsedLaneIds.has(lane.id));
 
   const selectedCard = useMemo(
     () => (selectedCardId !== null ? cards.find((c) => c.id === selectedCardId) : undefined),
@@ -201,7 +251,7 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
       setNewCardDesc("");
       setNewCardTags("");
       setNewCardError(null);
-      setQuickAddColumn(null);
+      setQuickAddTarget(null);
       setQuickAddTitle("");
       invalidateBoardQueries();
     },
@@ -211,15 +261,20 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
   });
 
   const moveCardMutation = useMutation({
-    mutationFn: ({ cardId, column }: { readonly cardId: string; readonly column: BoardColumn }) =>
-      apiClient.updateBoardCard(boardId, cardId, { column }),
-    onMutate: async ({ cardId, column }) => {
+    mutationFn: ({
+      cardId,
+      patch,
+    }: {
+      readonly cardId: string;
+      readonly patch: UpdateBoardCardRequest;
+    }) => apiClient.updateBoardCard(boardId, cardId, patch),
+    onMutate: async ({ cardId, patch }) => {
       await queryClient.cancelQueries({ queryKey: ["board", boardId] });
       const previous = queryClient.getQueryData<BoardDetailResponse>(["board", boardId]);
       if (previous !== undefined) {
         queryClient.setQueryData<BoardDetailResponse>(["board", boardId], {
           ...previous,
-          cards: applyOptimisticCardMove(previous.cards, cardId, column),
+          cards: applyOptimisticCardPatch(previous.cards, cardId, patch),
         });
       }
       return { previous };
@@ -314,11 +369,60 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
     }
   };
 
-  const handleQuickAddSubmit = (event: FormEvent<HTMLFormElement>, column: BoardColumn): void => {
+  const handleGroupByChange = (next: BoardGroupBy): void => {
+    setGroupBy(next);
+    setCollapsedLaneIds(new Set());
+    setQuickAddTarget(null);
+    setQuickAddTitle("");
+    writeStoredGroupBy(boardId, next);
+  };
+
+  const toggleLaneCollapsed = (laneId: string): void => {
+    setCollapsedLaneIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(laneId)) {
+        next.delete(laneId);
+      } else {
+        next.add(laneId);
+      }
+      return next;
+    });
+  };
+
+  const toggleAllLanesCollapsed = (): void => {
+    if (allLanesCollapsed) {
+      setCollapsedLaneIds(new Set());
+    } else {
+      setCollapsedLaneIds(new Set(swimlanes.map((lane) => lane.id)));
+    }
+  };
+
+  const handleQuickAddSubmit = (
+    event: FormEvent<HTMLFormElement>,
+    column: BoardColumn,
+    laneId: string | null = null,
+  ): void => {
     event.preventDefault();
     const trimmed = quickAddTitle.trim();
     if (trimmed.length === 0) return;
-    createCardMutation.mutate({ title: trimmed, column, priority: "p2" });
+
+    const priority: CardPriority =
+      groupBy === "priority" &&
+      laneId !== null &&
+      (CARD_PRIORITIES as readonly string[]).includes(laneId)
+        ? (laneId as CardPriority)
+        : "p2";
+    const tags =
+      groupBy === "topic" && laneId !== null && laneId !== UNCATEGORIZED_SWIMLANE_ID
+        ? [laneId]
+        : undefined;
+
+    createCardMutation.mutate({
+      title: trimmed,
+      column,
+      priority,
+      ...(tags !== undefined ? { tags } : {}),
+    });
   };
 
   const handleNewCardSubmit = (event: FormEvent<HTMLFormElement>): void => {
@@ -349,6 +453,7 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
   const handleDragEnd = (): void => {
     setDraggingCardId(null);
     setDragOverColumn(null);
+    setDragOverCell(null);
   };
 
   const handleColumnDragOver = (event: DragEvent<HTMLElement>, column: BoardColumn): void => {
@@ -367,8 +472,355 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
     if (!cardId) return;
     const existing = cards.find((c) => c.id === cardId);
     if (existing === undefined || existing.column === targetColumn) return;
-    moveCardMutation.mutate({ cardId, column: targetColumn });
+    moveCardMutation.mutate({ cardId, patch: { column: targetColumn } });
   };
+
+  const handleSwimlaneCellDragOver = (
+    event: DragEvent<HTMLElement>,
+    laneId: string,
+    column: BoardColumn,
+  ): void => {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    if (dragOverCell?.laneId !== laneId || dragOverCell?.column !== column) {
+      setDragOverCell({ laneId, column });
+    }
+  };
+
+  const handleSwimlaneCellDrop = (
+    event: DragEvent<HTMLElement>,
+    laneId: string,
+    targetColumn: BoardColumn,
+  ): void => {
+    event.preventDefault();
+    const cardId = event.dataTransfer.getData("text/plain") || draggingCardId;
+    setDraggingCardId(null);
+    setDragOverCell(null);
+    if (!cardId) return;
+    const existing = cards.find((c) => c.id === cardId);
+    if (existing === undefined) return;
+    const patch = buildSwimlaneDropPatch(existing, targetColumn, groupBy, laneId);
+    if (patch === null) return;
+    moveCardMutation.mutate({ cardId, patch });
+  };
+
+  const renderCard = (card: BoardCard) => {
+    const lease = formatLeaseRemaining(card.leaseExpiresAt);
+    const isBusy = busyCardId === card.id;
+    const isNeedsInput = card.column === "needs_input";
+    const isInProgress = card.column === "in_progress";
+    const isInReview = card.column === "in_review";
+
+    return (
+      <article
+        key={card.id}
+        draggable
+        onDragStart={(e) => handleDragStart(e, card)}
+        onDragEnd={handleDragEnd}
+        className={cn(
+          "group rounded-lg border bg-white p-3 text-left shadow-2xs transition-all hover:border-zinc-400 dark:bg-zinc-950 dark:hover:border-zinc-600",
+          draggingCardId === card.id && "opacity-45",
+          isNeedsInput
+            ? "border-amber-400/80 ring-1 ring-amber-400/30 dark:border-amber-500/60 dark:ring-amber-500/20"
+            : "border-zinc-200 dark:border-zinc-800",
+        )}
+      >
+        <button
+          type="button"
+          onClick={() => setSelectedCardId(card.id)}
+          className="block w-full text-left cursor-pointer"
+        >
+          {/* Top metadata row: priority + tags + counts */}
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex flex-wrap items-center gap-1">
+              <span
+                className={cn(
+                  "rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold",
+                  CARD_PRIORITY_META[card.priority].badgeClass,
+                )}
+              >
+                {CARD_PRIORITY_META[card.priority].label}
+              </span>
+              {card.tags.slice(0, 2).map((tag) => (
+                <span
+                  key={tag}
+                  className="max-w-[90px] truncate rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800/90 dark:text-zinc-400"
+                >
+                  {tag}
+                </span>
+              ))}
+              {card.tags.length > 2 && (
+                <span className="font-mono text-[10px] text-zinc-400">+{card.tags.length - 2}</span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 font-mono text-[10px] text-zinc-400">
+              {card.linkedArtifactIds.length > 0 && (
+                <span
+                  className="inline-flex items-center gap-0.5 rounded bg-zinc-100 px-1 py-0.5 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                  title={`${card.linkedArtifactIds.length} linked Arti artifact(s)`}
+                >
+                  <FileCode2 className="h-2.5 w-2.5" />
+                  {card.linkedArtifactIds.length}
+                </span>
+              )}
+              {card.externalLinks.length > 0 && (
+                <span
+                  className="inline-flex items-center gap-0.5 rounded bg-zinc-100 px-1 py-0.5 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                  title={`${card.externalLinks.length} external link(s)`}
+                >
+                  <Link2 className="h-2.5 w-2.5" />
+                  {card.externalLinks.length}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Title */}
+          <p className="text-sm font-medium leading-snug text-zinc-950 group-hover:underline dark:text-zinc-50">
+            {card.title}
+          </p>
+        </button>
+
+        {/* In Progress agent claim & lease */}
+        {isInProgress && (
+          <div className="mt-2.5 space-y-1.5 rounded-md border border-zinc-200/80 bg-zinc-50/80 p-2 text-xs dark:border-zinc-800 dark:bg-zinc-900/70">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-zinc-800 dark:text-zinc-200">
+                <Loader2 className="h-3 w-3 animate-spin text-indigo-500" />
+                <span className="truncate max-w-[130px]">{card.claimedBy ?? "Working"}</span>
+              </span>
+
+              {lease !== null && (
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium",
+                    lease.isStale
+                      ? "bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300"
+                      : "text-zinc-500 dark:text-zinc-400",
+                  )}
+                >
+                  <Clock className="h-2.5 w-2.5" />
+                  <span>{lease.label}</span>
+                </span>
+              )}
+            </div>
+
+            {card.progressNote !== null && card.progressNote.length > 0 && (
+              <p className="line-clamp-2 text-[11px] text-zinc-600 dark:text-zinc-400">
+                {card.progressNote}
+              </p>
+            )}
+
+            {lease?.isStale && (
+              <div className="pt-0.5">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={isBusy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    releaseCardMutation.mutate(card.id);
+                  }}
+                  className="h-6 border-amber-300 px-2 text-[11px] text-amber-800 hover:bg-amber-50 dark:border-amber-600/50 dark:text-amber-300 dark:hover:bg-amber-950/50"
+                >
+                  <Unlock className="h-3 w-3" />
+                  <span>Release</span>
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Needs Input inline resolver */}
+        {isNeedsInput && card.inputRequest !== null && (
+          <div className="mt-2.5 space-y-2 rounded-md border border-amber-200/90 bg-amber-50/70 p-2.5 dark:border-amber-500/30 dark:bg-amber-950/30">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+              <AlertTriangle className="h-3 w-3 shrink-0" />
+              <span className="truncate">
+                {card.claimedBy !== null ? `${card.claimedBy} asks:` : "Needs Input"}
+              </span>
+            </div>
+            <p className="text-xs leading-snug text-zinc-900 dark:text-zinc-100">
+              {card.inputRequest.question}
+            </p>
+            <InlineInputResolver
+              inputRequest={card.inputRequest}
+              isSubmitting={isBusy}
+              compact
+              onFocusChange={handleInputFocusChange}
+              onSubmit={(answer) => answerCardInputMutation.mutate({ cardId: card.id, answer })}
+            />
+          </div>
+        )}
+
+        {/* In Review deliverables & inline Approve / Request Changes */}
+        {isInReview && (
+          <div className="mt-2.5 space-y-2 border-t border-zinc-100 pt-2 dark:border-zinc-800/80">
+            {(card.linkedArtifactIds.length > 0 || card.externalLinks.length > 0) && (
+              <div className="flex flex-wrap gap-1">
+                {card.linkedArtifactIds.map((artId) => {
+                  const art = artifactMap.get(artId);
+                  return (
+                    <a
+                      key={artId}
+                      href={`/a/${encodeURIComponent(artId)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex max-w-full items-center gap-1 rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[11px] font-medium text-zinc-700 hover:border-zinc-400 hover:text-zinc-950 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-500"
+                    >
+                      <FileCode2 className="h-3 w-3 shrink-0" />
+                      <span className="truncate">{art?.title ?? artId}</span>
+                      <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-60" />
+                    </a>
+                  );
+                })}
+                {card.externalLinks.map((link) => (
+                  <a
+                    key={`${link.label}:${link.url}`}
+                    href={link.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex max-w-full items-center gap-1 rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[11px] font-medium text-zinc-700 hover:border-zinc-400 hover:text-zinc-950 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-500"
+                  >
+                    <Link2 className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{link.label}</span>
+                    <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-60" />
+                  </a>
+                ))}
+              </div>
+            )}
+
+            {feedbackCardId === card.id ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  reviewDecisionMutation.mutate({
+                    cardId: card.id,
+                    decision: "request_changes",
+                    feedback: feedbackText,
+                  });
+                }}
+                className="space-y-1.5"
+              >
+                <textarea
+                  rows={2}
+                  value={feedbackText}
+                  onChange={(e) => setFeedbackText(e.target.value)}
+                  placeholder="What needs changes?"
+                  aria-label="Review feedback"
+                  className="w-full rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-900 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+                <div className="flex items-center justify-end gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() => {
+                      setFeedbackCardId(null);
+                      setFeedbackText("");
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    variant="primary"
+                    disabled={isBusy}
+                    className="h-6 px-2 text-[11px]"
+                  >
+                    Send to Ready
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  disabled={isBusy}
+                  onClick={() =>
+                    reviewDecisionMutation.mutate({
+                      cardId: card.id,
+                      decision: "approve",
+                    })
+                  }
+                  className="h-7 flex-1 bg-emerald-600 px-2 text-[11px] text-white hover:bg-emerald-700 dark:bg-emerald-600 dark:text-white dark:hover:bg-emerald-500"
+                >
+                  <Check className="h-3 w-3" />
+                  <span>Approve</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setFeedbackCardId(card.id);
+                    setFeedbackText("");
+                  }}
+                  className="h-7 flex-1 px-2 text-[11px]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Changes</span>
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Subtle agent footer for non-in_progress claimed cards */}
+        {!isInProgress && !isNeedsInput && card.claimedBy !== null && (
+          <div className="mt-2 flex items-center gap-1 font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+            <Bot className="h-3 w-3" />
+            <span className="truncate">{card.claimedBy}</span>
+          </div>
+        )}
+      </article>
+    );
+  };
+
+  const renderQuickAddForm = (column: BoardColumn, laneId: string | null) => (
+    <form
+      onSubmit={(e) => handleQuickAddSubmit(e, column, laneId)}
+      className="rounded-lg border border-zinc-300 bg-white p-2.5 shadow-xs dark:border-zinc-700 dark:bg-zinc-950"
+    >
+      <Input
+        value={quickAddTitle}
+        onChange={(e) => setQuickAddTitle(e.target.value)}
+        placeholder="Card title…"
+        autoFocus
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            setQuickAddTarget(null);
+            setQuickAddTitle("");
+          }
+        }}
+        className="h-8 text-xs"
+      />
+      <div className="mt-2 flex items-center justify-end gap-1.5">
+        <Button
+          size="sm"
+          variant="ghost"
+          className="h-7 px-2 text-xs"
+          onClick={() => {
+            setQuickAddTarget(null);
+            setQuickAddTitle("");
+          }}
+        >
+          Cancel
+        </Button>
+        <Button
+          type="submit"
+          size="sm"
+          variant="primary"
+          className="h-7 px-2.5 text-xs"
+          disabled={quickAddTitle.trim().length === 0 || createCardMutation.isPending}
+        >
+          Add
+        </Button>
+      </div>
+    </form>
+  );
 
   return (
     <AppShell fullBleed>
@@ -454,6 +906,47 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <fieldset
+              aria-label="Group cards by"
+              className="m-0 inline-flex items-center rounded-lg border border-zinc-200 bg-zinc-100/90 p-0.5 dark:border-zinc-800 dark:bg-zinc-900"
+            >
+              {BOARD_GROUP_BY_OPTIONS.map((opt) => {
+                const active = groupBy === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => handleGroupByChange(opt.id)}
+                    className={cn(
+                      "rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                      active
+                        ? "bg-white text-zinc-950 shadow-2xs dark:bg-zinc-800 dark:text-zinc-50"
+                        : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100",
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </fieldset>
+
+            {groupBy !== "none" && swimlanes.length > 1 && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={toggleAllLanesCollapsed}
+                title={allLanesCollapsed ? "Expand all swimlanes" : "Collapse all swimlanes"}
+              >
+                {allLanesCollapsed ? (
+                  <ChevronsUpDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronsDownUp className="h-3.5 w-3.5" />
+                )}
+                <span>{allLanesCollapsed ? "Expand all" : "Collapse all"}</span>
+              </Button>
+            )}
+
             <Button
               variant="outline"
               size="sm"
@@ -535,12 +1028,14 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
             </Link>
           </div>
         </div>
-      ) : (
+      ) : groupBy === "none" ? (
         <div className="flex flex-1 gap-3.5 overflow-x-auto px-4 py-4 sm:px-6">
           {BOARD_COLUMNS.map((col) => {
             const meta = BOARD_COLUMN_META[col];
             const colCards = cardsByColumn[col];
             const isDropTarget = dragOverColumn === col;
+            const isQuickAddOpen =
+              quickAddTarget?.laneId === null && quickAddTarget?.column === col;
 
             return (
               <section
@@ -574,7 +1069,7 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
                     aria-label={`Add card to ${meta.label}`}
                     title={`Add card to ${meta.label}`}
                     onClick={() => {
-                      setQuickAddColumn(col);
+                      setQuickAddTarget({ column: col, laneId: null });
                       setQuickAddTitle("");
                     }}
                     className="rounded p-1 text-zinc-500 transition-colors hover:bg-zinc-200/80 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 cursor-pointer"
@@ -585,345 +1080,22 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
 
                 {/* Cards List */}
                 <div className="flex flex-1 flex-col gap-2.5 overflow-y-auto px-2.5 pb-2.5">
-                  {colCards.length === 0 && quickAddColumn !== col && (
+                  {colCards.length === 0 && !isQuickAddOpen && (
                     <div className="rounded-lg border border-dashed border-zinc-300/80 px-3 py-6 text-center text-xs text-zinc-400 dark:border-zinc-800 dark:text-zinc-600">
                       {meta.emptyLabel}
                     </div>
                   )}
 
-                  {colCards.map((card) => {
-                    const lease = formatLeaseRemaining(card.leaseExpiresAt);
-                    const isBusy = busyCardId === card.id;
-                    const isNeedsInput = card.column === "needs_input";
-                    const isInProgress = card.column === "in_progress";
-                    const isInReview = card.column === "in_review";
-
-                    return (
-                      <article
-                        key={card.id}
-                        draggable
-                        onDragStart={(e) => handleDragStart(e, card)}
-                        onDragEnd={handleDragEnd}
-                        className={cn(
-                          "group rounded-lg border bg-white p-3 text-left shadow-2xs transition-all hover:border-zinc-400 dark:bg-zinc-950 dark:hover:border-zinc-600",
-                          draggingCardId === card.id && "opacity-45",
-                          isNeedsInput
-                            ? "border-amber-400/80 ring-1 ring-amber-400/30 dark:border-amber-500/60 dark:ring-amber-500/20"
-                            : "border-zinc-200 dark:border-zinc-800",
-                        )}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setSelectedCardId(card.id)}
-                          className="block w-full text-left cursor-pointer"
-                        >
-                          {/* Top metadata row: priority + tags + counts */}
-                          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
-                            <div className="flex flex-wrap items-center gap-1">
-                              <span
-                                className={cn(
-                                  "rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold",
-                                  CARD_PRIORITY_META[card.priority].badgeClass,
-                                )}
-                              >
-                                {CARD_PRIORITY_META[card.priority].label}
-                              </span>
-                              {card.tags.slice(0, 2).map((tag) => (
-                                <span
-                                  key={tag}
-                                  className="max-w-[90px] truncate rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800/90 dark:text-zinc-400"
-                                >
-                                  {tag}
-                                </span>
-                              ))}
-                              {card.tags.length > 2 && (
-                                <span className="font-mono text-[10px] text-zinc-400">
-                                  +{card.tags.length - 2}
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="flex items-center gap-1.5 font-mono text-[10px] text-zinc-400">
-                              {card.linkedArtifactIds.length > 0 && (
-                                <span
-                                  className="inline-flex items-center gap-0.5 rounded bg-zinc-100 px-1 py-0.5 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
-                                  title={`${card.linkedArtifactIds.length} linked Arti artifact(s)`}
-                                >
-                                  <FileCode2 className="h-2.5 w-2.5" />
-                                  {card.linkedArtifactIds.length}
-                                </span>
-                              )}
-                              {card.externalLinks.length > 0 && (
-                                <span
-                                  className="inline-flex items-center gap-0.5 rounded bg-zinc-100 px-1 py-0.5 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
-                                  title={`${card.externalLinks.length} external link(s)`}
-                                >
-                                  <Link2 className="h-2.5 w-2.5" />
-                                  {card.externalLinks.length}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* Title */}
-                          <p className="text-sm font-medium leading-snug text-zinc-950 group-hover:underline dark:text-zinc-50">
-                            {card.title}
-                          </p>
-                        </button>
-
-                        {/* In Progress agent claim & lease */}
-                        {isInProgress && (
-                          <div className="mt-2.5 space-y-1.5 rounded-md border border-zinc-200/80 bg-zinc-50/80 p-2 text-xs dark:border-zinc-800 dark:bg-zinc-900/70">
-                            <div className="flex flex-wrap items-center justify-between gap-1.5">
-                              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-zinc-800 dark:text-zinc-200">
-                                <Loader2 className="h-3 w-3 animate-spin text-indigo-500" />
-                                <span className="truncate max-w-[130px]">
-                                  {card.claimedBy ?? "Working"}
-                                </span>
-                              </span>
-
-                              {lease !== null && (
-                                <span
-                                  className={cn(
-                                    "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium",
-                                    lease.isStale
-                                      ? "bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300"
-                                      : "text-zinc-500 dark:text-zinc-400",
-                                  )}
-                                >
-                                  <Clock className="h-2.5 w-2.5" />
-                                  <span>{lease.label}</span>
-                                </span>
-                              )}
-                            </div>
-
-                            {card.progressNote !== null && card.progressNote.length > 0 && (
-                              <p className="line-clamp-2 text-[11px] text-zinc-600 dark:text-zinc-400">
-                                {card.progressNote}
-                              </p>
-                            )}
-
-                            {lease?.isStale && (
-                              <div className="pt-0.5">
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={isBusy}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    releaseCardMutation.mutate(card.id);
-                                  }}
-                                  className="h-6 border-amber-300 px-2 text-[11px] text-amber-800 hover:bg-amber-50 dark:border-amber-600/50 dark:text-amber-300 dark:hover:bg-amber-950/50"
-                                >
-                                  <Unlock className="h-3 w-3" />
-                                  <span>Release</span>
-                                </Button>
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {/* Needs Input inline resolver */}
-                        {isNeedsInput && card.inputRequest !== null && (
-                          <div className="mt-2.5 space-y-2 rounded-md border border-amber-200/90 bg-amber-50/70 p-2.5 dark:border-amber-500/30 dark:bg-amber-950/30">
-                            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
-                              <AlertTriangle className="h-3 w-3 shrink-0" />
-                              <span className="truncate">
-                                {card.claimedBy !== null
-                                  ? `${card.claimedBy} asks:`
-                                  : "Needs Input"}
-                              </span>
-                            </div>
-                            <p className="text-xs leading-snug text-zinc-900 dark:text-zinc-100">
-                              {card.inputRequest.question}
-                            </p>
-                            <InlineInputResolver
-                              inputRequest={card.inputRequest}
-                              isSubmitting={isBusy}
-                              compact
-                              onFocusChange={handleInputFocusChange}
-                              onSubmit={(answer) =>
-                                answerCardInputMutation.mutate({ cardId: card.id, answer })
-                              }
-                            />
-                          </div>
-                        )}
-
-                        {/* In Review deliverables & inline Approve / Request Changes */}
-                        {isInReview && (
-                          <div className="mt-2.5 space-y-2 border-t border-zinc-100 pt-2 dark:border-zinc-800/80">
-                            {(card.linkedArtifactIds.length > 0 ||
-                              card.externalLinks.length > 0) && (
-                              <div className="flex flex-wrap gap-1">
-                                {card.linkedArtifactIds.map((artId) => {
-                                  const art = artifactMap.get(artId);
-                                  return (
-                                    <a
-                                      key={artId}
-                                      href={`/a/${encodeURIComponent(artId)}`}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="inline-flex max-w-full items-center gap-1 rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[11px] font-medium text-zinc-700 hover:border-zinc-400 hover:text-zinc-950 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-500"
-                                    >
-                                      <FileCode2 className="h-3 w-3 shrink-0" />
-                                      <span className="truncate">{art?.title ?? artId}</span>
-                                      <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-60" />
-                                    </a>
-                                  );
-                                })}
-                                {card.externalLinks.map((link) => (
-                                  <a
-                                    key={`${link.label}:${link.url}`}
-                                    href={link.url}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="inline-flex max-w-full items-center gap-1 rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[11px] font-medium text-zinc-700 hover:border-zinc-400 hover:text-zinc-950 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-500"
-                                  >
-                                    <Link2 className="h-3 w-3 shrink-0" />
-                                    <span className="truncate">{link.label}</span>
-                                    <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-60" />
-                                  </a>
-                                ))}
-                              </div>
-                            )}
-
-                            {feedbackCardId === card.id ? (
-                              <form
-                                onSubmit={(e) => {
-                                  e.preventDefault();
-                                  reviewDecisionMutation.mutate({
-                                    cardId: card.id,
-                                    decision: "request_changes",
-                                    feedback: feedbackText,
-                                  });
-                                }}
-                                className="space-y-1.5"
-                              >
-                                <textarea
-                                  rows={2}
-                                  value={feedbackText}
-                                  onChange={(e) => setFeedbackText(e.target.value)}
-                                  placeholder="What needs changes?"
-                                  aria-label="Review feedback"
-                                  className="w-full rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-900 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                                />
-                                <div className="flex items-center justify-end gap-1.5">
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-6 px-2 text-[11px]"
-                                    onClick={() => {
-                                      setFeedbackCardId(null);
-                                      setFeedbackText("");
-                                    }}
-                                  >
-                                    Cancel
-                                  </Button>
-                                  <Button
-                                    type="submit"
-                                    size="sm"
-                                    variant="primary"
-                                    disabled={isBusy}
-                                    className="h-6 px-2 text-[11px]"
-                                  >
-                                    Send to Ready
-                                  </Button>
-                                </div>
-                              </form>
-                            ) : (
-                              <div className="flex items-center gap-1.5">
-                                <Button
-                                  size="sm"
-                                  disabled={isBusy}
-                                  onClick={() =>
-                                    reviewDecisionMutation.mutate({
-                                      cardId: card.id,
-                                      decision: "approve",
-                                    })
-                                  }
-                                  className="h-7 flex-1 bg-emerald-600 px-2 text-[11px] text-white hover:bg-emerald-700 dark:bg-emerald-600 dark:text-white dark:hover:bg-emerald-500"
-                                >
-                                  <Check className="h-3 w-3" />
-                                  <span>Approve</span>
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={isBusy}
-                                  onClick={() => {
-                                    setFeedbackCardId(card.id);
-                                    setFeedbackText("");
-                                  }}
-                                  className="h-7 flex-1 px-2 text-[11px]"
-                                >
-                                  <RotateCcw className="h-3 w-3" />
-                                  <span>Changes</span>
-                                </Button>
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {/* Subtle agent footer for non-in_progress claimed cards */}
-                        {!isInProgress && !isNeedsInput && card.claimedBy !== null && (
-                          <div className="mt-2 flex items-center gap-1 font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
-                            <Bot className="h-3 w-3" />
-                            <span className="truncate">{card.claimedBy}</span>
-                          </div>
-                        )}
-                      </article>
-                    );
-                  })}
+                  {colCards.map((card) => renderCard(card))}
 
                   {/* Inline quick-add composer */}
-                  {quickAddColumn === col ? (
-                    <form
-                      onSubmit={(e) => handleQuickAddSubmit(e, col)}
-                      className="rounded-lg border border-zinc-300 bg-white p-2.5 shadow-xs dark:border-zinc-700 dark:bg-zinc-950"
-                    >
-                      <Input
-                        value={quickAddTitle}
-                        onChange={(e) => setQuickAddTitle(e.target.value)}
-                        placeholder="Card title…"
-                        autoFocus
-                        onKeyDown={(e) => {
-                          if (e.key === "Escape") {
-                            setQuickAddColumn(null);
-                            setQuickAddTitle("");
-                          }
-                        }}
-                        className="h-8 text-xs"
-                      />
-                      <div className="mt-2 flex items-center justify-end gap-1.5">
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="h-7 px-2 text-xs"
-                          onClick={() => {
-                            setQuickAddColumn(null);
-                            setQuickAddTitle("");
-                          }}
-                        >
-                          Cancel
-                        </Button>
-                        <Button
-                          type="submit"
-                          size="sm"
-                          variant="primary"
-                          className="h-7 px-2.5 text-xs"
-                          disabled={
-                            quickAddTitle.trim().length === 0 || createCardMutation.isPending
-                          }
-                        >
-                          Add
-                        </Button>
-                      </div>
-                    </form>
+                  {isQuickAddOpen ? (
+                    renderQuickAddForm(col, null)
                   ) : (
                     <button
                       type="button"
                       onClick={() => {
-                        setQuickAddColumn(col);
+                        setQuickAddTarget({ column: col, laneId: null });
                         setQuickAddTitle("");
                       }}
                       className="mt-0.5 flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/80 dark:hover:text-zinc-100 cursor-pointer"
@@ -936,6 +1108,208 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
               </section>
             );
           })}
+        </div>
+      ) : (
+        <div className="flex-1 overflow-auto px-4 py-4 sm:px-6">
+          <div className="min-w-[1680px]">
+            {/* Sticky Column Header Row */}
+            <div className="sticky top-0 z-20 mb-3 grid grid-cols-6 gap-3 rounded-xl border border-zinc-200/90 bg-zinc-100/95 px-2.5 py-2 shadow-2xs backdrop-blur-xs dark:border-zinc-800 dark:bg-zinc-900/95">
+              {BOARD_COLUMNS.map((col) => {
+                const meta = BOARD_COLUMN_META[col];
+                return (
+                  <div key={col} className="flex items-center gap-2 px-1">
+                    <span className={cn("h-2 w-2 rounded-full", meta.dotClass)} />
+                    <h2 className="text-xs font-semibold tracking-wide text-zinc-800 dark:text-zinc-200">
+                      {meta.label}
+                    </h2>
+                    <span className="rounded-full bg-zinc-200/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
+                      {cardsByColumn[col].length}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {swimlanes.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50/70 px-6 py-12 text-center dark:border-zinc-800 dark:bg-zinc-900/40">
+                <p className="text-sm font-medium text-zinc-600 dark:text-zinc-300">
+                  No cards on this board yet.
+                </p>
+                <p className="mt-1 text-xs text-zinc-400 dark:text-zinc-500">
+                  Add a card to start organizing into swimlanes.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {swimlanes.map((lane) => {
+                  const isCollapsed = collapsedLaneIds.has(lane.id);
+                  const laneCardsByColumn = groupCardsByColumn(lane.cards);
+                  const totalCount = lane.cards.length;
+                  const progressPct =
+                    totalCount > 0 ? Math.round((lane.doneCount / totalCount) * 100) : 0;
+                  const isPriorityLane =
+                    groupBy === "priority" &&
+                    (CARD_PRIORITIES as readonly string[]).includes(lane.id);
+                  const isUncategorized =
+                    lane.id === UNCATEGORIZED_SWIMLANE_ID || lane.id === UNASSIGNED_SWIMLANE_ID;
+
+                  return (
+                    <section
+                      key={lane.id}
+                      aria-label={`${lane.label} swimlane`}
+                      className="rounded-xl border border-zinc-200/90 bg-zinc-50/60 dark:border-zinc-800 dark:bg-zinc-900/35"
+                    >
+                      {/* Lane Header Bar */}
+                      <div
+                        className={cn(
+                          "bg-zinc-100/85 dark:bg-zinc-900/85",
+                          isCollapsed
+                            ? "rounded-xl"
+                            : "rounded-t-xl border-b border-zinc-200/80 dark:border-zinc-800",
+                        )}
+                      >
+                        <div className="sticky left-0 inline-flex flex-wrap items-center gap-2.5 px-3 py-2">
+                          <button
+                            type="button"
+                            aria-expanded={!isCollapsed}
+                            aria-label={`${isCollapsed ? "Expand" : "Collapse"} ${lane.label} lane`}
+                            onClick={() => toggleLaneCollapsed(lane.id)}
+                            className="inline-flex items-center gap-1.5 rounded-md py-0.5 pr-1.5 text-left transition-colors hover:bg-zinc-200/70 dark:hover:bg-zinc-800 cursor-pointer"
+                          >
+                            {isCollapsed ? (
+                              <ChevronRight className="h-4 w-4 text-zinc-500 dark:text-zinc-400" />
+                            ) : (
+                              <ChevronDown className="h-4 w-4 text-zinc-500 dark:text-zinc-400" />
+                            )}
+
+                            {isPriorityLane ? (
+                              <span
+                                className={cn(
+                                  "rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold",
+                                  CARD_PRIORITY_META[lane.id as CardPriority].badgeClass,
+                                )}
+                              >
+                                {lane.label}
+                              </span>
+                            ) : groupBy === "agent" && !isUncategorized ? (
+                              <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                                <Bot className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" />
+                                <span>{lane.label}</span>
+                              </span>
+                            ) : (
+                              <span
+                                className={cn(
+                                  "text-xs font-semibold tracking-tight",
+                                  isUncategorized
+                                    ? "italic text-zinc-500 dark:text-zinc-400"
+                                    : "text-zinc-900 dark:text-zinc-100",
+                                )}
+                              >
+                                {lane.label}
+                              </span>
+                            )}
+                          </button>
+
+                          {/* Progress indicator */}
+                          <div
+                            className="inline-flex items-center gap-2"
+                            title={`${lane.doneCount} of ${totalCount} done (${progressPct}%)`}
+                          >
+                            <div className="h-1.5 w-20 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                              <div
+                                className={cn(
+                                  "h-full rounded-full transition-all",
+                                  progressPct === 100
+                                    ? "bg-emerald-500"
+                                    : "bg-zinc-700 dark:bg-zinc-300",
+                                )}
+                                style={{ width: `${progressPct}%` }}
+                              />
+                            </div>
+                            <span className="font-mono text-[11px] text-zinc-600 dark:text-zinc-400">
+                              {lane.doneCount}/{totalCount}
+                            </span>
+                          </div>
+
+                          {/* In Progress pill */}
+                          {lane.inProgressCount > 0 && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100/80 px-2 py-0.5 font-mono text-[10px] font-medium text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300">
+                              <span className="h-1.5 w-1.5 rounded-full bg-indigo-500" />
+                              <span>{lane.inProgressCount} in progress</span>
+                            </span>
+                          )}
+
+                          {/* Needs Input pill */}
+                          {lane.needsInputCount > 0 && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-amber-300/80 bg-amber-100/90 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/70 dark:text-amber-300">
+                              <AlertTriangle className="h-2.5 w-2.5" />
+                              <span>{lane.needsInputCount} needs input</span>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Lane 6-column Grid */}
+                      {!isCollapsed && (
+                        <div className="grid grid-cols-6 gap-3 p-2.5">
+                          {BOARD_COLUMNS.map((col) => {
+                            const meta = BOARD_COLUMN_META[col];
+                            const cellCards = laneCardsByColumn[col];
+                            const isCellDropTarget =
+                              dragOverCell?.laneId === lane.id && dragOverCell?.column === col;
+                            const isQuickAddOpen =
+                              quickAddTarget?.laneId === lane.id && quickAddTarget?.column === col;
+
+                            return (
+                              <section
+                                key={col}
+                                aria-label={`${lane.label} — ${meta.label}`}
+                                onDragOver={(e) => handleSwimlaneCellDragOver(e, lane.id, col)}
+                                onDragLeave={() => {
+                                  if (
+                                    dragOverCell?.laneId === lane.id &&
+                                    dragOverCell?.column === col
+                                  ) {
+                                    setDragOverCell(null);
+                                  }
+                                }}
+                                onDrop={(e) => handleSwimlaneCellDrop(e, lane.id, col)}
+                                className={cn(
+                                  "flex min-h-[88px] flex-col gap-2 rounded-lg border p-2 transition-colors",
+                                  isCellDropTarget
+                                    ? "border-zinc-900 bg-zinc-200/60 dark:border-zinc-200 dark:bg-zinc-800/70"
+                                    : "border-zinc-200/70 bg-zinc-100/45 dark:border-zinc-800/80 dark:bg-zinc-950/35",
+                                )}
+                              >
+                                {cellCards.map((card) => renderCard(card))}
+
+                                {isQuickAddOpen ? (
+                                  renderQuickAddForm(col, lane.id)
+                                ) : (
+                                  <button
+                                    type="button"
+                                    aria-label={`Add card to ${lane.label} ${meta.label}`}
+                                    onClick={() => {
+                                      setQuickAddTarget({ column: col, laneId: lane.id });
+                                      setQuickAddTitle("");
+                                    }}
+                                    className="mt-auto flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-zinc-400 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-500 dark:hover:bg-zinc-800/80 dark:hover:text-zinc-100 cursor-pointer"
+                                  >
+                                    <Plus className="h-3 w-3" />
+                                    <span>Add</span>
+                                  </button>
+                                )}
+                              </section>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
