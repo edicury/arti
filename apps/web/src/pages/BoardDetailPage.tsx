@@ -4,6 +4,7 @@ import {
   type BoardCard,
   type BoardColumn,
   type BoardDetailResponse,
+  type BoardLaneGroupBy,
   CARD_PRIORITIES,
   type CardPriority,
   type UpdateBoardCardRequest,
@@ -24,6 +25,7 @@ import {
   ChevronsUpDown,
   Clock,
   ExternalLink,
+  EyeOff,
   FileCode2,
   Folder as FolderIcon,
   Link2,
@@ -33,6 +35,7 @@ import {
   RefreshCw,
   RotateCcw,
   Sparkles,
+  Trash2,
   Unlock,
   X,
 } from "lucide-react";
@@ -109,9 +112,13 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
   const [specModalOpen, setSpecModalOpen] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
 
-  // Swimlane grouping & collapse state
+  // Swimlane grouping, collapse & soft-delete state
   const [groupBy, setGroupBy] = useState<BoardGroupBy>(() => readStoredGroupBy(boardId));
   const [collapsedLaneIds, setCollapsedLaneIds] = useState<Set<string>>(() => new Set());
+  const [confirmDeleteLaneId, setConfirmDeleteLaneId] = useState<string | null>(null);
+  const [hiddenLanesOpen, setHiddenLanesOpen] = useState(false);
+  const [restoringLaneId, setRestoringLaneId] = useState<string | null>(null);
+  const hiddenLanesRef = useRef<HTMLDivElement | null>(null);
 
   // Needs-attention navigator state
   const [focusedCardId, setFocusedCardId] = useState<string | null>(null);
@@ -156,6 +163,8 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
   useEffect(() => {
     setGroupBy(readStoredGroupBy(boardId));
     setCollapsedLaneIds(new Set());
+    setConfirmDeleteLaneId(null);
+    setHiddenLanesOpen(false);
     setFocusedCardId(null);
     setAttentionCursorId(null);
   }, [boardId]);
@@ -183,9 +192,11 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
     specModalOpen ||
     editingTitle ||
     quickAddTarget !== null ||
-    feedbackCardId !== null;
+    feedbackCardId !== null ||
+    confirmDeleteLaneId !== null;
 
   const queryEnabled = !authLoading && (authMode === "local" || isAuthenticated);
+  const activeLaneGroupBy: BoardLaneGroupBy | null = groupBy === "none" ? null : groupBy;
 
   const boardQuery = useQuery({
     queryKey: ["board", boardId],
@@ -193,6 +204,53 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
     enabled: queryEnabled,
     refetchInterval: isPollingPaused ? false : 4_000,
   });
+
+  const deletedLanesQuery = useQuery({
+    queryKey: ["board-deleted-lanes", boardId, activeLaneGroupBy],
+    queryFn: () => {
+      if (activeLaneGroupBy === null) {
+        return Promise.resolve({ items: [] });
+      }
+      return apiClient.listDeletedBoardLanes(boardId, activeLaneGroupBy);
+    },
+    enabled: queryEnabled && activeLaneGroupBy !== null,
+    refetchInterval: isPollingPaused ? false : 4_000,
+  });
+  const deletedLaneItems = deletedLanesQuery.data?.items ?? [];
+
+  useEffect(() => {
+    if (hiddenLanesOpen && deletedLaneItems.length === 0) {
+      setHiddenLanesOpen(false);
+    }
+  }, [hiddenLanesOpen, deletedLaneItems.length]);
+
+  useEffect(() => {
+    if (!hiddenLanesOpen) return;
+
+    const handlePointerDown = (event: MouseEvent): void => {
+      const target = event.target as Node | null;
+      if (
+        hiddenLanesRef.current !== null &&
+        target !== null &&
+        !hiddenLanesRef.current.contains(target)
+      ) {
+        setHiddenLanesOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        setHiddenLanesOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [hiddenLanesOpen]);
 
   const foldersQuery = useQuery({
     queryKey: ["folders"],
@@ -498,6 +556,71 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
     },
   });
 
+  const softDeleteLaneMutation = useMutation({
+    mutationFn: ({
+      laneGroupBy,
+      laneId,
+    }: {
+      readonly laneGroupBy: BoardLaneGroupBy;
+      readonly laneId: string;
+      readonly cardIds: ReadonlySet<string>;
+    }) => apiClient.softDeleteBoardLane(boardId, { groupBy: laneGroupBy, laneId }),
+    onMutate: async ({ cardIds }) => {
+      await queryClient.cancelQueries({ queryKey: ["board", boardId] });
+      const previous = queryClient.getQueryData<BoardDetailResponse>(["board", boardId]);
+      if (previous !== undefined) {
+        queryClient.setQueryData<BoardDetailResponse>(["board", boardId], {
+          ...previous,
+          cards: previous.cards.filter((card) => !cardIds.has(card.id)),
+        });
+      }
+      return { previous };
+    },
+    onError: (_err, _vars, context) => {
+      if (context?.previous !== undefined) {
+        queryClient.setQueryData(["board", boardId], context.previous);
+      }
+    },
+    onSuccess: (_res, vars) => {
+      setConfirmDeleteLaneId(null);
+      setSelectedCardId((current) =>
+        current !== null && vars.cardIds.has(current) ? null : current,
+      );
+    },
+    onSettled: (_data, _err, vars) => {
+      invalidateBoardQueries();
+      void queryClient.invalidateQueries({
+        queryKey: ["board-deleted-lanes", boardId, vars.laneGroupBy],
+      });
+    },
+  });
+
+  const restoreLaneMutation = useMutation({
+    mutationFn: ({
+      laneGroupBy,
+      laneId,
+    }: {
+      readonly laneGroupBy: BoardLaneGroupBy;
+      readonly laneId: string;
+    }) => {
+      setRestoringLaneId(laneId);
+      return apiClient.restoreBoardLane(boardId, { groupBy: laneGroupBy, laneId });
+    },
+    onSuccess: (_res, vars) => {
+      const remaining = deletedLaneItems.filter((item) => item.laneId !== vars.laneId);
+      if (remaining.length === 0) {
+        setHiddenLanesOpen(false);
+      }
+    },
+    onSettled: (_data, _err, vars) => {
+      setRestoringLaneId(null);
+      invalidateBoardQueries();
+      void queryClient.invalidateQueries({
+        queryKey: ["board-deleted-lanes", boardId, vars.laneGroupBy],
+      });
+    },
+  });
+
   // Handlers
 
   const handleSaveBoardTitle = (event: FormEvent<HTMLFormElement>): void => {
@@ -524,6 +647,8 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
   const handleGroupByChange = (next: BoardGroupBy): void => {
     setGroupBy(next);
     setCollapsedLaneIds(new Set());
+    setConfirmDeleteLaneId(null);
+    setHiddenLanesOpen(false);
     setQuickAddTarget(null);
     setQuickAddTitle("");
     writeStoredGroupBy(boardId, next);
@@ -981,7 +1106,7 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
   return (
     <AppShell fullBleed>
       {/* Board Header */}
-      <div className="border-b border-zinc-200 bg-white/90 px-4 py-3 backdrop-blur-xs sm:px-6 dark:border-zinc-800 dark:bg-zinc-950/90">
+      <div className="relative z-30 border-b border-zinc-200 bg-white/90 px-4 py-3 backdrop-blur-xs sm:px-6 dark:border-zinc-800 dark:bg-zinc-950/90">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 flex-wrap items-center gap-2.5">
             <Link
@@ -1158,6 +1283,77 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
                 )}
                 <span>{allLanesCollapsed ? "Expand all" : "Collapse all"}</span>
               </Button>
+            )}
+
+            {activeLaneGroupBy !== null && deletedLaneItems.length > 0 && (
+              <div ref={hiddenLanesRef} className="relative">
+                <button
+                  type="button"
+                  aria-expanded={hiddenLanesOpen}
+                  aria-haspopup="menu"
+                  onClick={() => setHiddenLanesOpen((prev) => !prev)}
+                  className={cn(
+                    "inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors cursor-pointer",
+                    hiddenLanesOpen
+                      ? "border-zinc-400 bg-zinc-200/80 text-zinc-900 dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-100"
+                      : "border-zinc-200 bg-zinc-100/80 text-zinc-600 hover:border-zinc-300 hover:bg-zinc-200/60 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200",
+                  )}
+                >
+                  <EyeOff className="h-3.5 w-3.5" />
+                  <span>Hidden lanes ({deletedLaneItems.length})</span>
+                </button>
+
+                {hiddenLanesOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Hidden lanes"
+                    className="absolute right-0 top-full z-40 mt-1.5 w-72 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg dark:border-zinc-800 dark:bg-zinc-950"
+                  >
+                    <div className="border-b border-zinc-100 px-2.5 py-1.5 text-[11px] font-medium text-zinc-500 dark:border-zinc-800/80 dark:text-zinc-400">
+                      Hidden lanes
+                    </div>
+                    <div className="max-h-64 divide-y divide-zinc-100 overflow-y-auto dark:divide-zinc-800/70">
+                      {deletedLaneItems.map((item) => {
+                        const isRestoring = restoringLaneId === item.laneId;
+                        return (
+                          <div
+                            key={item.laneId}
+                            className="flex items-center justify-between gap-2 px-2.5 py-2"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                                {item.label}
+                              </p>
+                              <p className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                                {item.cardCount} {item.cardCount === 1 ? "card" : "cards"}
+                              </p>
+                            </div>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={isRestoring || restoreLaneMutation.isPending}
+                              onClick={() =>
+                                restoreLaneMutation.mutate({
+                                  laneGroupBy: activeLaneGroupBy,
+                                  laneId: item.laneId,
+                                })
+                              }
+                              className="h-7 shrink-0 px-2 text-[11px]"
+                            >
+                              {isRestoring ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <RotateCcw className="h-3 w-3" />
+                              )}
+                              <span>Restore</span>
+                            </Button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
 
             <Button
@@ -1458,6 +1654,53 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
                               <AlertTriangle className="h-2.5 w-2.5" />
                               <span>{lane.needsInputCount} needs input</span>
                             </span>
+                          )}
+
+                          {/* Inline lane soft-delete trigger / confirmation */}
+                          {confirmDeleteLaneId === lane.id ? (
+                            <fieldset
+                              aria-label={`Confirm delete ${lane.label} lane`}
+                              className="m-0 inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50/90 px-2 py-0.5 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+                            >
+                              <span className="font-medium">
+                                Delete &quot;{lane.label}&quot; ({lane.cards.length})?
+                              </span>
+                              <Button
+                                size="sm"
+                                variant="destructive"
+                                disabled={softDeleteLaneMutation.isPending}
+                                onClick={() => {
+                                  if (activeLaneGroupBy === null) return;
+                                  softDeleteLaneMutation.mutate({
+                                    laneGroupBy: activeLaneGroupBy,
+                                    laneId: lane.id,
+                                    cardIds: new Set(lane.cards.map((c) => c.id)),
+                                  });
+                                }}
+                                className="h-6 px-2 text-[11px]"
+                              >
+                                {softDeleteLaneMutation.isPending ? "Deleting…" : "Delete"}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={softDeleteLaneMutation.isPending}
+                                onClick={() => setConfirmDeleteLaneId(null)}
+                                className="h-6 px-2 text-[11px]"
+                              >
+                                Cancel
+                              </Button>
+                            </fieldset>
+                          ) : (
+                            <button
+                              type="button"
+                              title="Delete lane"
+                              aria-label={`Delete lane ${lane.label}`}
+                              onClick={() => setConfirmDeleteLaneId(lane.id)}
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-600 dark:text-zinc-500 dark:hover:bg-red-950/50 dark:hover:text-red-400 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
                           )}
                         </div>
                       </div>

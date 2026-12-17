@@ -10,6 +10,7 @@ import {
   boardDetailResponseSchema,
   boardIdSchema,
   boardInboxResponseSchema,
+  boardLaneGroupBySchema,
   boardSummarySchema,
   claimCardRequestSchema,
   claimNextCardResponseSchema,
@@ -18,9 +19,14 @@ import {
   folderIdSchema,
   heartbeatCardRequestSchema,
   listBoardsResponseSchema,
+  listDeletedLanesResponseSchema,
   releaseCardRequestSchema,
   requestInputSchema,
+  restoreBoardLaneRequestSchema,
+  restoreBoardLaneResponseSchema,
   reviewDecisionSchema,
+  softDeleteBoardLaneRequestSchema,
+  softDeleteBoardLaneResponseSchema,
   submitReviewSchema,
   syncBoardFromSpecRequestSchema,
   syncBoardFromSpecResponseSchema,
@@ -248,6 +254,98 @@ const syncBoardFromSpecRoute = createRoute({
     },
     404: {
       description: "Board, artifact, or spec-meta.json not found",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+  },
+});
+
+const listDeletedLanesQuerySchema = z.object({
+  groupBy: boardLaneGroupBySchema.optional().openapi({
+    param: { name: "groupBy", in: "query" },
+    description: "Lane grouping dimension (default: topic)",
+  }),
+});
+
+const listDeletedLanesRoute = createRoute({
+  method: "get",
+  path: "/v1/boards/{boardId}/lanes/deleted",
+  tags: ["Boards"],
+  summary: "List soft-deleted lanes grouped by topic, priority, or agent",
+  request: {
+    params: boardIdParamSchema,
+    query: listDeletedLanesQuerySchema,
+  },
+  responses: {
+    200: {
+      description: "Soft-deleted lanes with card counts",
+      content: { "application/json": { schema: listDeletedLanesResponseSchema } },
+    },
+    404: {
+      description: "Board not found",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+  },
+});
+
+const softDeleteBoardLaneRoute = createRoute({
+  method: "post",
+  path: "/v1/boards/{boardId}/lanes/delete",
+  tags: ["Boards"],
+  summary: "Soft-delete all active cards matching a board lane",
+  request: {
+    params: boardIdParamSchema,
+    body: {
+      required: true,
+      content: {
+        "application/json": {
+          schema: softDeleteBoardLaneRequestSchema,
+        },
+      },
+    },
+  },
+  responses: {
+    200: {
+      description: "Lane soft-deleted",
+      content: { "application/json": { schema: softDeleteBoardLaneResponseSchema } },
+    },
+    400: {
+      description: "Validation error",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+    404: {
+      description: "Board not found",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+  },
+});
+
+const restoreBoardLaneRoute = createRoute({
+  method: "post",
+  path: "/v1/boards/{boardId}/lanes/restore",
+  tags: ["Boards"],
+  summary: "Restore all soft-deleted cards matching a board lane",
+  request: {
+    params: boardIdParamSchema,
+    body: {
+      required: true,
+      content: {
+        "application/json": {
+          schema: restoreBoardLaneRequestSchema,
+        },
+      },
+    },
+  },
+  responses: {
+    200: {
+      description: "Lane restored",
+      content: { "application/json": { schema: restoreBoardLaneResponseSchema } },
+    },
+    400: {
+      description: "Validation error",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+    404: {
+      description: "Board not found",
       content: { "application/json": { schema: apiErrorSchema } },
     },
   },
@@ -689,6 +787,44 @@ export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDe
       workspaceId: c.get("workspaceId"),
       boardId,
       specArtifactId: body?.specArtifactId,
+    });
+    return c.json(result, 200);
+  });
+
+  app.on("GET", "/v1/boards/:boardId/lanes/deleted", requireScope("artifacts:read"));
+  app.openapi(listDeletedLanesRoute, async (c) => {
+    const { boardId } = c.req.valid("param");
+    const query = c.req.valid("query");
+    const result = await deps.boardService.listDeletedLanes({
+      workspaceId: c.get("workspaceId"),
+      boardId,
+      groupBy: query.groupBy,
+    });
+    return c.json(result, 200);
+  });
+
+  app.on("POST", "/v1/boards/:boardId/lanes/delete", requireScope("artifacts:write"));
+  app.openapi(softDeleteBoardLaneRoute, async (c) => {
+    const { boardId } = c.req.valid("param");
+    const body = c.req.valid("json");
+    const result = await deps.boardService.softDeleteLane({
+      workspaceId: c.get("workspaceId"),
+      boardId,
+      groupBy: body.groupBy,
+      laneId: body.laneId,
+    });
+    return c.json(result, 200);
+  });
+
+  app.on("POST", "/v1/boards/:boardId/lanes/restore", requireScope("artifacts:write"));
+  app.openapi(restoreBoardLaneRoute, async (c) => {
+    const { boardId } = c.req.valid("param");
+    const body = c.req.valid("json");
+    const result = await deps.boardService.restoreLane({
+      workspaceId: c.get("workspaceId"),
+      boardId,
+      groupBy: body.groupBy,
+      laneId: body.laneId,
     });
     return c.json(result, 200);
   });

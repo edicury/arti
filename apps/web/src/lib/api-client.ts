@@ -17,6 +17,7 @@ import {
   type BoardColumn,
   type BoardDetailResponse,
   type BoardInboxResponse,
+  type BoardLaneGroupBy,
   type BoardSummary,
   type CreateApiKeyRequest,
   type CreateApiKeyResponse,
@@ -32,6 +33,7 @@ import {
   type ListApiKeysResponse,
   type ListArtifactsQueryInput,
   type ListBoardsResponse,
+  type ListDeletedLanesResponse,
   type ListFoldersResponse,
   type ListSharesResponse,
   type ListVersionsResponse,
@@ -49,9 +51,13 @@ import {
   type PublishFolderResponse,
   type RegisterRequest,
   type ReleaseCardRequest,
+  type RestoreBoardLaneRequest,
+  type RestoreBoardLaneResponse,
   type RestoreVersionRequest,
   type ReviewDecision,
   type ShareLink,
+  type SoftDeleteBoardLaneRequest,
+  type SoftDeleteBoardLaneResponse,
   type SyncBoardFromSpecResponse,
   type UpdateArtifactRequest,
   type UpdateBoardCardRequest,
@@ -792,6 +798,42 @@ export class ArtiApiClient {
         method: "POST",
         body: specArtifactId !== undefined ? { specArtifactId } : {},
       },
+    );
+  }
+
+  async softDeleteBoardLane(
+    boardId: string,
+    input: SoftDeleteBoardLaneRequest,
+  ): Promise<SoftDeleteBoardLaneResponse> {
+    return this.request<SoftDeleteBoardLaneResponse>(
+      `/v1/boards/${encodeURIComponent(boardId)}/lanes/delete`,
+      {
+        method: "POST",
+        body: input,
+      },
+    );
+  }
+
+  async restoreBoardLane(
+    boardId: string,
+    input: RestoreBoardLaneRequest,
+  ): Promise<RestoreBoardLaneResponse> {
+    return this.request<RestoreBoardLaneResponse>(
+      `/v1/boards/${encodeURIComponent(boardId)}/lanes/restore`,
+      {
+        method: "POST",
+        body: input,
+      },
+    );
+  }
+
+  async listDeletedBoardLanes(
+    boardId: string,
+    groupBy: BoardLaneGroupBy = "topic",
+  ): Promise<ListDeletedLanesResponse> {
+    const params = new URLSearchParams({ groupBy });
+    return this.request<ListDeletedLanesResponse>(
+      `/v1/boards/${encodeURIComponent(boardId)}/lanes/deleted?${params.toString()}`,
     );
   }
 }

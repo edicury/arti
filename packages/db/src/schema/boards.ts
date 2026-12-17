@@ -67,6 +67,7 @@ export const boardCards = pgTable(
     specPhaseId: text("spec_phase_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (table) => [
     index("board_cards_board_column_pos_idx").on(table.boardId, table.column, table.position),

@@ -136,6 +136,7 @@ export const boardCardSchema = z.object({
   specPhaseId: z.string().min(1).max(120).nullable(),
   createdAt: isoTimestampSchema,
   updatedAt: isoTimestampSchema,
+  deletedAt: isoTimestampSchema.nullable().optional(),
 });
 
 export type BoardCard = z.infer<typeof boardCardSchema>;
@@ -332,3 +333,56 @@ export const syncBoardFromSpecResponseSchema = z.object({
 });
 
 export type SyncBoardFromSpecResponse = z.infer<typeof syncBoardFromSpecResponseSchema>;
+
+// Board lane soft-delete / restore schemas
+
+export const BOARD_LANE_GROUP_BY = ["topic", "priority", "agent"] as const;
+
+export type BoardLaneGroupBy = (typeof BOARD_LANE_GROUP_BY)[number];
+
+export const boardLaneGroupBySchema = z.enum(BOARD_LANE_GROUP_BY);
+
+export const softDeleteBoardLaneRequestSchema = z.object({
+  groupBy: boardLaneGroupBySchema,
+  laneId: z.string().min(1),
+});
+
+export type SoftDeleteBoardLaneRequest = z.infer<typeof softDeleteBoardLaneRequestSchema>;
+
+export const softDeleteBoardLaneResponseSchema = z.object({
+  deletedCount: z.number().int().min(0),
+  laneId: z.string(),
+  groupBy: boardLaneGroupBySchema,
+});
+
+export type SoftDeleteBoardLaneResponse = z.infer<typeof softDeleteBoardLaneResponseSchema>;
+
+export const restoreBoardLaneRequestSchema = z.object({
+  groupBy: boardLaneGroupBySchema,
+  laneId: z.string().min(1),
+});
+
+export type RestoreBoardLaneRequest = z.infer<typeof restoreBoardLaneRequestSchema>;
+
+export const restoreBoardLaneResponseSchema = z.object({
+  restoredCount: z.number().int().min(0),
+  laneId: z.string(),
+  groupBy: boardLaneGroupBySchema,
+});
+
+export type RestoreBoardLaneResponse = z.infer<typeof restoreBoardLaneResponseSchema>;
+
+export const deletedLaneSummarySchema = z.object({
+  laneId: z.string(),
+  label: z.string(),
+  cardCount: z.number().int().nonnegative(),
+  deletedAt: isoTimestampSchema,
+});
+
+export type DeletedLaneSummary = z.infer<typeof deletedLaneSummarySchema>;
+
+export const listDeletedLanesResponseSchema = z.object({
+  items: z.array(deletedLaneSummarySchema),
+});
+
+export type ListDeletedLanesResponse = z.infer<typeof listDeletedLanesResponseSchema>;

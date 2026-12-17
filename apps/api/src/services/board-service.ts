@@ -18,6 +18,7 @@ import {
   type BoardColumnCounts,
   type BoardDetailResponse,
   type BoardInboxResponse,
+  type BoardLaneGroupBy,
   type BoardSummary,
   type CardActorType,
   type CardAgentStatus,
@@ -30,10 +31,14 @@ import {
   createBoardCardEventId,
   createBoardCardId,
   createBoardId,
+  type DeletedLaneSummary,
+  type ListDeletedLanesResponse,
+  type RestoreBoardLaneResponse,
+  type SoftDeleteBoardLaneResponse,
   type SyncBoardFromSpecResponse,
   type Visibility,
 } from "@arti/shared";
-import { and, asc, desc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { AppError, badRequest, conflict, notFound } from "../errors.js";
 import type { VersionService } from "./version-service.js";
 
@@ -96,7 +101,61 @@ export function mapBoardCardRow(row: BoardCardRow): BoardCard {
     specPhaseId: row.specPhaseId ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+    deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
   };
+}
+
+const UNCATEGORIZED_LANE_ID = "__uncategorized__";
+const UNASSIGNED_LANE_ID = "__unassigned__";
+
+export function cardMatchesLane(
+  card: Pick<BoardCardRow, "tags" | "priority" | "claimedBy">,
+  groupBy: BoardLaneGroupBy,
+  laneId: string,
+): boolean {
+  switch (groupBy) {
+    case "topic": {
+      const primaryTag = card.tags?.[0]?.trim().toLowerCase() ?? "";
+      if (laneId === UNCATEGORIZED_LANE_ID) {
+        return primaryTag.length === 0;
+      }
+      return primaryTag === laneId.trim().toLowerCase();
+    }
+    case "priority": {
+      return card.priority === laneId;
+    }
+    case "agent": {
+      if (laneId === UNASSIGNED_LANE_ID) {
+        return !card.claimedBy;
+      }
+      return card.claimedBy === laneId;
+    }
+  }
+}
+
+function getCardLaneKeyAndLabel(
+  card: Pick<BoardCardRow, "tags" | "priority" | "claimedBy">,
+  groupBy: BoardLaneGroupBy,
+): { laneId: string; label: string } {
+  switch (groupBy) {
+    case "topic": {
+      const rawTag = card.tags?.[0]?.trim() ?? "";
+      const normalized = rawTag.toLowerCase();
+      if (normalized.length === 0) {
+        return { laneId: UNCATEGORIZED_LANE_ID, label: "Uncategorized" };
+      }
+      return { laneId: normalized, label: rawTag };
+    }
+    case "priority": {
+      return { laneId: card.priority, label: card.priority.toUpperCase() };
+    }
+    case "agent": {
+      if (!card.claimedBy) {
+        return { laneId: UNASSIGNED_LANE_ID, label: "Unassigned" };
+      }
+      return { laneId: card.claimedBy, label: card.claimedBy };
+    }
+  }
 }
 
 export function mapBoardCardEventRow(row: BoardCardEventRow): BoardCardEvent {
@@ -330,6 +389,26 @@ export interface SyncBoardFromSpecParams {
   readonly specArtifactId?: string | undefined;
 }
 
+export interface SoftDeleteBoardLaneParams {
+  readonly workspaceId: string;
+  readonly boardId: string;
+  readonly groupBy: BoardLaneGroupBy;
+  readonly laneId: string;
+}
+
+export interface RestoreBoardLaneParams {
+  readonly workspaceId: string;
+  readonly boardId: string;
+  readonly groupBy: BoardLaneGroupBy;
+  readonly laneId: string;
+}
+
+export interface ListDeletedLanesParams {
+  readonly workspaceId: string;
+  readonly boardId: string;
+  readonly groupBy?: BoardLaneGroupBy | undefined;
+}
+
 export class BoardService {
   private readonly db: ArtiDb;
   private readonly versionService: VersionService;
@@ -365,7 +444,13 @@ export class BoardService {
     const rows = await this.db
       .select()
       .from(boardCards)
-      .where(and(eq(boardCards.id, cardId), eq(boardCards.boardId, boardId)))
+      .where(
+        and(
+          eq(boardCards.id, cardId),
+          eq(boardCards.boardId, boardId),
+          isNull(boardCards.deletedAt),
+        ),
+      )
       .limit(1);
 
     const row = rows[0];
@@ -424,7 +509,13 @@ export class BoardService {
         maxPos: sql<number>`coalesce(max(${boardCards.position}), -1)::int`,
       })
       .from(boardCards)
-      .where(and(eq(boardCards.boardId, boardId), eq(boardCards.column, column)));
+      .where(
+        and(
+          eq(boardCards.boardId, boardId),
+          eq(boardCards.column, column),
+          isNull(boardCards.deletedAt),
+        ),
+      );
 
     return Number(rows[0]?.maxPos ?? -1) + 1;
   }
@@ -481,7 +572,7 @@ export class BoardService {
         count: sql<number>`count(*)::int`,
       })
       .from(boardCards)
-      .where(inArray(boardCards.boardId, [...boardIds]))
+      .where(and(inArray(boardCards.boardId, [...boardIds]), isNull(boardCards.deletedAt)))
       .groupBy(boardCards.boardId, boardCards.column);
 
     for (const row of rows) {
@@ -614,6 +705,7 @@ export class BoardService {
           eq(boards.workspaceId, workspaceId),
           isNull(boards.deletedAt),
           eq(boardCards.column, "needs_input"),
+          isNull(boardCards.deletedAt),
         ),
       )
       .orderBy(desc(boardCards.updatedAt));
@@ -633,7 +725,7 @@ export class BoardService {
   async getBoardDetail(params: GetBoardDetailParams): Promise<BoardDetailResponse> {
     const boardRow = await this.getActiveBoardRow(params.workspaceId, params.boardId);
 
-    const cardConditions = [eq(boardCards.boardId, params.boardId)];
+    const cardConditions = [eq(boardCards.boardId, params.boardId), isNull(boardCards.deletedAt)];
     if (params.needsInputOnly === true) {
       cardConditions.push(eq(boardCards.column, "needs_input"));
     } else if (params.column !== undefined) {
@@ -805,7 +897,13 @@ export class BoardService {
     const [updated] = await this.db
       .update(boardCards)
       .set(updates)
-      .where(and(eq(boardCards.id, params.cardId), eq(boardCards.boardId, params.boardId)))
+      .where(
+        and(
+          eq(boardCards.id, params.cardId),
+          eq(boardCards.boardId, params.boardId),
+          isNull(boardCards.deletedAt),
+        ),
+      )
       .returning();
 
     if (updated === undefined) {
@@ -832,8 +930,15 @@ export class BoardService {
     await this.getBoardCardRow(workspaceId, boardId, cardId);
     const now = new Date();
     await this.db
-      .delete(boardCards)
-      .where(and(eq(boardCards.id, cardId), eq(boardCards.boardId, boardId)));
+      .update(boardCards)
+      .set({ deletedAt: now, updatedAt: now })
+      .where(
+        and(
+          eq(boardCards.id, cardId),
+          eq(boardCards.boardId, boardId),
+          isNull(boardCards.deletedAt),
+        ),
+      );
     await this.touchBoard(boardId, now);
   }
 
@@ -858,6 +963,7 @@ export class BoardService {
         and(
           eq(boardCards.id, params.cardId),
           eq(boardCards.boardId, params.boardId),
+          isNull(boardCards.deletedAt),
           eq(boardCards.column, "ready"),
           or(
             isNull(boardCards.claimedBy),
@@ -874,7 +980,13 @@ export class BoardService {
       const existingRows = await this.db
         .select()
         .from(boardCards)
-        .where(and(eq(boardCards.id, params.cardId), eq(boardCards.boardId, params.boardId)))
+        .where(
+          and(
+            eq(boardCards.id, params.cardId),
+            eq(boardCards.boardId, params.boardId),
+            isNull(boardCards.deletedAt),
+          ),
+        )
         .limit(1);
 
       const existing = existingRows[0];
@@ -933,6 +1045,7 @@ export class BoardService {
             SELECT ${boardCards.id}
             FROM ${boardCards}
             WHERE ${boardCards.boardId} = ${params.boardId}
+              AND ${boardCards.deletedAt} IS NULL
               AND ${boardCards.column} = 'ready'
               AND (
                 ${boardCards.claimedBy} IS NULL
@@ -1007,7 +1120,13 @@ export class BoardService {
     const [updated] = await this.db
       .update(boardCards)
       .set(updates)
-      .where(and(eq(boardCards.id, params.cardId), eq(boardCards.boardId, params.boardId)))
+      .where(
+        and(
+          eq(boardCards.id, params.cardId),
+          eq(boardCards.boardId, params.boardId),
+          isNull(boardCards.deletedAt),
+        ),
+      )
       .returning();
 
     if (updated === undefined) {
@@ -1033,7 +1152,13 @@ export class BoardService {
         agentStatus: "idle",
         updatedAt: now,
       })
-      .where(and(eq(boardCards.id, params.cardId), eq(boardCards.boardId, params.boardId)))
+      .where(
+        and(
+          eq(boardCards.id, params.cardId),
+          eq(boardCards.boardId, params.boardId),
+          isNull(boardCards.deletedAt),
+        ),
+      )
       .returning();
 
     if (updated === undefined) {
@@ -1073,7 +1198,13 @@ export class BoardService {
         inputRequest,
         updatedAt: now,
       })
-      .where(and(eq(boardCards.id, params.cardId), eq(boardCards.boardId, params.boardId)))
+      .where(
+        and(
+          eq(boardCards.id, params.cardId),
+          eq(boardCards.boardId, params.boardId),
+          isNull(boardCards.deletedAt),
+        ),
+      )
       .returning();
 
     if (updated === undefined) {
@@ -1125,7 +1256,13 @@ export class BoardService {
     const [updated] = await this.db
       .update(boardCards)
       .set(updates)
-      .where(and(eq(boardCards.id, params.cardId), eq(boardCards.boardId, params.boardId)))
+      .where(
+        and(
+          eq(boardCards.id, params.cardId),
+          eq(boardCards.boardId, params.boardId),
+          isNull(boardCards.deletedAt),
+        ),
+      )
       .returning();
 
     if (updated === undefined) {
@@ -1170,7 +1307,13 @@ export class BoardService {
         externalLinks,
         updatedAt: now,
       })
-      .where(and(eq(boardCards.id, params.cardId), eq(boardCards.boardId, params.boardId)))
+      .where(
+        and(
+          eq(boardCards.id, params.cardId),
+          eq(boardCards.boardId, params.boardId),
+          isNull(boardCards.deletedAt),
+        ),
+      )
       .returning();
 
     if (updated === undefined) {
@@ -1206,7 +1349,13 @@ export class BoardService {
         leaseExpiresAt: null,
         updatedAt: now,
       })
-      .where(and(eq(boardCards.id, params.cardId), eq(boardCards.boardId, params.boardId)))
+      .where(
+        and(
+          eq(boardCards.id, params.cardId),
+          eq(boardCards.boardId, params.boardId),
+          isNull(boardCards.deletedAt),
+        ),
+      )
       .returning();
 
     if (updated === undefined) {
@@ -1248,7 +1397,13 @@ export class BoardService {
     await this.db
       .update(boardCards)
       .set({ updatedAt: now })
-      .where(and(eq(boardCards.id, params.cardId), eq(boardCards.boardId, params.boardId)));
+      .where(
+        and(
+          eq(boardCards.id, params.cardId),
+          eq(boardCards.boardId, params.boardId),
+          isNull(boardCards.deletedAt),
+        ),
+      );
 
     await this.touchBoard(params.boardId, now);
 
@@ -1303,7 +1458,7 @@ export class BoardService {
     const existingCards = await this.db
       .select()
       .from(boardCards)
-      .where(eq(boardCards.boardId, board.id));
+      .where(and(eq(boardCards.boardId, board.id), isNull(boardCards.deletedAt)));
 
     const existingByPhaseId = new Map<string, BoardCardRow>();
     for (const card of existingCards) {
@@ -1466,5 +1621,149 @@ export class BoardService {
       updatedCount,
       cards: syncedCards,
     };
+  }
+
+  async softDeleteLane(params: SoftDeleteBoardLaneParams): Promise<SoftDeleteBoardLaneResponse> {
+    await this.getActiveBoardRow(params.workspaceId, params.boardId);
+
+    const activeCards = await this.db
+      .select()
+      .from(boardCards)
+      .where(and(eq(boardCards.boardId, params.boardId), isNull(boardCards.deletedAt)));
+
+    const matchingIds = activeCards
+      .filter((card) => cardMatchesLane(card, params.groupBy, params.laneId))
+      .map((card) => card.id);
+
+    if (matchingIds.length === 0) {
+      return {
+        deletedCount: 0,
+        laneId: params.laneId,
+        groupBy: params.groupBy,
+      };
+    }
+
+    const now = new Date();
+    const updated = await this.db
+      .update(boardCards)
+      .set({
+        deletedAt: now,
+        claimedBy: null,
+        leaseExpiresAt: null,
+        agentStatus: "idle",
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(boardCards.boardId, params.boardId),
+          inArray(boardCards.id, matchingIds),
+          isNull(boardCards.deletedAt),
+        ),
+      )
+      .returning({ id: boardCards.id });
+
+    if (updated.length > 0) {
+      await this.touchBoard(params.boardId, now);
+    }
+
+    return {
+      deletedCount: updated.length,
+      laneId: params.laneId,
+      groupBy: params.groupBy,
+    };
+  }
+
+  async restoreLane(params: RestoreBoardLaneParams): Promise<RestoreBoardLaneResponse> {
+    await this.getActiveBoardRow(params.workspaceId, params.boardId);
+
+    const deletedCards = await this.db
+      .select()
+      .from(boardCards)
+      .where(and(eq(boardCards.boardId, params.boardId), isNotNull(boardCards.deletedAt)));
+
+    const matchingIds = deletedCards
+      .filter((card) => cardMatchesLane(card, params.groupBy, params.laneId))
+      .map((card) => card.id);
+
+    if (matchingIds.length === 0) {
+      return {
+        restoredCount: 0,
+        laneId: params.laneId,
+        groupBy: params.groupBy,
+      };
+    }
+
+    const now = new Date();
+    const updated = await this.db
+      .update(boardCards)
+      .set({
+        deletedAt: null,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(boardCards.boardId, params.boardId),
+          inArray(boardCards.id, matchingIds),
+          isNotNull(boardCards.deletedAt),
+        ),
+      )
+      .returning({ id: boardCards.id });
+
+    if (updated.length > 0) {
+      await this.touchBoard(params.boardId, now);
+    }
+
+    return {
+      restoredCount: updated.length,
+      laneId: params.laneId,
+      groupBy: params.groupBy,
+    };
+  }
+
+  async listDeletedLanes(params: ListDeletedLanesParams): Promise<ListDeletedLanesResponse> {
+    await this.getActiveBoardRow(params.workspaceId, params.boardId);
+
+    const groupBy: BoardLaneGroupBy = params.groupBy ?? "topic";
+    const deletedCards = await this.db
+      .select()
+      .from(boardCards)
+      .where(and(eq(boardCards.boardId, params.boardId), isNotNull(boardCards.deletedAt)));
+
+    const groups = new Map<
+      string,
+      { laneId: string; label: string; cardCount: number; deletedAt: Date }
+    >();
+
+    for (const card of deletedCards) {
+      if (card.deletedAt === null) {
+        continue;
+      }
+      const { laneId, label } = getCardLaneKeyAndLabel(card, groupBy);
+      const existing = groups.get(laneId);
+      if (existing === undefined) {
+        groups.set(laneId, {
+          laneId,
+          label,
+          cardCount: 1,
+          deletedAt: card.deletedAt,
+        });
+      } else {
+        existing.cardCount += 1;
+        if (card.deletedAt > existing.deletedAt) {
+          existing.deletedAt = card.deletedAt;
+        }
+      }
+    }
+
+    const items: DeletedLaneSummary[] = [...groups.values()]
+      .sort((a, b) => b.deletedAt.getTime() - a.deletedAt.getTime())
+      .map((item) => ({
+        laneId: item.laneId,
+        label: item.label,
+        cardCount: item.cardCount,
+        deletedAt: item.deletedAt.toISOString(),
+      }));
+
+    return { items };
   }
 }

@@ -14,6 +14,9 @@ import type {
   ClaimNextCardResponse,
   Folder,
   ListBoardsResponse,
+  ListDeletedLanesResponse,
+  RestoreBoardLaneResponse,
+  SoftDeleteBoardLaneResponse,
   SyncBoardFromSpecResponse,
 } from "@arti/shared";
 import { LocalFsStorageAdapter } from "@arti/storage";
@@ -719,5 +722,181 @@ describe("Boards REST API integration", () => {
 
     const updatedPhase1 = thirdSync.cards.find((c) => c.specPhaseId === "phase-1");
     expect(updatedPhase1?.column).toBe("in_review");
+  });
+
+  it("soft-deletes and restores board lanes and excludes deleted cards from queries", async () => {
+    const board = (await (
+      await harness.app.request(
+        jsonRequest("/v1/boards", {
+          method: "POST",
+          body: { title: "Lane Soft-Delete Board" },
+        }),
+      )
+    ).json()) as BoardSummary;
+
+    const createCard = async (body: {
+      title: string;
+      column?: string;
+      priority?: "p0" | "p1" | "p2" | "p3";
+      tags?: string[];
+    }) => {
+      const res = await harness.app.request(
+        jsonRequest(`/v1/boards/${board.id}/cards`, {
+          method: "POST",
+          body,
+        }),
+      );
+      expect(res.status).toBe(201);
+      return (await res.json()) as BoardCard;
+    };
+
+    // Create two cards in "billing" topic lane (one ready p0, one needs_input) and one in "auth"
+    const billingReady = await createCard({
+      title: "Fix Stripe webhook",
+      column: "ready",
+      priority: "p0",
+      tags: ["Billing", "webhooks"],
+    });
+    const billingNeedsInput = await createCard({
+      title: "Confirm invoice currency",
+      column: "ready",
+      priority: "p1",
+      tags: ["billing"],
+    });
+    const authReady = await createCard({
+      title: "Add OAuth refresh",
+      column: "ready",
+      priority: "p2",
+      tags: ["auth"],
+    });
+
+    // Move billingNeedsInput to needs_input so it appears in inbox
+    const askRes = await harness.app.request(
+      jsonRequest(`/v1/boards/${board.id}/cards/${billingNeedsInput.id}/request-input`, {
+        method: "POST",
+        body: {
+          agentName: "worker-billing",
+          question: "Support EUR in v1?",
+          kind: "approval",
+        },
+      }),
+    );
+    expect(askRes.status).toBe(200);
+
+    // Soft-delete the "billing" topic lane
+    const delLaneRes = await harness.app.request(
+      jsonRequest(`/v1/boards/${board.id}/lanes/delete`, {
+        method: "POST",
+        body: { groupBy: "topic", laneId: "billing" },
+      }),
+    );
+    expect(delLaneRes.status).toBe(200);
+    const delLaneBody = (await delLaneRes.json()) as SoftDeleteBoardLaneResponse;
+    expect(delLaneBody).toEqual({
+      deletedCount: 2,
+      laneId: "billing",
+      groupBy: "topic",
+    });
+
+    // getBoard hides deleted lane's cards and updates cardCounts
+    const boardDetailAfterDelete = (await (
+      await harness.app.request(jsonRequest(`/v1/boards/${board.id}`))
+    ).json()) as BoardDetailResponse;
+    expect(boardDetailAfterDelete.cards.map((c) => c.id)).toEqual([authReady.id]);
+    expect(boardDetailAfterDelete.board.cardCounts.ready).toBe(1);
+    expect(boardDetailAfterDelete.board.cardCounts.needs_input).toBe(0);
+    expect(boardDetailAfterDelete.board.needsInputCount).toBe(0);
+
+    // listBoards reflects active card counts only
+    const listRes = (await (
+      await harness.app.request(jsonRequest("/v1/boards"))
+    ).json()) as ListBoardsResponse;
+    const listedBoard = listRes.items.find((b) => b.id === board.id);
+    expect(listedBoard?.cardCounts.ready).toBe(1);
+    expect(listedBoard?.needsInputCount).toBe(0);
+
+    // getInbox excludes soft-deleted needs_input cards
+    const inboxAfterDelete = (await (
+      await harness.app.request(jsonRequest("/v1/boards/inbox"))
+    ).json()) as BoardInboxResponse;
+    expect(inboxAfterDelete.totalNeedsInput).toBe(0);
+    expect(inboxAfterDelete.items).toHaveLength(0);
+
+    // Direct card fetch returns 404 for soft-deleted card
+    const getDeletedCardRes = await harness.app.request(
+      jsonRequest(`/v1/boards/${board.id}/cards/${billingReady.id}`),
+    );
+    expect(getDeletedCardRes.status).toBe(404);
+
+    // claim-next skips the soft-deleted p0 billing card and claims the active p2 auth card
+    const claimNextAfterDelete = (await (
+      await harness.app.request(
+        jsonRequest(`/v1/boards/${board.id}/cards/claim-next`, {
+          method: "POST",
+          body: { agentName: "worker-1" },
+        }),
+      )
+    ).json()) as ClaimNextCardResponse;
+    expect(claimNextAfterDelete.card?.id).toBe(authReady.id);
+
+    // GET /v1/boards/:boardId/lanes/deleted?groupBy=topic lists the soft-deleted lane
+    const deletedLanesRes = await harness.app.request(
+      jsonRequest(`/v1/boards/${board.id}/lanes/deleted?groupBy=topic`),
+    );
+    expect(deletedLanesRes.status).toBe(200);
+    const deletedLanes = (await deletedLanesRes.json()) as ListDeletedLanesResponse;
+    expect(deletedLanes.items).toHaveLength(1);
+    expect(deletedLanes.items[0]?.laneId).toBe("billing");
+    expect(deletedLanes.items[0]?.cardCount).toBe(2);
+    expect(deletedLanes.items[0]?.deletedAt).toBeTruthy();
+
+    // POST /v1/boards/:boardId/lanes/restore brings the lane and its cards back cleanly
+    const restoreRes = await harness.app.request(
+      jsonRequest(`/v1/boards/${board.id}/lanes/restore`, {
+        method: "POST",
+        body: { groupBy: "topic", laneId: "billing" },
+      }),
+    );
+    expect(restoreRes.status).toBe(200);
+    const restoreBody = (await restoreRes.json()) as RestoreBoardLaneResponse;
+    expect(restoreBody).toEqual({
+      restoredCount: 2,
+      laneId: "billing",
+      groupBy: "topic",
+    });
+
+    // Deleted lanes list is now empty
+    const deletedLanesAfterRestore = (await (
+      await harness.app.request(jsonRequest(`/v1/boards/${board.id}/lanes/deleted?groupBy=topic`))
+    ).json()) as ListDeletedLanesResponse;
+    expect(deletedLanesAfterRestore.items).toHaveLength(0);
+
+    // Restored cards are visible again in getBoard, inbox, and claim-next
+    const boardDetailAfterRestore = (await (
+      await harness.app.request(jsonRequest(`/v1/boards/${board.id}`))
+    ).json()) as BoardDetailResponse;
+    expect(boardDetailAfterRestore.cards.map((c) => c.id)).toEqual(
+      expect.arrayContaining([billingReady.id, billingNeedsInput.id, authReady.id]),
+    );
+    expect(boardDetailAfterRestore.board.cardCounts.ready).toBe(1);
+    expect(boardDetailAfterRestore.board.cardCounts.needs_input).toBe(1);
+    expect(boardDetailAfterRestore.board.needsInputCount).toBe(1);
+
+    const inboxAfterRestore = (await (
+      await harness.app.request(jsonRequest("/v1/boards/inbox"))
+    ).json()) as BoardInboxResponse;
+    expect(inboxAfterRestore.totalNeedsInput).toBe(1);
+    expect(inboxAfterRestore.items[0]?.card.id).toBe(billingNeedsInput.id);
+
+    const claimNextAfterRestore = (await (
+      await harness.app.request(
+        jsonRequest(`/v1/boards/${board.id}/cards/claim-next`, {
+          method: "POST",
+          body: { agentName: "worker-2" },
+        }),
+      )
+    ).json()) as ClaimNextCardResponse;
+    expect(claimNextAfterRestore.card?.id).toBe(billingReady.id);
+    expect(claimNextAfterRestore.card?.deletedAt).toBeNull();
   });
 });

@@ -186,6 +186,87 @@ describe("Arti Boards web helpers & API client", () => {
         { url: "http://localhost:4000/v1/boards/brd_01", method: "DELETE", body: undefined },
       ]);
     });
+
+    it("calls soft-delete lane, restore lane, and list deleted lanes endpoints with expected paths and bodies", async () => {
+      const recorded: Array<{ url: string; method: string; body: unknown }> = [];
+
+      const mockFetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = init?.method ?? "GET";
+        const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+        recorded.push({ url, method, body });
+
+        if (url.endsWith("/lanes/delete")) {
+          return new Response(
+            JSON.stringify({ deletedCount: 3, laneId: "Backend", groupBy: "topic" }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/lanes/restore")) {
+          return new Response(
+            JSON.stringify({ restoredCount: 3, laneId: "Backend", groupBy: "topic" }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                laneId: "Backend",
+                label: "Backend",
+                cardCount: 3,
+                deletedAt: "2026-12-17T12:00:00.000Z",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      });
+
+      const client = createApiClient({
+        baseUrl: "http://localhost:4000",
+        fetch: mockFetch,
+      });
+
+      const deletedRes = await client.softDeleteBoardLane("brd_01", {
+        groupBy: "topic",
+        laneId: "Backend",
+      });
+      const listDefaultRes = await client.listDeletedBoardLanes("brd_01");
+      const listPriorityRes = await client.listDeletedBoardLanes("brd_01", "priority");
+      const restoredRes = await client.restoreBoardLane("brd_01", {
+        groupBy: "topic",
+        laneId: "Backend",
+      });
+
+      expect(deletedRes).toEqual({ deletedCount: 3, laneId: "Backend", groupBy: "topic" });
+      expect(listDefaultRes.items).toHaveLength(1);
+      expect(listPriorityRes.items).toHaveLength(1);
+      expect(restoredRes).toEqual({ restoredCount: 3, laneId: "Backend", groupBy: "topic" });
+
+      expect(recorded).toEqual([
+        {
+          url: "http://localhost:4000/v1/boards/brd_01/lanes/delete",
+          method: "POST",
+          body: { groupBy: "topic", laneId: "Backend" },
+        },
+        {
+          url: "http://localhost:4000/v1/boards/brd_01/lanes/deleted?groupBy=topic",
+          method: "GET",
+          body: undefined,
+        },
+        {
+          url: "http://localhost:4000/v1/boards/brd_01/lanes/deleted?groupBy=priority",
+          method: "GET",
+          body: undefined,
+        },
+        {
+          url: "http://localhost:4000/v1/boards/brd_01/lanes/restore",
+          method: "POST",
+          body: { groupBy: "topic", laneId: "Backend" },
+        },
+      ]);
+    });
   });
 
   describe("board helper utilities", () => {
