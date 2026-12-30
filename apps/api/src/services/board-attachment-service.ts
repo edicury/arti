@@ -41,6 +41,7 @@ export interface UploadBoardAttachmentParams {
   readonly declaredMimeType?: string | null | undefined;
   readonly bytes: Uint8Array;
   readonly clientIdempotencyKey?: string | null | undefined;
+  readonly maxBytes?: number | undefined;
 }
 
 export interface UploadBoardAttachmentResult {
@@ -133,11 +134,7 @@ export class BoardAttachmentService {
     return this.maxAttachmentBytes;
   }
 
-  private async assertCardAccess(
-    workspaceId: string,
-    boardId: string,
-    cardId: string,
-  ): Promise<void> {
+  async assertCardAccess(workspaceId: string, boardId: string, cardId: string): Promise<void> {
     const rows = await this.db
       .select({ cardId: boardCards.id })
       .from(boardCards)
@@ -164,12 +161,17 @@ export class BoardAttachmentService {
     const filename = sanitizeAttachmentFilename(params.rawFilename);
     const idempotencyKey = normalizeIdempotencyKey(params.clientIdempotencyKey);
 
-    if (params.bytes.byteLength > this.maxAttachmentBytes) {
+    const effectiveMaxBytes =
+      params.maxBytes !== undefined
+        ? Math.min(params.maxBytes, this.maxAttachmentBytes)
+        : this.maxAttachmentBytes;
+
+    if (params.bytes.byteLength > effectiveMaxBytes) {
       throw payloadTooLarge(
-        `Attachment size (${params.bytes.byteLength} bytes) exceeds maximum of ${this.maxAttachmentBytes} bytes`,
+        `Attachment size (${params.bytes.byteLength} bytes) exceeds maximum of ${effectiveMaxBytes} bytes`,
         {
           sizeBytes: params.bytes.byteLength,
-          maxAttachmentBytes: this.maxAttachmentBytes,
+          maxAttachmentBytes: effectiveMaxBytes,
         },
       );
     }

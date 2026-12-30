@@ -13,7 +13,8 @@ function hashRequest(method: string, path: string, rawBody: string): string {
   return createHash("sha256").update(`${method}\n${path}\n${rawBody}`).digest("hex");
 }
 
-const BOARD_ATTACHMENT_UPLOAD_PATH_RE = /^\/v1\/boards\/[^/]+\/cards\/[^/]+\/attachments\/?$/;
+const BOARD_ATTACHMENT_UPLOAD_PATH_RE =
+  /^\/v1\/boards\/[^/]+\/cards\/[^/]+\/attachments(?:\/upload)?\/?$/;
 
 export function createIdempotencyMiddleware(db: ArtiDb): MiddlewareHandler<ApiEnv> {
   return async (c, next) => {

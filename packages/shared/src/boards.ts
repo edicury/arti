@@ -171,6 +171,32 @@ export type ListBoardCardAttachmentsResponse = z.infer<
   typeof listBoardCardAttachmentsResponseSchema
 >;
 
+export const MAX_ATTACHMENT_UPLOAD_TICKET_TTL_SECONDS = 300;
+export const DEFAULT_ATTACHMENT_UPLOAD_TICKET_TTL_SECONDS = 120;
+
+export const boardCardAttachmentUploadTicketRequestSchema = z.object({
+  maxBytes: z.number().int().positive().max(MAX_BOARD_ATTACHMENT_BYTES).optional(),
+  ttlSeconds: z.number().int().min(30).max(MAX_ATTACHMENT_UPLOAD_TICKET_TTL_SECONDS).optional(),
+});
+
+export type BoardCardAttachmentUploadTicketRequest = z.infer<
+  typeof boardCardAttachmentUploadTicketRequestSchema
+>;
+
+export const boardCardAttachmentUploadTicketResponseSchema = z.object({
+  ticket: z.string().min(1),
+  uploadUrl: z.string().url(),
+  expiresAt: isoTimestampSchema,
+  boardId: boardIdSchema,
+  cardId: boardCardIdSchema,
+  maxBytes: z.number().int().positive().max(MAX_BOARD_ATTACHMENT_BYTES),
+  allowedMimeTypes: z.array(boardCardAttachmentMimeTypeSchema).min(1),
+});
+
+export type BoardCardAttachmentUploadTicketResponse = z.infer<
+  typeof boardCardAttachmentUploadTicketResponseSchema
+>;
+
 export const boardCardSchema = z.object({
   id: boardCardIdSchema,
   boardId: boardIdSchema,

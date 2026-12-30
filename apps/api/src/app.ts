@@ -127,6 +127,7 @@ export function createApp(deps: CreateAppDeps): OpenAPIHono<ApiEnv> {
         "If-Match",
         "Last-Event-ID",
         "X-Request-Id",
+        "X-Upload-Ticket",
       ],
       exposeHeaders: [
         "X-Request-Id",
@@ -255,7 +256,7 @@ export function createApp(deps: CreateAppDeps): OpenAPIHono<ApiEnv> {
   registerOAuthRoutes(app, { oauthService, config });
   registerArtifactRoutes(app, { artifactService });
   registerFolderRoutes(app, { folderService, artifactService, versionService, config });
-  registerBoardRoutes(app, { boardService, boardAttachmentService });
+  registerBoardRoutes(app, { boardService, boardAttachmentService, config });
   registerBackupRoutes(app, { backupService });
   registerVersionRoutes(app, { versionService, diffService });
   registerPreviewTokenRoutes(app, { artifactService, versionService, config });

@@ -20,6 +20,7 @@ export const MCP_TOOL_NAMES = [
   "list_boards",
   "create_board",
   "get_board",
+  "get_card",
   "create_card",
   "update_card",
   "claim_card",
@@ -29,6 +30,7 @@ export const MCP_TOOL_NAMES = [
   "list_card_attachments",
   "get_card_attachment",
   "add_card_attachment",
+  "create_card_attachment_upload_ticket",
   "remove_card_attachment",
   "export_workspace_backup",
   "import_workspace_backup",
@@ -173,6 +175,13 @@ export const MCP_TOOL_ANNOTATIONS: Readonly<Record<McpToolName, McpToolAnnotatio
     idempotentHint: true,
     openWorldHint: false,
   },
+  get_card: {
+    title: "Get Card",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
   create_card: {
     title: "Create Card",
     readOnlyHint: false,
@@ -231,6 +240,13 @@ export const MCP_TOOL_ANNOTATIONS: Readonly<Record<McpToolName, McpToolAnnotatio
   },
   add_card_attachment: {
     title: "Add Card Attachment",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
+  create_card_attachment_upload_ticket: {
+    title: "Create Card Attachment Upload Ticket",
     readOnlyHint: false,
     destructiveHint: false,
     idempotentHint: false,

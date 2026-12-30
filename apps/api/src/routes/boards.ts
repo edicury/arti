@@ -3,7 +3,10 @@ import {
   answerInputSchema,
   apiErrorSchema,
   attachmentIdSchema,
+  BOARD_ATTACHMENT_MIME_TYPES,
   boardCardAttachmentSchema,
+  boardCardAttachmentUploadTicketRequestSchema,
+  boardCardAttachmentUploadTicketResponseSchema,
   boardCardDetailResponseSchema,
   boardCardEventSchema,
   boardCardIdSchema,
@@ -37,7 +40,14 @@ import {
   updateBoardRequestSchema,
 } from "@arti/shared";
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
-import { validationError } from "../errors.js";
+import type { Context } from "hono";
+import {
+  AttachmentUploadTicketReplayGuard,
+  mintAttachmentUploadTicket,
+  verifyAttachmentUploadTicket,
+} from "../auth/attachment-upload-ticket.js";
+import type { ApiConfig } from "../config.js";
+import { forbidden, unauthorized, validationError } from "../errors.js";
 import { type ApiEnv, requireScope } from "../middleware/auth.js";
 import { IDEMPOTENCY_KEY_HEADER } from "../middleware/idempotency.js";
 import type { BoardAttachmentService } from "../services/board-attachment-service.js";
@@ -48,10 +58,88 @@ import {
 import type { BoardService } from "../services/board-service.js";
 
 const MULTIPART_OVERHEAD_BYTES = 64 * 1024;
+const UPLOAD_TICKET_HEADER = "X-Upload-Ticket";
 
 export interface BoardRouteDeps {
   readonly boardService: BoardService;
   readonly boardAttachmentService: BoardAttachmentService;
+  readonly config: ApiConfig;
+  readonly uploadTicketReplayGuard?: AttachmentUploadTicketReplayGuard | undefined;
+}
+
+interface ParsedMultipartAttachmentUpload {
+  readonly bytes: Uint8Array;
+  readonly rawFilename: string;
+  readonly declaredMimeType: string | null;
+  readonly clientIdempotencyKey: string | null;
+}
+
+async function parseMultipartAttachmentUpload(
+  c: Context<ApiEnv>,
+  maxAttachmentBytes: number,
+): Promise<ParsedMultipartAttachmentUpload> {
+  const rawContentType = c.req.header("content-type") ?? "";
+  if (!rawContentType.toLowerCase().includes("multipart/form-data")) {
+    throw validationError(
+      `Unsupported Content-Type "${rawContentType}". Expected multipart/form-data.`,
+    );
+  }
+
+  const maxRequestBytes = maxAttachmentBytes + MULTIPART_OVERHEAD_BYTES;
+  const rawBodyBytes = await readBoundedRequestBytes(c.req.raw, maxRequestBytes);
+
+  let formData: FormData;
+  try {
+    const bodyCopy = new Uint8Array(rawBodyBytes.byteLength);
+    bodyCopy.set(rawBodyBytes);
+    formData = await new Response(bodyCopy, {
+      headers: { "content-type": rawContentType },
+    }).formData();
+  } catch {
+    throw validationError("Invalid multipart/form-data request body");
+  }
+
+  const fileEntry = formData.get("file");
+  if (
+    fileEntry === null ||
+    typeof fileEntry === "string" ||
+    typeof fileEntry.arrayBuffer !== "function"
+  ) {
+    throw validationError("Multipart upload must include a binary 'file' field");
+  }
+
+  const bytes = new Uint8Array(await fileEntry.arrayBuffer());
+  const rawFilename =
+    "name" in fileEntry && typeof fileEntry.name === "string" ? fileEntry.name : "";
+  const declaredMimeType =
+    "type" in fileEntry && typeof fileEntry.type === "string" ? fileEntry.type : null;
+
+  const formIdempotencyEntry = formData.get("idempotencyKey");
+  const formIdempotencyKey =
+    typeof formIdempotencyEntry === "string" && formIdempotencyEntry.trim().length > 0
+      ? formIdempotencyEntry.trim()
+      : null;
+  const headerIdempotencyKey = c.req.header(IDEMPOTENCY_KEY_HEADER)?.trim() || null;
+  const clientIdempotencyKey = formIdempotencyKey ?? headerIdempotencyKey;
+
+  return {
+    bytes,
+    rawFilename,
+    declaredMimeType,
+    clientIdempotencyKey,
+  };
+}
+
+function extractUploadTicket(c: Context<ApiEnv>): string | null {
+  const queryTicket = c.req.query("ticket")?.trim();
+  if (queryTicket !== undefined && queryTicket.length > 0) {
+    return queryTicket;
+  }
+  const headerTicket = c.req.header(UPLOAD_TICKET_HEADER)?.trim();
+  if (headerTicket !== undefined && headerTicket.length > 0) {
+    return headerTicket;
+  }
+  return null;
 }
 
 const boardIdParamSchema = z.object({
@@ -781,6 +869,50 @@ const listCardAttachmentsRoute = createRoute({
   },
 });
 
+const mintAttachmentUploadTicketRoute = createRoute({
+  method: "post",
+  path: "/v1/boards/{boardId}/cards/{cardId}/attachments/upload-ticket",
+  tags: ["Boards"],
+  summary: "Mint a short-lived, single-use signed upload ticket for a board card attachment",
+  request: {
+    params: boardCardParamSchema,
+    body: {
+      required: false,
+      content: {
+        "application/json": {
+          schema: boardCardAttachmentUploadTicketRequestSchema,
+        },
+      },
+    },
+  },
+  responses: {
+    201: {
+      description: "Signed single-use upload ticket",
+      content: {
+        "application/json": {
+          schema: boardCardAttachmentUploadTicketResponseSchema,
+        },
+      },
+    },
+    400: {
+      description: "Validation error",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+    401: {
+      description: "Unauthorized",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+    403: {
+      description: "Forbidden",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+    404: {
+      description: "Board or card not found",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+  },
+});
+
 const deleteCardAttachmentRoute = createRoute({
   method: "delete",
   path: "/v1/boards/{boardId}/cards/{cardId}/attachments/{attachmentId}",
@@ -801,6 +933,8 @@ const deleteCardAttachmentRoute = createRoute({
 });
 
 export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDeps): void {
+  const uploadTicketReplayGuard =
+    deps.uploadTicketReplayGuard ?? new AttachmentUploadTicketReplayGuard();
   app.on("GET", "/v1/boards", requireScope("artifacts:read"));
   app.openapi(listBoardsRoute, async (c) => {
     const query = c.req.valid("query");
@@ -1206,50 +1340,10 @@ export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDe
         });
       }
 
-      const rawContentType = c.req.header("content-type") ?? "";
-      if (!rawContentType.toLowerCase().includes("multipart/form-data")) {
-        throw validationError(
-          `Unsupported Content-Type "${rawContentType}". Expected multipart/form-data.`,
-        );
-      }
-
-      const maxRequestBytes =
-        deps.boardAttachmentService.getMaxAttachmentBytes() + MULTIPART_OVERHEAD_BYTES;
-      const rawBodyBytes = await readBoundedRequestBytes(c.req.raw, maxRequestBytes);
-
-      let formData: FormData;
-      try {
-        const bodyCopy = new Uint8Array(rawBodyBytes.byteLength);
-        bodyCopy.set(rawBodyBytes);
-        formData = await new Response(bodyCopy, {
-          headers: { "content-type": rawContentType },
-        }).formData();
-      } catch {
-        throw validationError("Invalid multipart/form-data request body");
-      }
-
-      const fileEntry = formData.get("file");
-      if (
-        fileEntry === null ||
-        typeof fileEntry === "string" ||
-        typeof fileEntry.arrayBuffer !== "function"
-      ) {
-        throw validationError("Multipart upload must include a binary 'file' field");
-      }
-
-      const fileBytes = new Uint8Array(await fileEntry.arrayBuffer());
-      const rawFilename =
-        "name" in fileEntry && typeof fileEntry.name === "string" ? fileEntry.name : "";
-      const declaredMimeType =
-        "type" in fileEntry && typeof fileEntry.type === "string" ? fileEntry.type : null;
-
-      const formIdempotencyEntry = formData.get("idempotencyKey");
-      const formIdempotencyKey =
-        typeof formIdempotencyEntry === "string" && formIdempotencyEntry.trim().length > 0
-          ? formIdempotencyEntry.trim()
-          : null;
-      const headerIdempotencyKey = c.req.header(IDEMPOTENCY_KEY_HEADER)?.trim() || null;
-      const clientIdempotencyKey = formIdempotencyKey ?? headerIdempotencyKey;
+      const parsedUpload = await parseMultipartAttachmentUpload(
+        c,
+        deps.boardAttachmentService.getMaxAttachmentBytes(),
+      );
 
       const user = c.get("user");
       const actorId = c.get("actorId");
@@ -1262,10 +1356,10 @@ export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDe
         cardId: parsedParams.data.cardId,
         createdBy,
         actorType,
-        rawFilename,
-        declaredMimeType,
-        bytes: fileBytes,
-        clientIdempotencyKey,
+        rawFilename: parsedUpload.rawFilename,
+        declaredMimeType: parsedUpload.declaredMimeType,
+        bytes: parsedUpload.bytes,
+        clientIdempotencyKey: parsedUpload.clientIdempotencyKey,
       });
 
       if (result.replayed) {
@@ -1276,6 +1370,196 @@ export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDe
       return c.json(result.attachment, 201);
     },
   );
+
+  app.on(
+    "POST",
+    "/v1/boards/:boardId/cards/:cardId/attachments/upload-ticket",
+    requireScope("artifacts:write"),
+  );
+  app.openapi(mintAttachmentUploadTicketRoute, async (c) => {
+    const { boardId, cardId } = c.req.valid("param");
+    const body = c.req.valid("json");
+    const workspaceId = c.get("workspaceId");
+
+    await deps.boardAttachmentService.assertCardAccess(workspaceId, boardId, cardId);
+
+    const maxAllowedBytes = deps.boardAttachmentService.getMaxAttachmentBytes();
+    const effectiveMaxBytes = Math.min(body?.maxBytes ?? maxAllowedBytes, maxAllowedBytes);
+
+    const user = c.get("user");
+    const actorId = c.get("actorId") ?? user?.name ?? "human";
+
+    const { ticket, expiresAt } = await mintAttachmentUploadTicket(
+      {
+        workspaceId,
+        boardId,
+        cardId,
+        actorId,
+        maxBytes: effectiveMaxBytes,
+      },
+      deps.config.jwtSecret,
+      body?.ttlSeconds,
+    );
+
+    const apiOrigin = deps.config.apiOrigin.replace(/\/+$/, "");
+    const uploadUrl = `${apiOrigin}/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/attachments/upload?ticket=${encodeURIComponent(ticket)}`;
+
+    c.header("Cache-Control", "no-store");
+    return c.json(
+      {
+        ticket,
+        uploadUrl,
+        expiresAt,
+        boardId,
+        cardId,
+        maxBytes: effectiveMaxBytes,
+        allowedMimeTypes: [...BOARD_ATTACHMENT_MIME_TYPES],
+      },
+      201,
+    );
+  });
+
+  app.openAPIRegistry.registerPath({
+    method: "post",
+    path: "/v1/boards/{boardId}/cards/{cardId}/attachments/upload",
+    tags: ["Boards"],
+    summary: "Upload a private board card attachment using a signed single-use upload ticket",
+    request: {
+      params: boardCardParamSchema,
+      query: z.object({
+        ticket: z.string().min(1).optional().openapi({
+          description: "Signed single-use upload ticket (alternative to X-Upload-Ticket header)",
+        }),
+      }),
+      body: {
+        required: true,
+        content: {
+          "multipart/form-data": {
+            schema: {
+              type: "object",
+              properties: {
+                file: { type: "string", format: "binary" },
+                idempotencyKey: { type: "string", maxLength: 200 },
+              },
+              required: ["file"],
+            },
+          },
+        },
+      },
+    },
+    responses: {
+      200: {
+        description: "Idempotent attachment replay",
+        content: {
+          "application/json": {
+            schema: z.object({ attachment: boardCardAttachmentSchema }),
+          },
+        },
+      },
+      201: {
+        description: "Attachment uploaded",
+        content: {
+          "application/json": {
+            schema: z.object({ attachment: boardCardAttachmentSchema }),
+          },
+        },
+      },
+      400: {
+        description: "Validation error",
+        content: { "application/json": { schema: apiErrorSchema } },
+      },
+      401: {
+        description: "Missing, invalid, expired, or already-used upload ticket",
+        content: { "application/json": { schema: apiErrorSchema } },
+      },
+      403: {
+        description: "Upload ticket is not authorized for this board card",
+        content: { "application/json": { schema: apiErrorSchema } },
+      },
+      404: {
+        description: "Board or card not found",
+        content: { "application/json": { schema: apiErrorSchema } },
+      },
+      409: {
+        description: "Idempotency key conflict with different payload",
+        content: { "application/json": { schema: apiErrorSchema } },
+      },
+      413: {
+        description: "Attachment size or card quota exceeded",
+        content: { "application/json": { schema: apiErrorSchema } },
+      },
+      415: {
+        description: "Unsupported or spoofed attachment media type",
+        content: { "application/json": { schema: apiErrorSchema } },
+      },
+    },
+  });
+
+  app.post("/v1/boards/:boardId/cards/:cardId/attachments/upload", async (c) => {
+    const parsedParams = boardCardParamSchema.safeParse({
+      boardId: c.req.param("boardId"),
+      cardId: c.req.param("cardId"),
+    });
+    if (!parsedParams.success) {
+      throw validationError("Invalid board or card identifier", {
+        issues: parsedParams.error.issues.map((issue) => ({
+          path: issue.path.join("."),
+          message: issue.message,
+          code: issue.code,
+        })),
+      });
+    }
+
+    const rawTicket = extractUploadTicket(c);
+    if (rawTicket === null) {
+      throw unauthorized("Upload ticket is required");
+    }
+
+    const payload = await verifyAttachmentUploadTicket(rawTicket, deps.config.jwtSecret);
+
+    if (
+      payload.boardId !== parsedParams.data.boardId ||
+      payload.cardId !== parsedParams.data.cardId
+    ) {
+      throw forbidden("Upload ticket is not authorized for this board card");
+    }
+
+    if (uploadTicketReplayGuard.isConsumed(payload.jti)) {
+      throw unauthorized("Upload ticket has already been used");
+    }
+
+    const effectiveMaxBytes = Math.min(
+      payload.maxBytes,
+      deps.boardAttachmentService.getMaxAttachmentBytes(),
+    );
+    const parsedUpload = await parseMultipartAttachmentUpload(c, effectiveMaxBytes);
+
+    const result = await deps.boardAttachmentService.uploadAttachment({
+      workspaceId: payload.workspaceId,
+      boardId: parsedParams.data.boardId,
+      cardId: parsedParams.data.cardId,
+      createdBy: payload.actorId,
+      actorType: "agent",
+      rawFilename: parsedUpload.rawFilename,
+      declaredMimeType: parsedUpload.declaredMimeType,
+      bytes: parsedUpload.bytes,
+      clientIdempotencyKey: parsedUpload.clientIdempotencyKey,
+      maxBytes: effectiveMaxBytes,
+    });
+
+    const consumed = uploadTicketReplayGuard.consume(payload.jti, payload.exp);
+    if (!consumed) {
+      throw unauthorized("Upload ticket has already been used");
+    }
+
+    c.header("Cache-Control", "no-store");
+    if (result.replayed) {
+      c.header("Idempotency-Replayed", "true");
+      return c.json({ attachment: result.attachment }, 200);
+    }
+
+    return c.json({ attachment: result.attachment }, 201);
+  });
 
   app.on("GET", "/v1/boards/:boardId/cards/:cardId/attachments", requireScope("artifacts:read"));
   app.openapi(listCardAttachmentsRoute, async (c) => {

@@ -10,6 +10,9 @@ import {
   type BackupVersionMode,
   type BoardCard,
   type BoardCardAttachment,
+  type BoardCardAttachmentUploadTicketRequest,
+  type BoardCardAttachmentUploadTicketResponse,
+  type BoardCardDetailResponse,
   type BoardColumn,
   type BoardDetailResponse,
   type BoardSummary,
@@ -647,6 +650,14 @@ export class McpApiClient {
     return this.requestJson<BoardDetailResponse>(this.apiOrigin, path, { method: "GET" });
   }
 
+  async getCard(boardId: string, cardId: string): Promise<BoardCardDetailResponse> {
+    return this.requestJson<BoardCardDetailResponse>(
+      this.apiOrigin,
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}`,
+      { method: "GET" },
+    );
+  }
+
   async createCard(boardId: string, input: CreateBoardCardRequest): Promise<BoardCard> {
     return this.requestJson<BoardCard>(
       this.apiOrigin,
@@ -893,6 +904,28 @@ export class McpApiClient {
     }
 
     return parsedBody as BoardCardAttachment;
+  }
+
+  async createCardAttachmentUploadTicket(
+    boardId: string,
+    cardId: string,
+    input: {
+      readonly maxBytes?: number | undefined;
+      readonly ttlSeconds?: number | undefined;
+    } = {},
+  ): Promise<BoardCardAttachmentUploadTicketResponse> {
+    const body: BoardCardAttachmentUploadTicketRequest = {
+      ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
+      ...(input.ttlSeconds !== undefined ? { ttlSeconds: input.ttlSeconds } : {}),
+    };
+    return this.requestJson<BoardCardAttachmentUploadTicketResponse>(
+      this.apiOrigin,
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/attachments/upload-ticket`,
+      {
+        method: "POST",
+        body,
+      },
+    );
   }
 
   async deleteCardAttachment(boardId: string, cardId: string, attachmentId: string): Promise<void> {

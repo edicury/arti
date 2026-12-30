@@ -8,6 +8,9 @@ import {
   type BackupVersionMode,
   type BoardCard,
   type BoardCardAttachment,
+  type BoardCardAttachmentUploadTicketRequest,
+  type BoardCardAttachmentUploadTicketResponse,
+  type BoardCardDetailResponse,
   type BoardColumn,
   type BoardDetailResponse,
   type BoardSummary,
@@ -376,6 +379,13 @@ export class StdioApiClient {
     return this.#requestJson<BoardDetailResponse>("GET", path);
   }
 
+  async getCard(boardId: string, cardId: string): Promise<BoardCardDetailResponse> {
+    return this.#requestJson<BoardCardDetailResponse>(
+      "GET",
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}`,
+    );
+  }
+
   async createCard(boardId: string, input: CreateBoardCardRequest): Promise<BoardCard> {
     return this.#requestJson<BoardCard>(
       "POST",
@@ -550,6 +560,18 @@ export class StdioApiClient {
       throw await this.#parseErrorResponse(response);
     }
     return (await response.json()) as BoardCardAttachment;
+  }
+
+  async createCardAttachmentUploadTicket(
+    boardId: string,
+    cardId: string,
+    input: BoardCardAttachmentUploadTicketRequest = {},
+  ): Promise<BoardCardAttachmentUploadTicketResponse> {
+    return this.#requestJson<BoardCardAttachmentUploadTicketResponse>(
+      "POST",
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/attachments/upload-ticket`,
+      input,
+    );
   }
 
   async deleteCardAttachment(boardId: string, cardId: string, attachmentId: string): Promise<void> {

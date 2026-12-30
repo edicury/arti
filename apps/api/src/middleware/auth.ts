@@ -35,7 +35,18 @@ export interface AuthMiddlewareDeps {
   readonly oauthService: OAuthService;
 }
 
+const BOARD_ATTACHMENT_TICKET_UPLOAD_PATH_RE =
+  /^\/v1\/boards\/[^/]+\/cards\/[^/]+\/attachments\/upload\/?$/;
+
+function isTicketAuthenticatedUploadPath(path: string, method: string): boolean {
+  return method === "POST" && BOARD_ATTACHMENT_TICKET_UPLOAD_PATH_RE.test(path);
+}
+
 function isPublicAllowlistedPath(path: string, method: string): boolean {
+  if (isTicketAuthenticatedUploadPath(path, method)) {
+    return true;
+  }
+
   if (
     path === "/v1/health" ||
     path === "/v1/ready" ||
@@ -119,6 +130,15 @@ export function createAuthMiddleware(deps: AuthMiddlewareDeps): MiddlewareHandle
     c.set("authMode", authMode);
 
     if (authMode === "local") {
+      if (isTicketAuthenticatedUploadPath(c.req.path, c.req.method)) {
+        c.set("workspaceId", "");
+        c.set("actorId", null);
+        c.set("scopes", []);
+        c.set("user", undefined);
+        await next();
+        return;
+      }
+
       if (config.artiApiKey !== undefined && isProtectedApiPath(c.req.path)) {
         const bearer = extractBearerToken(c.req.header("Authorization"));
         if (bearer === null || !timingSafeEqualStr(bearer, config.artiApiKey)) {

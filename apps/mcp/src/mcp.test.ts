@@ -818,7 +818,7 @@ describe("@arti/mcp Streamable HTTP server", () => {
     expect(calls.some((c) => c.authorization === "Bearer arti_sk_test_token_123")).toBe(true);
   });
 
-  it("lists all 26 canonical tools with annotations and reads arti://runtime/capabilities resource", async () => {
+  it("lists all canonical tools with annotations and reads arti://runtime/capabilities resource", async () => {
     const { fetchFn } = createMockFetch();
     const app = createMcpApp({ config: makeConfig(), fetchFn });
     const sessionId = await initializeSession(app);
@@ -887,6 +887,18 @@ describe("@arti/mcp Streamable HTTP server", () => {
       destructiveHint: false,
       idempotentHint: true,
       openWorldHint: true,
+    });
+    expect(byName.get("get_card")?.annotations).toMatchObject({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    expect(byName.get("create_card_attachment_upload_ticket")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
     });
 
     const resourcesRes = await mcpPost(
@@ -2586,6 +2598,8 @@ describe("@arti/mcp Streamable HTTP server", () => {
     expect(listResult.isError).toBeUndefined();
     expect(listResult.content[0]?.text).toContain("screenshot.png");
     expect(listResult.content[0]?.text).toContain("notes.md");
+    expect(listResult.content[0]?.text).toContain("b".repeat(64));
+    expect(listResult.content[0]?.text).toContain("c".repeat(64));
     expect(listResult.structuredContent?.total).toBe(4);
     expect(listResult.structuredContent?.limit).toBe(2);
     expect(listResult.structuredContent?.offset).toBe(0);
@@ -2624,6 +2638,7 @@ describe("@arti/mcp Streamable HTTP server", () => {
     expect(metaResult.isError).toBeUndefined();
     expect(metaResult.content).toHaveLength(1);
     expect(metaResult.content[0]?.type).toBe("text");
+    expect(metaResult.content[0]?.text).toContain(`SHA-256: ${"b".repeat(64)}`);
     expect(metaResult.structuredContent?.mode).toBe("metadata");
     expect(metaResult.structuredContent?.attachment?.id).toBe(ATT_PNG_ID);
     expect(recordedCalls.slice(callsBeforeMeta).some((c) => c.url.endsWith("/download"))).toBe(
@@ -2956,5 +2971,286 @@ describe("@arti/mcp Streamable HTTP server", () => {
           c.url.endsWith(`/v1/boards/${BOARD_ID}/cards/${CARD_ID}/attachments/${ATT_PNG_ID}`),
       ),
     ).toBe(true);
+  });
+
+  it("supports get_card, create_card_attachment_upload_ticket, and get_board includeDescriptions", async () => {
+    const BLOCKER_CARD_ID = "crd_01HZX8K3J5M7N9P2Q4R6S8T0C2";
+    const ATT_ID = "att_01HZX8K3J5M7N9P2Q4R6S8T0A9";
+    const FULL_SHA = "e".repeat(64);
+    const UPLOAD_URL =
+      "http://localhost:4000/v1/boards/upload-tickets/upl_ticket_single_use_abc123";
+    const EXPIRES_AT = "2026-01-15T12:02:00.000Z";
+
+    const richCard = {
+      ...SAMPLE_BOARD_CARD,
+      description: "Full multi-line spec\nLine 2 with acceptance criteria",
+      claimedBy: "worker-alpha",
+      claimedAt: NOW,
+      leaseExpiresAt: EXPIRES_AT,
+      agentStatus: "working",
+      progressNote: "Implementing upload ticket flow",
+      blocked: true,
+      blockedReason: "Waiting on API route",
+      blockedByCardIds: [BLOCKER_CARD_ID],
+      externalLinks: [{ label: "Tracking PR", url: "https://github.com/arti/arti/pull/42" }],
+      attachmentCount: 1,
+    };
+
+    const sampleAttachment = {
+      id: ATT_ID,
+      cardId: CARD_ID,
+      filename: "architecture.png",
+      detectedMimeType: "image/png",
+      sizeBytes: 2048,
+      sha256: FULL_SHA,
+      createdBy: "Edison",
+      createdAt: NOW,
+    };
+
+    const sampleEvents = Array.from({ length: 18 }, (_, index) => ({
+      id: `evt_01HZX8K3J5M7N9P2Q4R6S8T${String(index).padStart(3, "0")}`,
+      cardId: CARD_ID,
+      actorType: index % 2 === 0 ? "agent" : "human",
+      actorName: index % 2 === 0 ? "worker-alpha" : "Edison",
+      kind: index === 17 ? "comment" : "status_change",
+      body: `Event summary #${index + 1}`,
+      createdAt: `2026-01-15T12:${String(index).padStart(2, "0")}:00.000Z`,
+    }));
+
+    const recordedCalls: Array<{
+      readonly url: string;
+      readonly method: string;
+      readonly body: unknown;
+    }> = [];
+
+    const customFetch: FetchFn = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      let body: unknown;
+      if (typeof init?.body === "string" && init.body.length > 0) {
+        body = JSON.parse(init.body);
+      }
+      recordedCalls.push({ url, method, body });
+      const parsed = new URL(url);
+
+      if (method === "GET" && parsed.pathname === `/v1/boards/${BOARD_ID}`) {
+        return jsonResponse({
+          board: SAMPLE_BOARD_SUMMARY,
+          cards: [richCard],
+        });
+      }
+
+      if (method === "GET" && parsed.pathname === `/v1/boards/${BOARD_ID}/cards/${CARD_ID}`) {
+        return jsonResponse({
+          card: richCard,
+          events: sampleEvents,
+        });
+      }
+
+      if (
+        method === "GET" &&
+        parsed.pathname === `/v1/boards/${BOARD_ID}/cards/${CARD_ID}/attachments`
+      ) {
+        return jsonResponse({
+          attachments: [sampleAttachment],
+          total: 1,
+          limit: 20,
+          offset: 0,
+        });
+      }
+
+      if (
+        method === "POST" &&
+        parsed.pathname === `/v1/boards/${BOARD_ID}/cards/${CARD_ID}/attachments/upload-ticket`
+      ) {
+        const reqBody = (body ?? {}) as {
+          readonly maxBytes?: number;
+          readonly ttlSeconds?: number;
+        };
+        return jsonResponse(
+          {
+            ticket: "upl_ticket_single_use_abc123",
+            uploadUrl: UPLOAD_URL,
+            expiresAt: EXPIRES_AT,
+            boardId: BOARD_ID,
+            cardId: CARD_ID,
+            maxBytes: reqBody.maxBytes ?? 20 * 1024 * 1024,
+            allowedMimeTypes: ["image/png", "image/jpeg", "application/pdf", "text/plain"],
+          },
+          201,
+        );
+      }
+
+      return jsonResponse(
+        { error: { code: "NOT_FOUND", message: `Unhandled: ${method} ${parsed.pathname}` } },
+        404,
+      );
+    };
+
+    const app = createMcpApp({ config: makeConfig(), fetchFn: customFetch });
+    const sessionId = await initializeSession(app);
+    const sessionHeaders = { "Mcp-Session-Id": sessionId };
+
+    // 1. get_card returns full description, metadata, full attachment SHA-256, and last 15 events
+    const getCardRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 300,
+        method: "tools/call",
+        params: { name: "get_card", arguments: { boardId: BOARD_ID, cardId: CARD_ID } },
+      },
+      sessionHeaders,
+    );
+    expect(getCardRes.response.status).toBe(200);
+    const getCardResult = getCardRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly type: string; readonly text?: string }>;
+      readonly structuredContent?: {
+        readonly card?: { readonly id: string };
+        readonly attachments?: Array<{ readonly id: string; readonly sha256: string }>;
+        readonly events?: Array<{ readonly id: string }>;
+        readonly studioUrl?: string;
+      };
+    };
+    expect(getCardResult.isError).toBeUndefined();
+    const cardText = getCardResult.content[0]?.text ?? "";
+    expect(cardText).toContain(`Card "${richCard.title}" (${CARD_ID}) [BLOCKED]`);
+    expect(cardText).toContain("Claimed by: worker-alpha");
+    expect(cardText).toContain("Progress: Implementing upload ticket flow");
+    expect(cardText).toContain("Blocked reason: Waiting on API route");
+    expect(cardText).toContain(`Blocked by: ${BLOCKER_CARD_ID}`);
+    expect(cardText).toContain("Tags: mcp, boards");
+    expect(cardText).toContain(`Linked artifacts: ${ARTIFACT_ID}`);
+    expect(cardText).toContain(
+      "External links: Tracking PR (https://github.com/arti/arti/pull/42)",
+    );
+    expect(cardText).toContain(
+      "Input request (approval): Should claim_card default leaseSeconds to 900?",
+    );
+    expect(cardText).toContain("Input options: Yes (900s) | Use 1800s");
+    expect(cardText).toContain("Input answer: Yes (900s)");
+    expect(cardText).toContain("Description:");
+    expect(cardText).toContain("Full multi-line spec");
+    expect(cardText).toContain("Line 2 with acceptance criteria");
+    expect(cardText).toContain("architecture.png");
+    expect(cardText).toContain(ATT_ID);
+    expect(cardText).toContain(FULL_SHA);
+    expect(cardText).toContain("Recent events (15 of 18):");
+    expect(cardText).toContain("Event summary #18");
+    expect(cardText).toContain("Event summary #4");
+    expect(cardText).not.toContain("Event summary #1\n");
+    expect(cardText).toContain(`Board: http://localhost:5173/b/${BOARD_ID}`);
+    expect(getCardResult.structuredContent?.card?.id).toBe(CARD_ID);
+    expect(getCardResult.structuredContent?.attachments).toHaveLength(1);
+    expect(getCardResult.structuredContent?.events).toHaveLength(18);
+    expect(getCardResult.structuredContent?.studioUrl).toBe(`http://localhost:5173/b/${BOARD_ID}`);
+
+    // 2. create_card_attachment_upload_ticket returns uploadUrl, expiresAt, maxBytes, and curl command
+    const ticketRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 301,
+        method: "tools/call",
+        params: {
+          name: "create_card_attachment_upload_ticket",
+          arguments: {
+            boardId: BOARD_ID,
+            cardId: CARD_ID,
+            maxBytes: 10 * 1024 * 1024,
+            ttlSeconds: 180,
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(ticketRes.response.status).toBe(200);
+    const ticketResult = ticketRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly type: string; readonly text?: string }>;
+      readonly structuredContent?: {
+        readonly ticket?: string;
+        readonly uploadUrl?: string;
+        readonly expiresAt?: string;
+        readonly maxBytes?: number;
+        readonly allowedMimeTypes?: readonly string[];
+      };
+    };
+    expect(ticketResult.isError).toBeUndefined();
+    const ticketText = ticketResult.content[0]?.text ?? "";
+    expect(ticketText).toContain(`Upload URL: ${UPLOAD_URL}`);
+    expect(ticketText).toContain(`Expires at: ${EXPIRES_AT} (single-use)`);
+    expect(ticketText).toContain(`Max bytes: ${10 * 1024 * 1024}`);
+    expect(ticketText).toContain(
+      "Allowed MIME types: image/png, image/jpeg, application/pdf, text/plain",
+    );
+    expect(ticketText).toContain(`curl -sf -X POST "${UPLOAD_URL}" -F "file=@/path/to/file.png"`);
+    expect(ticketResult.structuredContent?.uploadUrl).toBe(UPLOAD_URL);
+    expect(ticketResult.structuredContent?.maxBytes).toBe(10 * 1024 * 1024);
+    expect(
+      recordedCalls.some(
+        (c) =>
+          c.method === "POST" &&
+          c.url.endsWith(`/v1/boards/${BOARD_ID}/cards/${CARD_ID}/attachments/upload-ticket`) &&
+          JSON.stringify(c.body) ===
+            JSON.stringify({ maxBytes: 10 * 1024 * 1024, ttlSeconds: 180 }),
+      ),
+    ).toBe(true);
+
+    // 3. get_board with includeDescriptions: false omits Description: while keeping compact metadata
+    const compactBoardRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 302,
+        method: "tools/call",
+        params: {
+          name: "get_board",
+          arguments: { boardId: BOARD_ID, includeDescriptions: false },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(compactBoardRes.response.status).toBe(200);
+    const compactBoardResult = compactBoardRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly type: string; readonly text?: string }>;
+    };
+    expect(compactBoardResult.isError).toBeUndefined();
+    const compactText = compactBoardResult.content[0]?.text ?? "";
+    expect(compactText).not.toContain("Description:");
+    expect(compactText).not.toContain("Full multi-line spec");
+    expect(compactText).toContain("Tags: mcp, boards");
+    expect(compactText).toContain(`Linked artifacts: ${ARTIFACT_ID}`);
+    expect(compactText).toContain(
+      "External links: Tracking PR (https://github.com/arti/arti/pull/42)",
+    );
+    expect(compactText).toContain("| 1 attachment(s)");
+    expect(compactText).toContain("Progress: Implementing upload ticket flow");
+    expect(compactText).toContain("Input answer: Yes (900s)");
+
+    // 4. get_board with default includeDescriptions keeps Description:
+    const fullBoardRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 303,
+        method: "tools/call",
+        params: {
+          name: "get_board",
+          arguments: { boardId: BOARD_ID },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(fullBoardRes.response.status).toBe(200);
+    const fullBoardResult = fullBoardRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly type: string; readonly text?: string }>;
+    };
+    expect(fullBoardResult.isError).toBeUndefined();
+    expect(fullBoardResult.content[0]?.text).toContain("Description:");
+    expect(fullBoardResult.content[0]?.text).toContain("Full multi-line spec");
   });
 });
