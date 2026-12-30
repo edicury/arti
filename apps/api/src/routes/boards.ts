@@ -26,6 +26,7 @@ import {
   listBoardCardAttachmentsResponseSchema,
   listBoardsResponseSchema,
   listDeletedLanesResponseSchema,
+  MAX_BOARD_ATTACHMENTS_PER_CARD,
   releaseCardRequestSchema,
   requestInputSchema,
   restoreBoardLaneRequestSchema,
@@ -180,11 +181,11 @@ const listBoardAttachmentsQuerySchema = z.object({
     .number()
     .int()
     .min(1)
-    .max(100)
+    .max(MAX_BOARD_ATTACHMENTS_PER_CARD)
     .default(50)
     .openapi({
       param: { name: "limit", in: "query" },
-      description: "Maximum number of attachments to return (1-100, default 50)",
+      description: `Maximum number of attachments to return (1-${MAX_BOARD_ATTACHMENTS_PER_CARD}, default 50)`,
     }),
   offset: z.coerce
     .number()

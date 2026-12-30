@@ -121,7 +121,7 @@ export const boardSummarySchema = boardSchema.extend({
 export type BoardSummary = z.infer<typeof boardSummarySchema>;
 
 export const MAX_BOARD_ATTACHMENT_BYTES = 20 * 1024 * 1024;
-export const MAX_BOARD_ATTACHMENTS_PER_CARD = 20;
+export const MAX_BOARD_ATTACHMENTS_PER_CARD = 200;
 export const MAX_BOARD_CARD_ATTACHMENTS_TOTAL_BYTES = 100 * 1024 * 1024;
 export const MAX_BOARD_ATTACHMENT_FILENAME_LENGTH = 240;
 

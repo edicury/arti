@@ -37,7 +37,7 @@ describe("board card attachments schemas and constants", () => {
 
   it("exports expected attachment size, count, filename, and MIME constants", () => {
     expect(MAX_BOARD_ATTACHMENT_BYTES).toBe(20 * 1024 * 1024);
-    expect(MAX_BOARD_ATTACHMENTS_PER_CARD).toBe(20);
+    expect(MAX_BOARD_ATTACHMENTS_PER_CARD).toBe(200);
     expect(MAX_BOARD_CARD_ATTACHMENTS_TOTAL_BYTES).toBe(100 * 1024 * 1024);
     expect(MAX_BOARD_ATTACHMENT_FILENAME_LENGTH).toBe(240);
 

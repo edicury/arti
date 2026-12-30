@@ -29,6 +29,7 @@ import {
   MAX_ATTACHMENT_UPLOAD_TICKET_TTL_SECONDS,
   MAX_BOARD_ATTACHMENT_BYTES,
   MAX_BOARD_ATTACHMENT_FILENAME_LENGTH,
+  MAX_BOARD_ATTACHMENTS_PER_CARD,
   MAX_VFS_PATH_LENGTH,
   MCP_APP_LEGACY_RESOURCE_URIS,
   MCP_APP_MIME_TYPE,
@@ -1228,7 +1229,10 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
       try {
         const [detail, attachmentPage] = await Promise.all([
           client.getCard(args.boardId, args.cardId),
-          client.listCardAttachments(args.boardId, args.cardId, { limit: 100, offset: 0 }),
+          client.listCardAttachments(args.boardId, args.cardId, {
+            limit: MAX_BOARD_ATTACHMENTS_PER_CARD,
+            offset: 0,
+          }),
         ]);
         return okResult({
           card: detail.card,
@@ -1605,7 +1609,7 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
       inputSchema: {
         boardId: boardIdSchema,
         cardId: boardCardIdSchema,
-        limit: z.number().int().min(1).max(100).optional(),
+        limit: z.number().int().min(1).max(MAX_BOARD_ATTACHMENTS_PER_CARD).optional(),
         offset: z.number().int().min(0).optional(),
       },
       annotations: MCP_TOOL_ANNOTATIONS.list_card_attachments,

@@ -1,8 +1,9 @@
-import type {
-  BoardCardAttachment,
-  BoardCardDetailResponse,
-  BoardDetailResponse,
-  ListBoardCardAttachmentsResponse,
+import {
+  type BoardCardAttachment,
+  type BoardCardDetailResponse,
+  type BoardDetailResponse,
+  type ListBoardCardAttachmentsResponse,
+  MAX_BOARD_ATTACHMENTS_PER_CARD,
 } from "@arti/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -119,7 +120,8 @@ export function CardAttachmentsSection({
 
   const attachmentsQuery = useQuery({
     queryKey: ["board-card-attachments", boardId, cardId],
-    queryFn: () => apiClient.listCardAttachments(boardId, cardId, { limit: 100 }),
+    queryFn: () =>
+      apiClient.listCardAttachments(boardId, cardId, { limit: MAX_BOARD_ATTACHMENTS_PER_CARD }),
   });
 
   const attachments = attachmentsQuery.data?.attachments ?? [];
@@ -282,7 +284,7 @@ export function CardAttachmentsSection({
                   return {
                     attachments: [created],
                     total: 1,
-                    limit: 100,
+                    limit: MAX_BOARD_ATTACHMENTS_PER_CARD,
                     offset: 0,
                   };
                 }
