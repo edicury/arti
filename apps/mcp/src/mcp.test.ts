@@ -1746,6 +1746,7 @@ describe("@arti/mcp Streamable HTTP server", () => {
     expect(getBoardRes.response.status).toBe(200);
     const getBoardResult = getBoardRes.json?.result as {
       readonly isError?: boolean;
+      readonly content?: Array<{ readonly type: string; readonly text?: string }>;
       readonly structuredContent?: {
         readonly cards?: Array<{
           readonly inputRequest?: { readonly answer?: string } | null;
@@ -1754,6 +1755,16 @@ describe("@arti/mcp Streamable HTTP server", () => {
     };
     expect(getBoardResult.isError).toBeUndefined();
     expect(getBoardResult.structuredContent?.cards?.[0]?.inputRequest?.answer).toBe("Yes (900s)");
+    const getBoardText = getBoardResult.content?.[0]?.text ?? "";
+    expect(getBoardText).toContain("Tags: mcp, boards");
+    expect(getBoardText).toContain(`Linked artifacts: ${ARTIFACT_ID}`);
+    expect(getBoardText).toContain(
+      "Input request (approval): Should claim_card default leaseSeconds to 900?",
+    );
+    expect(getBoardText).toContain("Input options: Yes (900s) | Use 1800s");
+    expect(getBoardText).toContain("Input answer: Yes (900s)");
+    expect(getBoardText).toContain("Description:");
+    expect(getBoardText).toContain("Add 9 board tools to HTTP and stdio MCP");
     expect(
       calls.some((c) => c.url.includes(`/v1/boards/${BOARD_ID}?column=ready&needsInputOnly=false`)),
     ).toBe(true);
@@ -1803,6 +1814,7 @@ describe("@arti/mcp Streamable HTTP server", () => {
     expect(claimNextRes.response.status).toBe(200);
     const claimNextResult = claimNextRes.json?.result as {
       readonly isError?: boolean;
+      readonly content?: Array<{ readonly type: string; readonly text?: string }>;
       readonly structuredContent?: {
         readonly claimed?: boolean;
         readonly card?: { readonly claimedBy?: string | null };
@@ -1811,6 +1823,12 @@ describe("@arti/mcp Streamable HTTP server", () => {
     expect(claimNextResult.isError).toBeUndefined();
     expect(claimNextResult.structuredContent?.claimed).toBe(true);
     expect(claimNextResult.structuredContent?.card?.claimedBy).toBe("codex-worker");
+    const claimText = claimNextResult.content?.[0]?.text ?? "";
+    expect(claimText).toContain("Tags: mcp, boards");
+    expect(claimText).toContain(`Linked artifacts: ${ARTIFACT_ID}`);
+    expect(claimText).toContain("Description:");
+    expect(claimText).toContain("Add 9 board tools to HTTP and stdio MCP");
+    expect(claimText).toContain("Input answer: Yes (900s)");
     expect(calls.some((c) => c.url.endsWith(`/v1/boards/${BOARD_ID}/cards/claim-next`))).toBe(true);
 
     const claimSpecificRes = await mcpPost(
