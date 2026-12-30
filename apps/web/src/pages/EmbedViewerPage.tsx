@@ -4,6 +4,7 @@ import { ArtiLogoMark } from "../components/ArtiLogo";
 import { cn } from "../components/ui";
 import type { EmbedChrome, EmbedTheme } from "../features/sharing/embed-helpers";
 import { useAuth } from "../lib/auth";
+import { appendForwardedPreviewParams } from "../lib/preview-query";
 
 export interface EmbedViewerPageProps {
   readonly slugOrId: string;
@@ -29,6 +30,9 @@ export function EmbedViewerPage({ slugOrId, theme, chrome = "none" }: EmbedViewe
     }
     if (chrome !== "none") {
       params.set("chrome", chrome);
+    }
+    if (typeof window !== "undefined") {
+      appendForwardedPreviewParams(params, window.location.search);
     }
     const qs = params.toString();
     const base = `${previewOrigin}/embed/${encodeURIComponent(slugOrId)}`;

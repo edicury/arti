@@ -26,6 +26,7 @@ import {
   fetchRenderedStandaloneHtml,
 } from "../lib/exporter";
 import { type BridgeHostCapabilities, usePreviewBridge } from "../lib/preview-bridge";
+import { appendForwardedPreviewParams } from "../lib/preview-query";
 import { useTheme } from "../lib/theme";
 
 export interface ShareViewerPageProps {
@@ -58,7 +59,14 @@ export function ShareViewerPage({ slug }: ShareViewerPageProps) {
     return "http://localhost:4001";
   }, [config?.previewOrigin]);
 
-  const previewSrc = `${previewOrigin}/s/${encodeURIComponent(slug)}?theme=${theme}`;
+  const previewSrc = useMemo(() => {
+    const params = new URLSearchParams();
+    params.set("theme", theme);
+    if (typeof window !== "undefined") {
+      appendForwardedPreviewParams(params, window.location.search);
+    }
+    return `${previewOrigin}/s/${encodeURIComponent(slug)}?${params.toString()}`;
+  }, [previewOrigin, slug, theme]);
 
   useEffect(() => {
     const data = shareQuery.data;

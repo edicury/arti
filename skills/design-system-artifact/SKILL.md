@@ -65,7 +65,9 @@ Create `screens/<ScreenName>.tsx` and `data/fixtures.ts`:
 
 ### Step 4 — Wire Workbench, Entrypoint & Manifest
 
-1. Copy [references/workbench-template.tsx](references/workbench-template.tsx) verbatim to `workbench/Workbench.tsx`.
+1. Copy [references/workbench-template.tsx](references/workbench-template.tsx) verbatim to `workbench/Workbench.tsx`. It includes:
+   - **Live Preview (Presentation) Mode:** Click **Live Preview** or press `p` / `Cmd+Shift+P` (or append `?preview=live` to any `/s/:slug`, `/embed/:slug?chrome=none`, or `/a/:id` URL) to hide all Workbench chrome and walk through screens full-bleed like a live website (`Esc` exits).
+   - **Live Scenario Switcher & Creator Modal:** Press `Cmd/Ctrl+K` or `Shift+S` (in either Workbench or Live Preview mode) to search/switch scenarios, capture the current view into a new custom scenario, copy scenario JSON, or copy direct deep-link query params (`?preview=live&scenario=<id>`, `?screen=<id>&uiState=<default|loading|empty|error>&mockupTheme=light|dark`).
 2. Write `design-spec.json` declaring `extractable`, `fixtures`, `workbenchOnly`, screens, scenarios, token groups, and optional `version` / `releaseNotes` (`DesignSystemSpec`).
 3. Write `App.tsx` importing `./theme.css`, `Workbench`, your screens, primitives showcase, and `design-spec.json`.
 

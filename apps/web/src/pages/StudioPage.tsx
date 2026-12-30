@@ -53,6 +53,7 @@ import {
   type BridgeSaveFileResult,
   usePreviewBridge,
 } from "../lib/preview-bridge";
+import { appendForwardedPreviewParams } from "../lib/preview-query";
 import { useTheme } from "../lib/theme";
 
 export interface StudioPageProps {
@@ -263,6 +264,9 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
     try {
       const url = new URL(previewTokenQuery.data.previewUrl);
       url.searchParams.set("theme", theme);
+      if (typeof window !== "undefined") {
+        appendForwardedPreviewParams(url.searchParams, window.location.search);
+      }
       return url.toString();
     } catch {
       return previewTokenQuery.data.previewUrl;

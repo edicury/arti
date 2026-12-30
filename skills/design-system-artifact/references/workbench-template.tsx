@@ -4,10 +4,12 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  Command,
   Copy,
   Crosshair,
   HelpCircle,
   Layers,
+  Link2,
   Maximize2,
   Menu,
   Minus,
@@ -16,10 +18,12 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Search,
   Smartphone,
   Sparkles,
   Sun,
   Tablet,
+  Trash2,
   X,
   Zap,
   ZapOff,
@@ -157,6 +161,174 @@ export interface WorkbenchProps {
 
 type ActiveView = "screens" | "system" | "extract";
 type ExtractTab = "prompt" | "theme" | "tailwind" | "tokens" | "components";
+type ScenarioModalTab = "switch" | "create";
+
+interface ParsedWorkbenchQuery {
+  liveMode: boolean;
+  scenarioId: string;
+  screenId: string;
+  uiState: UiState;
+  stageTheme: StageTheme;
+  viewport: ViewportMode;
+  motionMode: MotionMode;
+}
+
+function slugifyScenarioId(input: string): string {
+  return input
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+}
+
+function getScenarioStorageKey(spec: DesignSystemSpec): string {
+  const key = spec.artifactId?.trim() || slugifyScenarioId(spec.name) || "mockup";
+  return `arti:ds-scenarios:${key}`;
+}
+
+function loadStoredScenarios(storageKey: string): MockupScenario[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.sessionStorage.getItem(storageKey);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is MockupScenario =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as MockupScenario).id === "string" &&
+        typeof (item as MockupScenario).label === "string" &&
+        typeof (item as MockupScenario).screenId === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredScenarios(storageKey: string, scenarios: MockupScenario[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(storageKey, JSON.stringify(scenarios));
+  } catch {
+    // Ignore storage errors in restricted sandbox iframes
+  }
+}
+
+function isTruthyQueryParam(val: string | null): boolean {
+  if (!val) return false;
+  const lower = val.trim().toLowerCase();
+  return lower === "1" || lower === "true" || lower === "yes";
+}
+
+function parseInitialWorkbenchQuery(
+  spec: DesignSystemSpec,
+  screens: ScreenDefinition[],
+  allScenarios: MockupScenario[],
+  fallbackScreenId: string,
+): ParsedWorkbenchQuery {
+  let liveMode = false;
+  let scenarioId = "";
+  let screenId = fallbackScreenId;
+  let uiState: UiState = "default";
+  let stageTheme: StageTheme = spec.defaultTheme ?? "light";
+  let viewport: ViewportMode = spec.defaultViewport ?? "desktop";
+  let motionMode: MotionMode = "normal";
+
+  if (typeof window === "undefined") {
+    return { liveMode, scenarioId, screenId, uiState, stageTheme, viewport, motionMode };
+  }
+
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const previewParam = params.get("preview")?.trim().toLowerCase();
+    if (previewParam === "live" || isTruthyQueryParam(previewParam ?? null)) {
+      liveMode = true;
+    }
+
+    const rawScenario = params.get("scenario")?.trim();
+    if (rawScenario) {
+      const matched = allScenarios.find(
+        (sc) => sc.id === rawScenario || sc.id.toLowerCase() === rawScenario.toLowerCase(),
+      );
+      if (matched) {
+        scenarioId = matched.id;
+        if (screens.some((s) => s.id === matched.screenId)) {
+          screenId = matched.screenId;
+        }
+        uiState = matched.uiState;
+        if (matched.theme) {
+          stageTheme = matched.theme;
+        }
+      }
+    }
+
+    const rawScreen = params.get("screen")?.trim();
+    if (rawScreen) {
+      const matchedScreen = screens.find(
+        (s) => s.id === rawScreen || s.id.toLowerCase() === rawScreen.toLowerCase(),
+      );
+      if (matchedScreen) {
+        screenId = matchedScreen.id;
+      }
+    }
+
+    const rawState = params.get("uiState")?.trim().toLowerCase();
+    if (
+      rawState === "default" ||
+      rawState === "loading" ||
+      rawState === "empty" ||
+      rawState === "error"
+    ) {
+      uiState = rawState;
+    }
+
+    const rawMockupTheme = params.get("mockupTheme")?.trim().toLowerCase();
+    if (rawMockupTheme === "light" || rawMockupTheme === "dark") {
+      stageTheme = rawMockupTheme;
+    }
+
+    const rawViewport = params.get("viewport")?.trim().toLowerCase();
+    if (
+      rawViewport === "desktop" ||
+      rawViewport === "tablet" ||
+      rawViewport === "mobile" ||
+      rawViewport === "full"
+    ) {
+      viewport = rawViewport;
+    }
+
+    const rawMotion = params.get("motion")?.trim().toLowerCase();
+    if (rawMotion === "normal" || rawMotion === "reduced") {
+      motionMode = rawMotion;
+    }
+  } catch {
+    // Ignore URL parsing errors in restricted environments
+  }
+
+  return { liveMode, scenarioId, screenId, uiState, stageTheme, viewport, motionMode };
+}
+
+function buildDeepLinkQuery(opts: {
+  live?: boolean;
+  scenarioId?: string;
+  screenId?: string;
+  uiState?: UiState;
+  mockupTheme?: StageTheme;
+}): string {
+  const params = new URLSearchParams();
+  if (opts.live) params.set("preview", "live");
+  if (opts.scenarioId) {
+    params.set("scenario", opts.scenarioId);
+  } else {
+    if (opts.screenId) params.set("screen", opts.screenId);
+    if (opts.uiState && opts.uiState !== "default") params.set("uiState", opts.uiState);
+    if (opts.mockupTheme) params.set("mockupTheme", opts.mockupTheme);
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
 
 interface InspectBox {
   label: string;
@@ -879,17 +1051,49 @@ function ComponentMatrixCard({
 
 export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
   const firstScreenId = initialScreenId ?? screens[0]?.id ?? "";
+  const scenarioStorageKey = useMemo(() => getScenarioStorageKey(spec), [spec]);
+
+  // Custom user-created scenarios (session-persisted when sandbox permits)
+  const [customScenarios, setCustomScenarios] = useState<MockupScenario[]>(() =>
+    loadStoredScenarios(getScenarioStorageKey(spec)),
+  );
+
+  const allScenarios = useMemo<MockupScenario[]>(() => {
+    const base = spec.scenarios ?? [];
+    const seen = new Set(base.map((sc) => sc.id));
+    const extras = customScenarios.filter((sc) => !seen.has(sc.id));
+    return [...base, ...extras];
+  }, [spec.scenarios, customScenarios]);
+
+  // Parse initial URL query params once on mount (?preview=live&scenario=...&screen=...&uiState=...)
+  const initialQueryRef = useRef<ParsedWorkbenchQuery | null>(null);
+  if (initialQueryRef.current === null) {
+    const initialList = [
+      ...(spec.scenarios ?? []),
+      ...loadStoredScenarios(getScenarioStorageKey(spec)),
+    ];
+    initialQueryRef.current = parseInitialWorkbenchQuery(
+      spec,
+      screens,
+      initialList,
+      firstScreenId,
+    );
+  }
+  const initialQuery = initialQueryRef.current;
 
   // Core workbench state
+  const [liveMode, setLiveMode] = useState<boolean>(initialQuery.liveMode);
   const [activeView, setActiveView] = useState<ActiveView>("screens");
-  const [activeScreenId, setActiveScreenId] = useState<string>(firstScreenId);
-  const [navHistory, setNavHistory] = useState<string[]>(firstScreenId ? [firstScreenId] : []);
-  const [viewport, setViewport] = useState<ViewportMode>(spec.defaultViewport ?? "desktop");
-  const [stageTheme, setStageTheme] = useState<StageTheme>(spec.defaultTheme ?? "light");
+  const [activeScreenId, setActiveScreenId] = useState<string>(initialQuery.screenId);
+  const [navHistory, setNavHistory] = useState<string[]>(
+    initialQuery.screenId ? [initialQuery.screenId] : [],
+  );
+  const [viewport, setViewport] = useState<ViewportMode>(initialQuery.viewport);
+  const [stageTheme, setStageTheme] = useState<StageTheme>(initialQuery.stageTheme);
   const [systemTheme, setSystemTheme] = useState<StageTheme>(spec.defaultTheme ?? "light");
-  const [uiState, setUiState] = useState<UiState>("default");
-  const [motionMode, setMotionMode] = useState<MotionMode>("normal");
-  const [activeScenarioId, setActiveScenarioId] = useState<string>("");
+  const [uiState, setUiState] = useState<UiState>(initialQuery.uiState);
+  const [motionMode, setMotionMode] = useState<MotionMode>(initialQuery.motionMode);
+  const [activeScenarioId, setActiveScenarioId] = useState<string>(initialQuery.scenarioId);
   const [resetKey, setResetKey] = useState<number>(0);
 
   // Inspect / Redline state
@@ -902,6 +1106,19 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
   const [mobileRailOpen, setMobileRailOpen] = useState<boolean>(false);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [releaseNotesOpen, setReleaseNotesOpen] = useState<boolean>(false);
+  const [scenarioModalOpen, setScenarioModalOpen] = useState<boolean>(false);
+  const [scenarioModalTab, setScenarioModalTab] = useState<ScenarioModalTab>("switch");
+  const [scenarioSearch, setScenarioSearch] = useState<string>("");
+  const [scenarioHighlightIdx, setScenarioHighlightIdx] = useState<number>(0);
+  const scenarioSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const [draftLabel, setDraftLabel] = useState<string>("");
+  const [draftId, setDraftId] = useState<string>("");
+  const [draftIdTouched, setDraftIdTouched] = useState<boolean>(false);
+  const [draftDescription, setDraftDescription] = useState<string>("");
+  const [draftScreenId, setDraftScreenId] = useState<string>(initialQuery.screenId);
+  const [draftUiState, setDraftUiState] = useState<UiState>(initialQuery.uiState);
+  const [draftTheme, setDraftTheme] = useState<StageTheme | "inherit">("inherit");
+  const [draftBadge, setDraftBadge] = useState<string>("");
   const [copyFallback, setCopyFallback] = useState<CopyFallbackState | null>(null);
   const [promptCopied, setPromptCopied] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -935,9 +1152,30 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
   );
 
   const activeScenario = useMemo(
-    () => spec.scenarios?.find((sc) => sc.id === activeScenarioId) ?? null,
-    [spec.scenarios, activeScenarioId],
+    () => allScenarios.find((sc) => sc.id === activeScenarioId) ?? null,
+    [allScenarios, activeScenarioId],
   );
+
+  const customScenarioIds = useMemo(
+    () => new Set(customScenarios.map((sc) => sc.id)),
+    [customScenarios],
+  );
+
+  const filteredScenarios = useMemo(() => {
+    const q = scenarioSearch.trim().toLowerCase();
+    if (!q) return allScenarios;
+    return allScenarios.filter((sc) => {
+      const screenTitle = screens.find((s) => s.id === sc.screenId)?.title ?? "";
+      return (
+        sc.label.toLowerCase().includes(q) ||
+        sc.id.toLowerCase().includes(q) ||
+        sc.description.toLowerCase().includes(q) ||
+        (sc.badge?.toLowerCase().includes(q) ?? false) ||
+        sc.uiState.toLowerCase().includes(q) ||
+        screenTitle.toLowerCase().includes(q)
+      );
+    });
+  }, [allScenarios, scenarioSearch, screens]);
 
   const groupedScreens = useMemo(() => {
     const groups = new Map<string, ScreenDefinition[]>();
@@ -1095,15 +1333,130 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
     (scenarioId: string) => {
       setActiveScenarioId(scenarioId);
       if (!scenarioId) return;
-      const found = spec.scenarios?.find((sc) => sc.id === scenarioId);
+      const found = allScenarios.find((sc) => sc.id === scenarioId);
       if (!found) return;
       setUiState(found.uiState);
       if (found.theme) setStageTheme(found.theme);
       navigateToScreen(found.screenId, true);
       setResetKey((k) => k + 1);
     },
-    [spec.scenarios, navigateToScreen],
+    [allScenarios, navigateToScreen],
   );
+
+  const openScenarioModal = useCallback(
+    (tab: ScenarioModalTab = "switch") => {
+      setScenarioModalTab(tab);
+      setScenarioSearch("");
+      setScenarioHighlightIdx(0);
+      if (tab === "create") {
+        setDraftScreenId(activeScreenId);
+        setDraftUiState(uiState);
+        setDraftTheme(stageTheme);
+      }
+      setScenarioModalOpen(true);
+    },
+    [activeScreenId, uiState, stageTheme],
+  );
+
+  const handleCaptureCurrentViewToDraft = useCallback(() => {
+    setDraftScreenId(activeScreenId);
+    setDraftUiState(uiState);
+    setDraftTheme(stageTheme);
+    setToastMessage("Captured current screen, state & theme");
+  }, [activeScreenId, uiState, stageTheme]);
+
+  const handleCreateScenario = useCallback(
+    (e?: React.FormEvent) => {
+      if (e) e.preventDefault();
+      const label = draftLabel.trim();
+      if (!label) {
+        setToastMessage("Enter a scenario label first");
+        return;
+      }
+      const baseId = slugifyScenarioId(draftId.trim() || label) || `scenario-${Date.now()}`;
+      let uniqueId = baseId;
+      let suffix = 2;
+      while (allScenarios.some((sc) => sc.id === uniqueId)) {
+        uniqueId = `${baseId}-${suffix}`;
+        suffix += 1;
+      }
+      const created: MockupScenario = {
+        id: uniqueId,
+        label,
+        description:
+          draftDescription.trim() ||
+          `${screens.find((s) => s.id === draftScreenId)?.title ?? draftScreenId} (${draftUiState})`,
+        screenId: draftScreenId || firstScreenId,
+        uiState: draftUiState,
+        ...(draftTheme !== "inherit" ? { theme: draftTheme } : {}),
+        ...(draftBadge.trim() ? { badge: draftBadge.trim() } : {}),
+      };
+      const nextCustom = [...customScenarios, created];
+      setCustomScenarios(nextCustom);
+      saveStoredScenarios(scenarioStorageKey, nextCustom);
+      setActiveScenarioId(created.id);
+      setUiState(created.uiState);
+      if (created.theme) setStageTheme(created.theme);
+      navigateToScreen(created.screenId, true);
+      setResetKey((k) => k + 1);
+      setDraftLabel("");
+      setDraftId("");
+      setDraftIdTouched(false);
+      setDraftDescription("");
+      setDraftBadge("");
+      setScenarioModalTab("switch");
+      setScenarioModalOpen(false);
+      setToastMessage(`Created & activated "${created.label}" (?scenario=${created.id})`);
+    },
+    [
+      allScenarios,
+      customScenarios,
+      draftBadge,
+      draftDescription,
+      draftId,
+      draftLabel,
+      draftScreenId,
+      draftTheme,
+      draftUiState,
+      firstScreenId,
+      navigateToScreen,
+      scenarioStorageKey,
+      screens,
+    ],
+  );
+
+  const handleDeleteCustomScenario = useCallback(
+    (scenarioId: string) => {
+      const nextCustom = customScenarios.filter((sc) => sc.id !== scenarioId);
+      setCustomScenarios(nextCustom);
+      saveStoredScenarios(scenarioStorageKey, nextCustom);
+      if (activeScenarioId === scenarioId) {
+        setActiveScenarioId("");
+      }
+      setToastMessage("Removed custom scenario");
+    },
+    [activeScenarioId, customScenarios, scenarioStorageKey],
+  );
+
+  const handleCopyScenarioQuery = useCallback(
+    (scenarioId?: string, live = true) => {
+      const qs = buildDeepLinkQuery({
+        live,
+        scenarioId,
+        screenId: scenarioId ? undefined : activeScreenId,
+        uiState: scenarioId ? undefined : uiState,
+        mockupTheme: scenarioId ? undefined : stageTheme,
+      });
+      void handleCopy("Live query params", qs);
+    },
+    [activeScreenId, handleCopy, stageTheme, uiState],
+  );
+
+  useEffect(() => {
+    if (scenarioModalOpen && scenarioModalTab === "switch") {
+      window.setTimeout(() => scenarioSearchInputRef.current?.focus(), 0);
+    }
+  }, [scenarioModalOpen, scenarioModalTab]);
 
   const handleResetFlow = useCallback(() => {
     setResetKey((k) => k + 1);
@@ -1209,21 +1562,41 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
+      // Global Cmd/Ctrl+K works anywhere (including inside Live Preview & inputs)
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === "k" || e.key === "K")) {
+        e.preventDefault();
+        if (scenarioModalOpen) {
+          setScenarioModalOpen(false);
+        } else {
+          openScenarioModal("switch");
+        }
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      // Global Cmd/Ctrl+Shift+P toggles Live Preview anywhere
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && (e.key === "p" || e.key === "P")) {
+        e.preventDefault();
+        setLiveMode((v) => !v);
+        setInspectMode(false);
+        setHoveredBox(null);
+        setSelectedBox(null);
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      const inEditable = Boolean(
+        target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable),
+      );
 
       if (e.key === "Escape") {
         if (copyFallback) {
           setCopyFallback(null);
+        } else if (scenarioModalOpen) {
+          setScenarioModalOpen(false);
         } else if (releaseNotesOpen) {
           setReleaseNotesOpen(false);
         } else if (shortcutsOpen) {
@@ -1235,7 +1608,29 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
         } else if (inspectMode) {
           setInspectMode(false);
           setHoveredBox(null);
+        } else if (liveMode) {
+          setLiveMode(false);
         }
+        return;
+      }
+
+      if (inEditable) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === "S" && e.shiftKey) {
+        e.preventDefault();
+        openScenarioModal("switch");
+        return;
+      }
+
+      if (e.key === "p" || e.key === "P") {
+        e.preventDefault();
+        setLiveMode((v) => !v);
+        setInspectMode(false);
+        setHoveredBox(null);
+        setSelectedBox(null);
         return;
       }
 
@@ -1244,6 +1639,10 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
         setShortcutsOpen((v) => !v);
         return;
       }
+
+      // In Live Preview mode, keep single-key shortcuts minimal so typing/interacting feels native
+      if (liveMode) return;
+
       if (e.key === "1") {
         setActiveView("screens");
         return;
@@ -1308,12 +1707,18 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
     copyFallback,
     handleResetFlow,
     inspectMode,
+    liveMode,
     mobileRailOpen,
     navigateToScreen,
+    openScenarioModal,
     releaseNotesOpen,
+    resetZoomToFit,
+    scenarioModalOpen,
     screens,
     selectedBox,
     shortcutsOpen,
+    zoomIn,
+    zoomOut,
   ]);
 
   // Helper to resolve paired background color for WCAG computation
@@ -1364,6 +1769,648 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
   ]);
 
   const ActiveScreenComponent = activeScreen?.component;
+
+  // Shared Scenario Switcher & Creator Modal (used in both Live Preview and Workbench)
+  const scenarioModalNode = scenarioModalOpen ? (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center bg-[#000000]/80 p-4 pt-[8vh] backdrop-blur-xs"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) setScenarioModalOpen(false);
+      }}
+    >
+      <div className="flex max-h-[82vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[#262626] bg-[#0A0A0A] text-[#F5F5F5] shadow-2xl">
+        {/* Modal Header + Tabs */}
+        <div className="flex items-center justify-between border-b border-[#262626] px-4 py-2.5">
+          <div className="flex items-center gap-2">
+            <div className="flex items-center rounded-md border border-[#262626] bg-[#000000] p-0.5">
+              <button
+                type="button"
+                onClick={() => setScenarioModalTab("switch")}
+                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                  scenarioModalTab === "switch"
+                    ? "bg-[#F5F5F5] text-[#000000]"
+                    : "text-[#A3A3A3] hover:text-[#F5F5F5]"
+                }`}
+              >
+                <Command className="h-3 w-3" />
+                <span>Switch Scenario</span>
+                <span className="rounded bg-[#000000]/15 px-1 font-mono text-[10px]">
+                  {allScenarios.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftScreenId(activeScreenId);
+                  setDraftUiState(uiState);
+                  setDraftTheme(stageTheme);
+                  setScenarioModalTab("create");
+                }}
+                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                  scenarioModalTab === "create"
+                    ? "bg-[#F5F5F5] text-[#000000]"
+                    : "text-[#A3A3A3] hover:text-[#F5F5F5]"
+                }`}
+              >
+                <Plus className="h-3 w-3" />
+                <span>Create Scenario</span>
+              </button>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setScenarioModalOpen(false)}
+            aria-label="Close scenario modal"
+            className="rounded p-1 text-[#737373] hover:bg-[#1A1A1A] hover:text-[#F5F5F5]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* TAB 1: SWITCH SCENARIO */}
+        {scenarioModalTab === "switch" && (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="flex items-center gap-2 border-b border-[#262626] bg-[#000000] px-3.5 py-2.5">
+              <Search className="h-4 w-4 shrink-0 text-[#737373]" />
+              <input
+                ref={scenarioSearchInputRef}
+                type="text"
+                value={scenarioSearch}
+                onChange={(e) => {
+                  setScenarioSearch(e.target.value);
+                  setScenarioHighlightIdx(0);
+                }}
+                onKeyDown={(e) => {
+                  const total = filteredScenarios.length + 1; // +1 for Free Explore
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setScenarioHighlightIdx((i) => (i + 1) % total);
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setScenarioHighlightIdx((i) => (i - 1 + total) % total);
+                  } else if (e.key === "Enter") {
+                    e.preventDefault();
+                    if (scenarioHighlightIdx === 0) {
+                      handleSelectScenario("");
+                      setScenarioModalOpen(false);
+                    } else {
+                      const picked = filteredScenarios[scenarioHighlightIdx - 1];
+                      if (picked) {
+                        handleSelectScenario(picked.id);
+                        setScenarioModalOpen(false);
+                      }
+                    }
+                  }
+                }}
+                placeholder="Search scenarios by name, id, screen, or state..."
+                className="w-full bg-transparent text-xs text-[#F5F5F5] placeholder-[#737373] focus:outline-none"
+              />
+              <kbd className="hidden rounded border border-[#262626] bg-[#111111] px-1.5 py-0.5 font-mono text-[10px] text-[#737373] sm:inline-block">
+                Esc
+              </kbd>
+            </div>
+
+            <div className="flex-1 space-y-1 overflow-y-auto p-2">
+              {/* Free Explore Option */}
+              <button
+                type="button"
+                onMouseEnter={() => setScenarioHighlightIdx(0)}
+                onClick={() => {
+                  handleSelectScenario("");
+                  setScenarioModalOpen(false);
+                }}
+                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left transition-colors ${
+                  scenarioHighlightIdx === 0 ? "bg-[#1A1A1A]" : "hover:bg-[#141414]"
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-medium text-[#F5F5F5]">Free Explore</span>
+                    {!activeScenarioId && (
+                      <span className="rounded bg-[#F5F5F5] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-[#000000]">
+                        ACTIVE
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-[#737373]">
+                    Walk through screens freely without a locked scenario preset
+                  </p>
+                </div>
+              </button>
+
+              {/* Scenarios List */}
+              {filteredScenarios.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-[#262626] px-4 py-6 text-center">
+                  <p className="text-xs text-[#A3A3A3]">
+                    {allScenarios.length === 0
+                      ? "No scenarios defined yet."
+                      : `No scenarios matching "${scenarioSearch}".`}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftScreenId(activeScreenId);
+                      setDraftUiState(uiState);
+                      setDraftTheme(stageTheme);
+                      setScenarioModalTab("create");
+                    }}
+                    className="mt-2.5 inline-flex items-center gap-1.5 rounded border border-[#262626] bg-[#111111] px-2.5 py-1 text-xs font-medium text-[#F5F5F5] hover:border-[#737373]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Create your first scenario</span>
+                  </button>
+                </div>
+              ) : (
+                filteredScenarios.map((sc, idx) => {
+                  const rowIdx = idx + 1;
+                  const isSelected = activeScenarioId === sc.id;
+                  const isHighlighted = scenarioHighlightIdx === rowIdx;
+                  const isCustom = customScenarioIds.has(sc.id);
+                  const targetScreen = screens.find((s) => s.id === sc.screenId);
+                  return (
+                    <div
+                      key={sc.id}
+                      onMouseEnter={() => setScenarioHighlightIdx(rowIdx)}
+                      className={`group flex items-start justify-between gap-2 rounded-lg px-3 py-2 transition-colors ${
+                        isHighlighted ? "bg-[#1A1A1A]" : "hover:bg-[#141414]"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleSelectScenario(sc.id);
+                          setScenarioModalOpen(false);
+                        }}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-medium text-[#F5F5F5]">{sc.label}</span>
+                          {sc.badge && (
+                            <span className="rounded border border-[#262626] bg-[#111111] px-1.5 py-0.5 text-[10px] text-[#D4D4D4]">
+                              {sc.badge}
+                            </span>
+                          )}
+                          {isCustom && (
+                            <span className="rounded border border-[#3B82F6]/40 bg-[#3B82F6]/15 px-1.5 py-0.5 font-mono text-[9.5px] text-[#93C5FD]">
+                              Custom
+                            </span>
+                          )}
+                          {isSelected && (
+                            <span className="rounded bg-[#F5F5F5] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-[#000000]">
+                              ACTIVE
+                            </span>
+                          )}
+                        </div>
+                        {sc.description && (
+                          <p className="mt-0.5 line-clamp-1 text-[11px] text-[#A3A3A3]">
+                            {sc.description}
+                          </p>
+                        )}
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-[#737373]">
+                          <span>?scenario={sc.id}</span>
+                          <span>·</span>
+                          <span>{targetScreen?.title ?? sc.screenId}</span>
+                          <span>·</span>
+                          <span>{sc.uiState}</span>
+                          {sc.theme && (
+                            <>
+                              <span>·</span>
+                              <span>{sc.theme}</span>
+                            </>
+                          )}
+                        </div>
+                      </button>
+
+                      <div className="flex shrink-0 items-center gap-1 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => handleCopyScenarioQuery(sc.id, true)}
+                          title={`Copy ?preview=live&scenario=${sc.id}`}
+                          aria-label={`Copy query params for ${sc.label}`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#262626] bg-[#111111] text-[#A3A3A3] hover:border-[#737373] hover:text-[#F5F5F5]"
+                        >
+                          <Link2 className="h-3.5 w-3.5" />
+                        </button>
+                        {isCustom && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCustomScenario(sc.id)}
+                            title="Remove custom scenario"
+                            aria-label={`Delete ${sc.label}`}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#262626] bg-[#111111] text-[#A3A3A3] hover:border-[#EF4444]/60 hover:text-[#FCA5A5]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+
+              {/* Quick Jump to Screen */}
+              {screens.length > 1 && (
+                <div className="mt-2 border-t border-[#262626] pt-2.5">
+                  <div className="px-2 pb-1.5 text-[10px] font-semibold tracking-wider text-[#737373] uppercase">
+                    Jump to Screen
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 px-2 pb-1">
+                    {screens.map((scr) => {
+                      const active = scr.id === activeScreenId;
+                      return (
+                        <button
+                          key={scr.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveScenarioId("");
+                            navigateToScreen(scr.id, true);
+                            setScenarioModalOpen(false);
+                          }}
+                          className={`rounded border px-2 py-1 text-[11px] transition-colors ${
+                            active
+                              ? "border-[#F5F5F5] bg-[#F5F5F5] font-medium text-[#000000]"
+                              : "border-[#262626] bg-[#111111] text-[#D4D4D4] hover:border-[#737373] hover:text-[#F5F5F5]"
+                          }`}
+                        >
+                          {scr.title}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between border-t border-[#262626] bg-[#050505] px-3.5 py-2 text-[11px] text-[#737373]">
+              <span>
+                Pass <code className="font-mono text-[#D4D4D4]">?preview=live&amp;scenario=&lt;id&gt;</code>{" "}
+                in any Arti link to open directly
+              </span>
+              <div className="hidden items-center gap-1.5 sm:flex">
+                <kbd className="rounded border border-[#262626] bg-[#111111] px-1 font-mono text-[10px]">
+                  ↑↓
+                </kbd>
+                <kbd className="rounded border border-[#262626] bg-[#111111] px-1 font-mono text-[10px]">
+                  ↵
+                </kbd>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: CREATE SCENARIO */}
+        {scenarioModalTab === "create" && (
+          <form
+            onSubmit={handleCreateScenario}
+            className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 text-xs"
+          >
+            <div className="mb-3 flex items-center justify-between rounded-lg border border-[#262626] bg-[#111111] px-3 py-2">
+              <div className="text-[11px] text-[#A3A3A3]">
+                Build a reusable scenario preset and switch to it anytime with{" "}
+                <kbd className="rounded border border-[#262626] bg-[#000000] px-1 font-mono text-[10px] text-[#F5F5F5]">
+                  ⌘K
+                </kbd>{" "}
+                or <code className="font-mono text-[#D4D4D4]">?scenario=...</code>
+              </div>
+              <button
+                type="button"
+                onClick={handleCaptureCurrentViewToDraft}
+                className="ml-2 shrink-0 rounded border border-[#262626] bg-[#000000] px-2 py-1 text-[11px] font-medium text-[#F5F5F5] hover:border-[#737373]"
+              >
+                Capture Current View
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="wb-sc-label"
+                    className="mb-1 block text-[11px] font-medium text-[#D4D4D4]"
+                  >
+                    Scenario Name *
+                  </label>
+                  <input
+                    id="wb-sc-label"
+                    type="text"
+                    required
+                    value={draftLabel}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDraftLabel(val);
+                      if (!draftIdTouched) {
+                        setDraftId(slugifyScenarioId(val));
+                      }
+                    }}
+                    placeholder="e.g. Empty Inbox State"
+                    className="h-8 w-full rounded border border-[#262626] bg-[#000000] px-2.5 text-xs text-[#F5F5F5] placeholder-[#525252] focus:border-[#737373] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="wb-sc-id"
+                    className="mb-1 block text-[11px] font-medium text-[#D4D4D4]"
+                  >
+                    Query Param ID
+                  </label>
+                  <input
+                    id="wb-sc-id"
+                    type="text"
+                    value={draftId}
+                    onChange={(e) => {
+                      setDraftIdTouched(true);
+                      setDraftId(slugifyScenarioId(e.target.value));
+                    }}
+                    placeholder="empty-inbox-state"
+                    className="h-8 w-full rounded border border-[#262626] bg-[#000000] px-2.5 font-mono text-xs text-[#F5F5F5] placeholder-[#525252] focus:border-[#737373] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="wb-sc-desc"
+                  className="mb-1 block text-[11px] font-medium text-[#D4D4D4]"
+                >
+                  Description
+                </label>
+                <input
+                  id="wb-sc-desc"
+                  type="text"
+                  value={draftDescription}
+                  onChange={(e) => setDraftDescription(e.target.value)}
+                  placeholder="What this scenario demonstrates (e.g. First-time user with zero projects)"
+                  className="h-8 w-full rounded border border-[#262626] bg-[#000000] px-2.5 text-xs text-[#F5F5F5] placeholder-[#525252] focus:border-[#737373] focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label
+                    htmlFor="wb-sc-screen"
+                    className="mb-1 block text-[11px] font-medium text-[#D4D4D4]"
+                  >
+                    Target Screen
+                  </label>
+                  <select
+                    id="wb-sc-screen"
+                    value={draftScreenId}
+                    onChange={(e) => setDraftScreenId(e.target.value)}
+                    className="h-8 w-full rounded border border-[#262626] bg-[#000000] px-2 text-xs text-[#F5F5F5] focus:border-[#737373] focus:outline-none"
+                  >
+                    {screens.map((scr) => (
+                      <option key={scr.id} value={scr.id}>
+                        {scr.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="wb-sc-state"
+                    className="mb-1 block text-[11px] font-medium text-[#D4D4D4]"
+                  >
+                    UI State
+                  </label>
+                  <select
+                    id="wb-sc-state"
+                    value={draftUiState}
+                    onChange={(e) => setDraftUiState(e.target.value as UiState)}
+                    className="h-8 w-full rounded border border-[#262626] bg-[#000000] px-2 text-xs text-[#F5F5F5] focus:border-[#737373] focus:outline-none"
+                  >
+                    <option value="default">default</option>
+                    <option value="loading">loading</option>
+                    <option value="empty">empty</option>
+                    <option value="error">error</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="wb-sc-theme"
+                    className="mb-1 block text-[11px] font-medium text-[#D4D4D4]"
+                  >
+                    Stage Theme
+                  </label>
+                  <select
+                    id="wb-sc-theme"
+                    value={draftTheme}
+                    onChange={(e) => setDraftTheme(e.target.value as StageTheme | "inherit")}
+                    className="h-8 w-full rounded border border-[#262626] bg-[#000000] px-2 text-xs text-[#F5F5F5] focus:border-[#737373] focus:outline-none"
+                  >
+                    <option value="inherit">Inherit current</option>
+                    <option value="light">light</option>
+                    <option value="dark">dark</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="wb-sc-badge"
+                  className="mb-1 block text-[11px] font-medium text-[#D4D4D4]"
+                >
+                  Badge (optional)
+                </label>
+                <input
+                  id="wb-sc-badge"
+                  type="text"
+                  value={draftBadge}
+                  onChange={(e) => setDraftBadge(e.target.value)}
+                  placeholder="e.g. Edge case, Happy path, Demo"
+                  className="h-8 w-full rounded border border-[#262626] bg-[#000000] px-2.5 text-xs text-[#F5F5F5] placeholder-[#525252] focus:border-[#737373] focus:outline-none"
+                />
+              </div>
+
+              {draftLabel.trim() && (
+                <div className="rounded border border-[#262626] bg-[#050505] px-3 py-2 font-mono text-[11px] text-[#A3A3A3]">
+                  Live URL suffix:{" "}
+                  <span className="text-[#F5F5F5]">
+                    ?preview=live&amp;scenario={draftId || slugifyScenarioId(draftLabel) || "scenario"}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#262626] pt-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const previewObj: MockupScenario = {
+                      id: draftId || slugifyScenarioId(draftLabel) || "new-scenario",
+                      label: draftLabel.trim() || "New Scenario",
+                      description: draftDescription.trim() || "Custom scenario",
+                      screenId: draftScreenId || firstScreenId,
+                      uiState: draftUiState,
+                      ...(draftTheme !== "inherit" ? { theme: draftTheme } : {}),
+                      ...(draftBadge.trim() ? { badge: draftBadge.trim() } : {}),
+                    };
+                    void handleCopy("Scenario JSON", JSON.stringify(previewObj, null, 2));
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 rounded border border-[#262626] bg-[#111111] px-2.5 text-xs text-[#D4D4D4] hover:border-[#737373] hover:text-[#F5F5F5]"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Copy JSON</span>
+                </button>
+                {allScenarios.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopy("All Scenarios JSON", JSON.stringify(allScenarios, null, 2))
+                    }
+                    className="inline-flex h-8 items-center gap-1.5 rounded border border-[#262626] bg-[#111111] px-2.5 text-xs text-[#D4D4D4] hover:border-[#737373] hover:text-[#F5F5F5]"
+                  >
+                    <Code2 className="h-3.5 w-3.5" />
+                    <span>Copy All ({allScenarios.length})</span>
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                className="inline-flex h-8 items-center gap-1.5 rounded bg-[#F5F5F5] px-3 text-xs font-semibold text-[#000000] hover:bg-[#D4D4D4]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Create &amp; Activate</span>
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  ) : null;
+
+  // ========================================================================
+  // LIVE PREVIEW (PRESENTATION) MODE — Full-bleed website walkthrough
+  // ========================================================================
+  if (liveMode) {
+    return (
+      <div className="relative min-h-screen w-full overflow-x-clip antialiased">
+        <style>{scopedCss}</style>
+
+        <div
+          ref={dsStageRef}
+          className="ds-stage relative min-h-screen w-full"
+          data-ds-theme={stageTheme}
+          data-ds-motion={motionMode}
+        >
+          <div
+            key={`${activeScreen?.id ?? "none"}-${resetKey}`}
+            className="ds-screen-transition min-h-screen w-full"
+          >
+            {ActiveScreenComponent ? (
+              <ActiveScreenComponent
+                uiState={uiState}
+                theme={stageTheme}
+                scenarioId={activeScenarioId}
+                onNavigate={(id) => navigateToScreen(id, true)}
+                onNotify={(msg) => setToastMessage(msg)}
+              />
+            ) : (
+              <div className="flex min-h-screen items-center justify-center text-sm text-[#737373]">
+                No screen registered.
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Subtle Floating Live Preview HUD Pill */}
+        <div className="fixed right-4 bottom-4 z-40 flex items-center gap-1 rounded-full border border-[#262626]/90 bg-[#0A0A0A]/85 px-2 py-1 text-[11px] text-[#E5E5E5] opacity-55 shadow-2xl backdrop-blur-md transition-opacity duration-150 hover:opacity-100 focus-within:opacity-100">
+          <button
+            type="button"
+            onClick={() => openScenarioModal("switch")}
+            title="Switch or create scenario (⌘K / Shift+S)"
+            className="inline-flex h-6 items-center gap-1.5 rounded-full px-2 font-medium text-[#F5F5F5] hover:bg-[#1F1F1F]"
+          >
+            <Command className="h-3 w-3 text-[#A3A3A3]" />
+            <span className="max-w-[140px] truncate">
+              {activeScenario ? activeScenario.label : (activeScreen?.title ?? "Live Preview")}
+            </span>
+            <kbd className="rounded border border-[#262626] bg-[#000000] px-1 font-mono text-[9.5px] text-[#A3A3A3]">
+              ⌘K
+            </kbd>
+          </button>
+
+          <span className="h-3.5 w-px bg-[#262626]" />
+
+          <button
+            type="button"
+            onClick={() => handleCopyScenarioQuery(activeScenarioId || undefined, true)}
+            title="Copy live query params (?preview=live&scenario=...)"
+            aria-label="Copy live link query params"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[#A3A3A3] hover:bg-[#1F1F1F] hover:text-[#F5F5F5]"
+          >
+            <Link2 className="h-3 w-3" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setStageTheme((t) => (t === "light" ? "dark" : "light"))}
+            title="Toggle light/dark theme"
+            aria-label="Toggle light or dark theme"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[#A3A3A3] hover:bg-[#1F1F1F] hover:text-[#F5F5F5]"
+          >
+            {stageTheme === "light" ? <Moon className="h-3 w-3" /> : <Sun className="h-3 w-3" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setLiveMode(false)}
+            title="Exit Live Preview (Esc)"
+            className="inline-flex h-6 items-center gap-1 rounded-full bg-[#1F1F1F] px-2 font-medium text-[#F5F5F5] hover:bg-[#333333]"
+          >
+            <X className="h-3 w-3" />
+            <span>Exit</span>
+          </button>
+        </div>
+
+        {/* Toast Notification in Live Preview */}
+        {toastMessage && (
+          <div className="fixed bottom-14 right-4 z-50 flex items-center gap-2 rounded-lg border border-[#262626] bg-[#0A0A0A] px-3 py-2 text-xs text-[#F5F5F5] shadow-xl">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#22C55E]" />
+            <span>{toastMessage}</span>
+          </div>
+        )}
+
+        {scenarioModalNode}
+
+        {copyFallback && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#000000]/80 p-4">
+            <div className="w-full max-w-2xl overflow-hidden rounded-xl border border-[#262626] bg-[#0A0A0A] shadow-2xl">
+              <div className="flex items-center justify-between border-b border-[#262626] px-4 py-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-[#F5F5F5]">
+                    Copy {copyFallback.title}
+                  </h2>
+                  <p className="text-[11px] text-[#737373]">
+                    Clipboard access is restricted in this sandbox. Press Cmd/Ctrl+C to copy.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCopyFallback(null)}
+                  aria-label="Close copy dialog"
+                  className="text-[#737373] hover:text-[#F5F5F5]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="p-4">
+                <textarea
+                  readOnly
+                  value={copyFallback.content}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="h-72 w-full rounded border border-[#262626] bg-[#000000] p-3 font-mono text-xs text-[#D4D4D4] focus:border-[#737373] focus:outline-none"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-screen w-full flex-col overflow-hidden bg-[#000000] text-[#F5F5F5] antialiased">
@@ -1454,6 +2501,20 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
         <div className="flex items-center gap-2">
           <button
             type="button"
+            onClick={() => {
+              setInspectMode(false);
+              setHoveredBox(null);
+              setSelectedBox(null);
+              setLiveMode(true);
+            }}
+            title="Walk through mockup fullscreen like a live website (p)"
+            className="inline-flex h-8 items-center gap-1.5 rounded border border-[#262626] bg-[#111111] px-2.5 text-xs font-medium text-[#F5F5F5] transition-colors hover:border-[#737373] hover:bg-[#1A1A1A]"
+          >
+            <Play className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Live Preview</span>
+          </button>
+          <button
+            type="button"
             onClick={handleCopyPrompt}
             className="inline-flex h-8 items-center gap-1.5 rounded border border-[#262626] bg-[#F5F5F5] px-2.5 text-xs font-medium text-[#000000] transition-colors hover:bg-[#D4D4D4]"
           >
@@ -1488,30 +2549,46 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
         <div className="flex min-h-0 flex-1 flex-col">
           {/* Sub-Toolbar */}
           <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-2 border-b border-[#262626] bg-[#0A0A0A] px-3 py-1.5 text-xs">
-            {/* Scenario Switcher */}
-            {spec.scenarios && spec.scenarios.length > 0 && (
-              <div className="flex items-center gap-1.5">
-                <label htmlFor="wb-scenario-select" className="text-[11px] text-[#737373]">
-                  Scenario
-                </label>
-                <div className="relative">
-                  <select
-                    id="wb-scenario-select"
-                    value={activeScenarioId}
-                    onChange={(e) => handleSelectScenario(e.target.value)}
-                    className="h-7 appearance-none rounded border border-[#262626] bg-[#111111] pr-6 pl-2 text-xs text-[#F5F5F5] focus:border-[#737373] focus:outline-none"
-                  >
-                    <option value="">Free Explore</option>
-                    {spec.scenarios.map((sc) => (
-                      <option key={sc.id} value={sc.id}>
-                        {sc.label}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute top-1.5 right-1.5 h-3.5 w-3.5 text-[#737373]" />
-                </div>
+            {/* Scenario Switcher & Creator */}
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="wb-scenario-select" className="text-[11px] text-[#737373]">
+                Scenario
+              </label>
+              <div className="relative">
+                <select
+                  id="wb-scenario-select"
+                  value={activeScenarioId}
+                  onChange={(e) => handleSelectScenario(e.target.value)}
+                  className="h-7 appearance-none rounded border border-[#262626] bg-[#111111] pr-6 pl-2 text-xs text-[#F5F5F5] focus:border-[#737373] focus:outline-none"
+                >
+                  <option value="">Free Explore</option>
+                  {allScenarios.map((sc) => (
+                    <option key={sc.id} value={sc.id}>
+                      {sc.label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute top-1.5 right-1.5 h-3.5 w-3.5 text-[#737373]" />
               </div>
-            )}
+              <button
+                type="button"
+                onClick={() => openScenarioModal("switch")}
+                title="Open Scenario Switcher & Creator (⌘K / Shift+S)"
+                className="inline-flex h-7 items-center gap-1 rounded border border-[#262626] bg-[#111111] px-2 text-[11px] text-[#D4D4D4] transition-colors hover:border-[#737373] hover:text-[#F5F5F5]"
+              >
+                <Plus className="h-3 w-3" />
+                <kbd className="font-mono text-[10px] text-[#A3A3A3]">⌘K</kbd>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCopyScenarioQuery(activeScenarioId || undefined, true)}
+                title="Copy live deep-link query (?preview=live&scenario=...)"
+                aria-label="Copy live deep-link query params"
+                className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#262626] bg-[#111111] text-[#A3A3A3] transition-colors hover:border-[#737373] hover:text-[#F5F5F5]"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
 
             {/* Viewport Switcher */}
             <div className="flex items-center rounded border border-[#262626] bg-[#000000] p-0.5">
@@ -2572,13 +3649,15 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
             </div>
             <div className="divide-y divide-[#262626] px-4 py-2 text-xs">
               {[
+                { keys: "p / ⌘⇧P", desc: "Toggle Live Preview (website walkthrough)" },
+                { keys: "⌘K / ⇧S", desc: "Open Scenario Switcher & Creator modal" },
                 { keys: "1 / 2 / 3", desc: "Switch Screens / System / Extract" },
                 { keys: "d", desc: "Toggle Light / Dark stage theme" },
                 { keys: "i", desc: "Toggle Inspect / Redline mode" },
                 { keys: "r", desc: "Reset active screen flow" },
                 { keys: "[ / ]", desc: "Previous / Next screen" },
                 { keys: "?", desc: "Toggle shortcuts dialog" },
-                { keys: "Esc", desc: "Close modals or inspector" },
+                { keys: "Esc", desc: "Close modals, inspector, or exit Live Preview" },
               ].map((row) => (
                 <div key={row.keys} className="flex items-center justify-between py-2">
                   <span className="text-[#D4D4D4]">{row.desc}</span>
@@ -2591,6 +3670,8 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
           </div>
         </div>
       )}
+
+      {scenarioModalNode}
 
       {/* ================================================================== */}
       {/* MODAL: CLIPBOARD FALLBACK (sandbox-safe)                           */}
