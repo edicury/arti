@@ -1,9 +1,11 @@
 import {
   type ArtiDb,
   artifacts,
+  type BoardCardApprovalRow,
   type BoardCardEventRow,
   type BoardCardRow,
   type BoardRow,
+  boardCardApprovals,
   boardCardAttachments,
   boardCardEvents,
   boardCards,
@@ -11,8 +13,11 @@ import {
   folders,
 } from "@arti/db";
 import {
+  type ApprovalDecision,
+  type ApprovalScope,
   type Board,
   type BoardCard,
+  type BoardCardApproval,
   type BoardCardDetailResponse,
   type BoardCardEvent,
   type BoardColumn,
@@ -21,6 +26,7 @@ import {
   type BoardInboxResponse,
   type BoardLaneGroupBy,
   type BoardSummary,
+  type BoardWorkflowConfig,
   type CardActorType,
   type CardAgentStatus,
   type CardEventKind,
@@ -28,19 +34,31 @@ import {
   type CardInputKind,
   type CardInputRequest,
   type CardPriority,
+  type CardWorkflowEvidence,
   type ClaimNextCardResponse,
+  computeAvailableTransitions,
+  createBoardCardApprovalId,
   createBoardCardEventId,
   createBoardCardId,
   createBoardId,
   type DeletedLaneSummary,
+  evaluateTransitionPolicy,
+  getWorkflowClaimableLaneIds,
+  getWorkflowInputRequiredLaneIds,
+  getWorkflowLane,
+  getWorkflowPreset,
+  getWorkflowTerminalLaneIds,
   type ListDeletedLanesResponse,
   type RestoreBoardLaneResponse,
+  resolveBoardWorkflow,
   type SoftDeleteBoardLaneResponse,
   type SyncBoardFromSpecResponse,
   type Visibility,
+  validateBoardWorkflowConfig,
+  type WorkflowPresetId,
 } from "@arti/shared";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
-import { AppError, badRequest, conflict, notFound } from "../errors.js";
+import { AppError, badRequest, conflict, forbidden, notFound, validationError } from "../errors.js";
 import type { VersionService } from "./version-service.js";
 
 const DEFAULT_LEASE_SECONDS = 900;
@@ -53,15 +71,13 @@ function isUniqueConstraintError(err: unknown): boolean {
   return candidate.code === "23505" || candidate.cause?.code === "23505";
 }
 
-function emptyColumnCounts(): BoardColumnCounts {
-  return {
-    backlog: 0,
-    ready: 0,
-    in_progress: 0,
-    needs_input: 0,
-    in_review: 0,
-    done: 0,
-  };
+function emptyColumnCounts(workflow?: BoardWorkflowConfig | null): BoardColumnCounts {
+  const resolved = resolveBoardWorkflow(workflow);
+  const counts: BoardColumnCounts = {};
+  for (const lane of resolved.lanes) {
+    counts[lane.id] = 0;
+  }
+  return counts;
 }
 
 export function mapBoardRow(row: BoardRow): Board {
@@ -75,6 +91,7 @@ export function mapBoardRow(row: BoardRow): Board {
     specArtifactId: row.specArtifactId ?? null,
     visibility: row.visibility,
     slug: row.slug ?? null,
+    workflow: resolveBoardWorkflow(row.workflowConfig),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
@@ -104,9 +121,32 @@ export function mapBoardCardRow(row: BoardCardRow, attachmentCount = 0): BoardCa
     blockedReason: row.blockedReason ?? null,
     blockedByCardIds: row.blockedByCardIds ?? [],
     attachmentCount,
+    revision: row.revision ?? 1,
+    workflowEvidence: row.workflowEvidence ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
+  };
+}
+
+export function mapBoardCardApprovalRow(row: BoardCardApprovalRow): BoardCardApproval {
+  return {
+    id: row.id,
+    boardId: row.boardId,
+    cardId: row.cardId,
+    fromLaneId: row.fromLaneId,
+    toLaneId: row.toLaneId,
+    scope: row.scope,
+    decision: row.decision,
+    approverType: row.approverType,
+    approverId: row.approverId ?? null,
+    approverName: row.approverName,
+    cardRevision: row.cardRevision,
+    commitSha: row.commitSha ?? null,
+    evidence: row.evidence ?? null,
+    stale: row.stale,
+    staleReason: row.staleReason ?? null,
+    createdAt: row.createdAt.toISOString(),
   };
 }
 
@@ -215,27 +255,43 @@ function mergeExternalLinks(
   return [...byUrl.values()];
 }
 
-function mapSpecPhaseStatusToColumn(status: unknown): BoardColumn {
+function mapSpecPhaseStatusToColumn(status: unknown, workflow: BoardWorkflowConfig): BoardColumn {
   if (typeof status !== "string") {
-    return "backlog";
+    return workflow.defaults.intakeLaneId;
   }
   switch (status.toLowerCase()) {
     case "planned":
     case "todo":
-      return "backlog";
+      return workflow.defaults.intakeLaneId;
     case "in_progress":
     case "in-progress":
-      return "in_progress";
+      return workflow.defaults.activeLaneId;
     case "in_review":
     case "in-review":
-      return "in_review";
+      return workflow.defaults.reviewLaneId ?? workflow.defaults.activeLaneId;
     case "done":
-      return "done";
+      return workflow.defaults.terminalLaneIds[0] ?? workflow.defaults.approveTargetLaneId;
     case "blocked":
-      return "needs_input";
+      return workflow.defaults.inputRequiredLaneId ?? workflow.defaults.queueLaneId;
     default:
-      return "backlog";
+      return workflow.defaults.intakeLaneId;
   }
+}
+
+function mergeWorkflowEvidence(
+  existing: CardWorkflowEvidence | null,
+  incoming: CardWorkflowEvidence | null | undefined,
+): CardWorkflowEvidence | null {
+  if (incoming === undefined) {
+    return existing;
+  }
+  if (incoming === null) {
+    return null;
+  }
+  return {
+    ...(existing ?? {}),
+    ...incoming,
+  };
 }
 
 interface RawSpecPhase {
@@ -264,6 +320,41 @@ export interface CreateBoardParams {
   readonly specArtifactId?: string | null | undefined;
   readonly visibility?: Visibility | undefined;
   readonly slug?: string | undefined;
+  readonly workflowPresetId?: WorkflowPresetId | undefined;
+  readonly workflow?: BoardWorkflowConfig | undefined;
+}
+
+export interface UpdateBoardWorkflowParams {
+  readonly workspaceId: string;
+  readonly boardId: string;
+  readonly actorId: string | null;
+  readonly actorName?: string | undefined;
+  readonly enforceOwnerMatch?: boolean | undefined;
+  readonly workflow: BoardWorkflowConfig;
+  readonly laneRemapping?: Readonly<Record<string, string>> | undefined;
+}
+
+export interface GrantCardApprovalParams {
+  readonly workspaceId: string;
+  readonly boardId: string;
+  readonly cardId: string;
+  readonly toLaneId: string;
+  readonly scope: ApprovalScope;
+  readonly decision: Extract<ApprovalDecision, "approved" | "rejected">;
+  readonly approverId: string | null;
+  readonly approverName: string;
+  readonly commitSha?: string | null | undefined;
+  readonly evidence?: CardWorkflowEvidence | null | undefined;
+  readonly note?: string | undefined;
+}
+
+export interface RevokeCardApprovalParams {
+  readonly workspaceId: string;
+  readonly boardId: string;
+  readonly cardId: string;
+  readonly approvalId: string;
+  readonly actorName: string;
+  readonly reason?: string | undefined;
 }
 
 export interface UpdateBoardParams {
@@ -299,6 +390,7 @@ export interface CreateBoardCardParams {
   readonly blocked?: boolean | undefined;
   readonly blockedReason?: string | null | undefined;
   readonly blockedByCardIds?: readonly string[] | undefined;
+  readonly workflowEvidence?: CardWorkflowEvidence | null | undefined;
   readonly actorType?: CardActorType | undefined;
   readonly actorName?: string | undefined;
 }
@@ -320,6 +412,7 @@ export interface UpdateBoardCardParams {
   readonly blocked?: boolean | undefined;
   readonly blockedReason?: string | null | undefined;
   readonly blockedByCardIds?: readonly string[] | undefined;
+  readonly workflowEvidence?: CardWorkflowEvidence | null | undefined;
   readonly actorType?: CardActorType | undefined;
   readonly actorName?: string | undefined;
 }
@@ -376,6 +469,7 @@ export interface AnswerInputParams {
   readonly answeredBy?: string | undefined;
   readonly requeueColumn?: BoardColumn | undefined;
   readonly releaseClaim?: boolean | undefined;
+  readonly actorType?: CardActorType | undefined;
 }
 
 export interface SubmitReviewParams {
@@ -386,6 +480,7 @@ export interface SubmitReviewParams {
   readonly summary: string;
   readonly linkedArtifactIds?: readonly string[] | undefined;
   readonly externalLinks?: readonly CardExternalLink[] | undefined;
+  readonly workflowEvidence?: CardWorkflowEvidence | null | undefined;
 }
 
 export interface ReviewDecisionParams {
@@ -395,6 +490,8 @@ export interface ReviewDecisionParams {
   readonly decision: "approve" | "request_changes";
   readonly feedback?: string | undefined;
   readonly reviewerName?: string | undefined;
+  readonly reviewerId?: string | null | undefined;
+  readonly actorType?: CardActorType | undefined;
 }
 
 export interface AddCardCommentParams {
@@ -577,15 +674,17 @@ export class BoardService {
   }
 
   private async getCardCountsByBoardIds(
-    boardIds: readonly string[],
+    boardRows: readonly Pick<BoardRow, "id" | "workflowConfig">[],
   ): Promise<Map<string, BoardColumnCounts>> {
     const map = new Map<string, BoardColumnCounts>();
-    if (boardIds.length === 0) {
+    if (boardRows.length === 0) {
       return map;
     }
 
-    for (const id of boardIds) {
-      map.set(id, emptyColumnCounts());
+    const boardIds: string[] = [];
+    for (const row of boardRows) {
+      boardIds.push(row.id);
+      map.set(row.id, emptyColumnCounts(row.workflowConfig));
     }
 
     const rows = await this.db
@@ -595,16 +694,139 @@ export class BoardService {
         count: sql<number>`count(*)::int`,
       })
       .from(boardCards)
-      .where(and(inArray(boardCards.boardId, [...boardIds]), isNull(boardCards.deletedAt)))
+      .where(and(inArray(boardCards.boardId, boardIds), isNull(boardCards.deletedAt)))
       .groupBy(boardCards.boardId, boardCards.column);
 
     for (const row of rows) {
-      const counts = map.get(row.boardId) ?? emptyColumnCounts();
+      const counts = map.get(row.boardId) ?? {};
       counts[row.column] = Number(row.count);
       map.set(row.boardId, counts);
     }
 
     return map;
+  }
+
+  private async getCardApprovals(cardId: string): Promise<BoardCardApproval[]> {
+    const rows = await this.db
+      .select()
+      .from(boardCardApprovals)
+      .where(eq(boardCardApprovals.cardId, cardId))
+      .orderBy(desc(boardCardApprovals.createdAt), desc(boardCardApprovals.id));
+    return rows.map(mapBoardCardApprovalRow);
+  }
+
+  private async getUnresolvedBlockerIds(
+    boardId: string,
+    blockedByCardIds: readonly string[],
+    workflow: BoardWorkflowConfig,
+  ): Promise<string[]> {
+    if (blockedByCardIds.length === 0) {
+      return [];
+    }
+    const terminalLaneIds = getWorkflowTerminalLaneIds(workflow);
+    const blockerRows = await this.db
+      .select({ id: boardCards.id, column: boardCards.column })
+      .from(boardCards)
+      .where(
+        and(
+          eq(boardCards.boardId, boardId),
+          inArray(boardCards.id, [...blockedByCardIds]),
+          isNull(boardCards.deletedAt),
+        ),
+      );
+    const unresolved: string[] = [];
+    for (const row of blockerRows) {
+      if (!terminalLaneIds.has(row.column)) {
+        unresolved.push(row.id);
+      }
+    }
+    return unresolved;
+  }
+
+  private async invalidateActiveCardApprovals(params: {
+    cardId: string;
+    actorType: CardActorType;
+    actorName: string;
+    reason: string;
+    now: Date;
+  }): Promise<number> {
+    const invalidated = await this.db
+      .update(boardCardApprovals)
+      .set({
+        stale: true,
+        staleReason: params.reason,
+      })
+      .where(
+        and(
+          eq(boardCardApprovals.cardId, params.cardId),
+          eq(boardCardApprovals.decision, "approved"),
+          eq(boardCardApprovals.stale, false),
+        ),
+      )
+      .returning({ id: boardCardApprovals.id });
+
+    if (invalidated.length > 0) {
+      await this.logCardEvent({
+        cardId: params.cardId,
+        actorType: params.actorType,
+        actorName: params.actorName,
+        kind: "approval_invalidated",
+        body: `Invalidated ${invalidated.length} prior approval(s): ${params.reason}`,
+        createdAt: params.now,
+      });
+    }
+
+    return invalidated.length;
+  }
+
+  private throwTransitionDenied(
+    fromLaneId: string,
+    toLaneId: string,
+    evalResult: ReturnType<typeof evaluateTransitionPolicy>,
+    workflow: BoardWorkflowConfig,
+  ): never {
+    const allowedTransitions = workflow.transitions
+      .filter((rule) => rule.from === fromLaneId)
+      .map((rule) => ({
+        to: rule.to,
+        actorPolicy: rule.actorPolicy,
+        requiresApproval: rule.requiresApproval,
+        requiredChecks: rule.requiredChecks,
+      }));
+    const message =
+      evalResult.reasons[0] ??
+      `Transition from "${fromLaneId}" to "${toLaneId}" is not permitted by board workflow policy`;
+    const isPolicyAuthDenial = evalResult.reasons.some(
+      (r) =>
+        r.includes("human_only") ||
+        r.includes("human approval") ||
+        r.includes("Human approval") ||
+        r.includes("not authorized") ||
+        r.includes("disabled by board workflow policy"),
+    );
+    const details = {
+      fromLaneId,
+      toLaneId,
+      approvalStatus: evalResult.approvalStatus,
+      reasons: evalResult.reasons,
+      allowedTransitions,
+    };
+    if (isPolicyAuthDenial) {
+      throw forbidden(message, details);
+    }
+    throw validationError(message, details);
+  }
+
+  private computeNeedsInputCount(
+    cardCounts: BoardColumnCounts,
+    workflow: BoardWorkflowConfig,
+  ): number {
+    const inputLanes = getWorkflowInputRequiredLaneIds(workflow);
+    let total = 0;
+    for (const laneId of inputLanes) {
+      total += cardCounts[laneId] ?? 0;
+    }
+    return total;
   }
 
   private async getAttachmentCountsByCardIds(
@@ -642,12 +864,13 @@ export class BoardService {
   }
 
   private async toBoardSummary(row: BoardRow): Promise<BoardSummary> {
-    const countsMap = await this.getCardCountsByBoardIds([row.id]);
-    const cardCounts = countsMap.get(row.id) ?? emptyColumnCounts();
+    const workflow = resolveBoardWorkflow(row.workflowConfig);
+    const countsMap = await this.getCardCountsByBoardIds([row]);
+    const cardCounts = countsMap.get(row.id) ?? emptyColumnCounts(workflow);
     return {
       ...mapBoardRow(row),
       cardCounts,
-      needsInputCount: cardCounts.needs_input,
+      needsInputCount: this.computeNeedsInputCount(cardCounts, workflow),
     };
   }
 
@@ -663,14 +886,15 @@ export class BoardService {
       .where(and(...conditions))
       .orderBy(desc(boards.updatedAt));
 
-    const countsMap = await this.getCardCountsByBoardIds(rows.map((r) => r.id));
+    const countsMap = await this.getCardCountsByBoardIds(rows);
 
     return rows.map((row) => {
-      const cardCounts = countsMap.get(row.id) ?? emptyColumnCounts();
+      const workflow = resolveBoardWorkflow(row.workflowConfig);
+      const cardCounts = countsMap.get(row.id) ?? emptyColumnCounts(workflow);
       return {
         ...mapBoardRow(row),
         cardCounts,
-        needsInputCount: cardCounts.needs_input,
+        needsInputCount: this.computeNeedsInputCount(cardCounts, workflow),
       };
     });
   }
@@ -685,6 +909,8 @@ export class BoardService {
       specArtifactId = null,
       visibility = "private",
       slug,
+      workflowPresetId,
+      workflow,
     } = params;
 
     if (folderId !== null) {
@@ -695,6 +921,20 @@ export class BoardService {
     }
     if (slug !== undefined) {
       await this.assertSlugAvailable(slug);
+    }
+
+    let workflowConfigToStore: BoardWorkflowConfig | null = null;
+    if (workflow !== undefined) {
+      const validation = validateBoardWorkflowConfig(workflow);
+      if (!validation.valid) {
+        throw validationError(`Invalid board workflow configuration: ${validation.errors[0]}`, {
+          errors: validation.errors,
+          warnings: validation.warnings,
+        });
+      }
+      workflowConfigToStore = workflow;
+    } else if (workflowPresetId !== undefined && workflowPresetId !== "default") {
+      workflowConfigToStore = getWorkflowPreset(workflowPresetId);
     }
 
     const id = createBoardId();
@@ -714,6 +954,7 @@ export class BoardService {
           specArtifactId,
           visibility,
           slug: slug ?? null,
+          workflowConfig: workflowConfigToStore,
           createdAt: now,
           updatedAt: now,
         })
@@ -748,33 +989,183 @@ export class BoardService {
     return this.toBoardSummary(latestRow);
   }
 
-  async getInbox(workspaceId: string): Promise<BoardInboxResponse> {
-    const rows = await this.db
-      .select({
-        boardId: boards.id,
-        boardTitle: boards.title,
-        card: boardCards,
-      })
+  async getBoardWorkflow(
+    workspaceId: string,
+    boardId: string,
+  ): Promise<{ boardId: string; workflow: BoardWorkflowConfig }> {
+    const row = await this.getActiveBoardRow(workspaceId, boardId);
+    return {
+      boardId: row.id,
+      workflow: resolveBoardWorkflow(row.workflowConfig),
+    };
+  }
+
+  async updateBoardWorkflow(params: UpdateBoardWorkflowParams): Promise<BoardSummary> {
+    const boardRow = await this.getActiveBoardRow(params.workspaceId, params.boardId);
+
+    if (
+      params.enforceOwnerMatch === true &&
+      boardRow.ownerId !== null &&
+      params.actorId !== null &&
+      boardRow.ownerId !== params.actorId
+    ) {
+      throw forbidden("Only the board owner can modify this board's workflow configuration", {
+        boardId: boardRow.id,
+      });
+    }
+
+    const validation = validateBoardWorkflowConfig(params.workflow);
+    if (!validation.valid) {
+      throw validationError(`Invalid workflow configuration: ${validation.errors[0]}`, {
+        errors: validation.errors,
+        warnings: validation.warnings,
+      });
+    }
+
+    const newLaneIds = new Set(params.workflow.lanes.map((lane) => lane.id));
+    const activeCards = await this.db
+      .select({ id: boardCards.id, column: boardCards.column })
       .from(boardCards)
-      .innerJoin(boards, eq(boardCards.boardId, boards.id))
+      .where(and(eq(boardCards.boardId, boardRow.id), isNull(boardCards.deletedAt)));
+
+    const occupiedRemovedCounts = new Map<string, number>();
+    for (const card of activeCards) {
+      if (!newLaneIds.has(card.column)) {
+        occupiedRemovedCounts.set(card.column, (occupiedRemovedCounts.get(card.column) ?? 0) + 1);
+      }
+    }
+
+    const remapping = params.laneRemapping ?? {};
+    const unmappedRemoved: Array<{ laneId: string; cardCount: number }> = [];
+    for (const [removedLaneId, cardCount] of occupiedRemovedCounts.entries()) {
+      const destLaneId = remapping[removedLaneId];
+      if (destLaneId === undefined || !newLaneIds.has(destLaneId)) {
+        unmappedRemoved.push({ laneId: removedLaneId, cardCount });
+      }
+    }
+
+    if (unmappedRemoved.length > 0) {
+      const summaryText = unmappedRemoved
+        .map((entry) => `"${entry.laneId}" (${entry.cardCount} card(s))`)
+        .join(", ");
+      throw validationError(
+        `Cannot remove occupied lane(s) without choosing a valid destination lane: ${summaryText}`,
+        {
+          code: "OCCUPIED_LANE_REMOVAL",
+          occupiedRemovedLanes: unmappedRemoved,
+        },
+      );
+    }
+
+    const now = new Date();
+    const actorName = params.actorName ?? "owner";
+
+    await this.db.transaction(async (tx) => {
+      for (const [removedLaneId] of occupiedRemovedCounts.entries()) {
+        const destLaneId = remapping[removedLaneId];
+        if (destLaneId === undefined) continue;
+
+        const cardsToMove = activeCards.filter((card) => card.column === removedLaneId);
+        if (cardsToMove.length === 0) continue;
+
+        const cardIds = cardsToMove.map((c) => c.id);
+        await tx
+          .update(boardCards)
+          .set({
+            column: destLaneId,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(boardCards.boardId, boardRow.id),
+              inArray(boardCards.id, cardIds),
+              isNull(boardCards.deletedAt),
+            ),
+          );
+
+        await tx.insert(boardCardEvents).values(
+          cardIds.map((cardId) => ({
+            id: createBoardCardEventId(),
+            cardId,
+            actorType: "human" as const,
+            actorName,
+            kind: "workflow_updated" as const,
+            body: `Migrated from removed lane "${removedLaneId}" to "${destLaneId}"`,
+            createdAt: now,
+          })),
+        );
+      }
+
+      await tx
+        .update(boards)
+        .set({
+          workflowConfig: params.workflow,
+          updatedAt: now,
+        })
+        .where(and(eq(boards.id, boardRow.id), eq(boards.workspaceId, params.workspaceId)));
+    });
+
+    const latestRow = await this.getActiveBoardRow(params.workspaceId, boardRow.id);
+    return this.toBoardSummary(latestRow);
+  }
+
+  async getInbox(workspaceId: string): Promise<BoardInboxResponse> {
+    const activeBoards = await this.db
+      .select({
+        id: boards.id,
+        title: boards.title,
+        workflowConfig: boards.workflowConfig,
+      })
+      .from(boards)
+      .where(and(eq(boards.workspaceId, workspaceId), isNull(boards.deletedAt)));
+
+    if (activeBoards.length === 0) {
+      return { items: [], totalNeedsInput: 0 };
+    }
+
+    const inputLanesByBoardId = new Map<string, Set<string>>();
+    const boardTitleById = new Map<string, string>();
+    const allInputLaneIds = new Set<string>();
+    for (const b of activeBoards) {
+      boardTitleById.set(b.id, b.title);
+      const laneIds = getWorkflowInputRequiredLaneIds(resolveBoardWorkflow(b.workflowConfig));
+      inputLanesByBoardId.set(b.id, new Set(laneIds));
+      for (const laneId of laneIds) {
+        allInputLaneIds.add(laneId);
+      }
+    }
+
+    if (allInputLaneIds.size === 0) {
+      return { items: [], totalNeedsInput: 0 };
+    }
+
+    const candidateRows = await this.db
+      .select()
+      .from(boardCards)
       .where(
         and(
-          eq(boards.workspaceId, workspaceId),
-          isNull(boards.deletedAt),
-          eq(boardCards.column, "needs_input"),
+          inArray(
+            boardCards.boardId,
+            activeBoards.map((b) => b.id),
+          ),
+          inArray(boardCards.column, [...allInputLaneIds]),
           isNull(boardCards.deletedAt),
         ),
       )
       .orderBy(desc(boardCards.updatedAt));
 
-    const attachmentCounts = await this.getAttachmentCountsByCardIds(
-      rows.map((row) => row.card.id),
+    const matchedRows = candidateRows.filter((card) =>
+      inputLanesByBoardId.get(card.boardId)?.has(card.column),
     );
 
-    const items = rows.map((row) => ({
-      boardId: row.boardId,
-      boardTitle: row.boardTitle,
-      card: mapBoardCardRow(row.card, attachmentCounts.get(row.card.id) ?? 0),
+    const attachmentCounts = await this.getAttachmentCountsByCardIds(
+      matchedRows.map((card) => card.id),
+    );
+
+    const items = matchedRows.map((card) => ({
+      boardId: card.boardId,
+      boardTitle: boardTitleById.get(card.boardId) ?? "",
+      card: mapBoardCardRow(card, attachmentCounts.get(card.id) ?? 0),
     }));
 
     return {
@@ -785,10 +1176,16 @@ export class BoardService {
 
   async getBoardDetail(params: GetBoardDetailParams): Promise<BoardDetailResponse> {
     const boardRow = await this.getActiveBoardRow(params.workspaceId, params.boardId);
+    const workflow = resolveBoardWorkflow(boardRow.workflowConfig);
 
     const cardConditions = [eq(boardCards.boardId, params.boardId), isNull(boardCards.deletedAt)];
     if (params.needsInputOnly === true) {
-      cardConditions.push(eq(boardCards.column, "needs_input"));
+      const inputLaneIds = getWorkflowInputRequiredLaneIds(workflow);
+      if (inputLaneIds.length > 0) {
+        cardConditions.push(inArray(boardCards.column, inputLaneIds));
+      } else {
+        cardConditions.push(eq(boardCards.column, "__no_input_lane__"));
+      }
     } else if (params.column !== undefined) {
       cardConditions.push(eq(boardCards.column, params.column));
     }
@@ -867,9 +1264,17 @@ export class BoardService {
   }
 
   async createCard(params: CreateBoardCardParams): Promise<BoardCard> {
-    await this.getActiveBoardRow(params.workspaceId, params.boardId);
+    const boardRow = await this.getActiveBoardRow(params.workspaceId, params.boardId);
+    const workflow = resolveBoardWorkflow(boardRow.workflowConfig);
 
-    const column: BoardColumn = params.column ?? "backlog";
+    const column: BoardColumn = params.column ?? workflow.defaults.intakeLaneId;
+    if (getWorkflowLane(workflow, column) === undefined) {
+      throw validationError(
+        `Lane "${column}" does not exist on this board. Valid lanes: ${workflow.lanes.map((l) => l.id).join(", ")}.`,
+        { column, validLanes: workflow.lanes.map((l) => l.id) },
+      );
+    }
+
     const position = await this.getNextColumnPosition(params.boardId, column);
     const id = createBoardCardId();
     const now = new Date();
@@ -893,6 +1298,8 @@ export class BoardService {
         blockedByCardIds: params.blockedByCardIds
           ? normalizeBlockedByCardIds(params.blockedByCardIds, id)
           : [],
+        revision: 1,
+        workflowEvidence: null,
         createdAt: now,
         updatedAt: now,
       })
@@ -921,47 +1328,153 @@ export class BoardService {
     boardId: string,
     cardId: string,
   ): Promise<BoardCardDetailResponse> {
+    const boardRow = await this.getActiveBoardRow(workspaceId, boardId);
+    const workflow = resolveBoardWorkflow(boardRow.workflowConfig);
     const cardRow = await this.getBoardCardRow(workspaceId, boardId, cardId);
-    const [eventRows, attachmentCount] = await Promise.all([
+    const [eventRows, attachmentCount, approvals, unresolvedBlockerIds] = await Promise.all([
       this.db
         .select()
         .from(boardCardEvents)
         .where(eq(boardCardEvents.cardId, cardId))
         .orderBy(asc(boardCardEvents.createdAt), asc(boardCardEvents.id)),
       this.getCardAttachmentCount(cardId),
+      this.getCardApprovals(cardId),
+      this.getUnresolvedBlockerIds(boardId, cardRow.blockedByCardIds ?? [], workflow),
     ]);
 
+    const mappedCard = mapBoardCardRow(cardRow, attachmentCount);
+    const availableTransitions = computeAvailableTransitions({
+      workflow,
+      card: {
+        id: mappedCard.id,
+        column: mappedCard.column,
+        revision: mappedCard.revision,
+        blocked: mappedCard.blocked,
+        blockedByCardIds: mappedCard.blockedByCardIds,
+        linkedArtifactIds: mappedCard.linkedArtifactIds,
+        externalLinks: mappedCard.externalLinks,
+        workflowEvidence: mappedCard.workflowEvidence,
+      },
+      approvals,
+      unresolvedBlockerIds,
+    });
+
     return {
-      card: mapBoardCardRow(cardRow, attachmentCount),
+      card: mappedCard,
       events: eventRows.map(mapBoardCardEventRow),
+      approvals,
+      availableTransitions,
     };
   }
 
   async updateCard(params: UpdateBoardCardParams): Promise<BoardCard> {
+    const boardRow = await this.getActiveBoardRow(params.workspaceId, params.boardId);
+    const workflow = resolveBoardWorkflow(boardRow.workflowConfig);
     const existing = await this.getBoardCardRow(params.workspaceId, params.boardId, params.cardId);
     const now = new Date();
+    const actorType: CardActorType = params.actorType ?? "human";
+    const actorName = params.actorName ?? actorType;
+
+    const nextTitle = params.title ?? existing.title;
+    const nextDescription =
+      params.description !== undefined ? params.description : (existing.description ?? null);
+    const nextTags = params.tags !== undefined ? [...params.tags] : (existing.tags ?? []);
+    const nextLinkedArtifactIds =
+      params.linkedArtifactIds !== undefined
+        ? [...params.linkedArtifactIds]
+        : (existing.linkedArtifactIds ?? []);
+    const nextExternalLinks =
+      params.externalLinks !== undefined
+        ? [...params.externalLinks]
+        : (existing.externalLinks ?? []);
+    const nextBlocked = params.blocked !== undefined ? params.blocked : existing.blocked;
+    const nextBlockedByCardIds =
+      params.blockedByCardIds !== undefined
+        ? normalizeBlockedByCardIds(params.blockedByCardIds, params.cardId)
+        : (existing.blockedByCardIds ?? []);
+    const nextEvidence = mergeWorkflowEvidence(
+      existing.workflowEvidence ?? null,
+      params.workflowEvidence,
+    );
+
+    // Detect material changes that invalidate prior human approvals
+    const materialReasons: string[] = [];
+    if (params.title !== undefined && params.title !== existing.title) {
+      materialReasons.push("title changed");
+    }
+    if (params.description !== undefined && params.description !== (existing.description ?? null)) {
+      materialReasons.push("description changed");
+    }
+    if (
+      params.linkedArtifactIds !== undefined &&
+      JSON.stringify(nextLinkedArtifactIds) !== JSON.stringify(existing.linkedArtifactIds ?? [])
+    ) {
+      materialReasons.push("linked artifacts changed");
+    }
+    if (
+      params.externalLinks !== undefined &&
+      JSON.stringify(nextExternalLinks) !== JSON.stringify(existing.externalLinks ?? [])
+    ) {
+      materialReasons.push("external links changed");
+    }
+    const prevCommitSha = existing.workflowEvidence?.commitSha ?? null;
+    const nextCommitSha = nextEvidence?.commitSha ?? null;
+    if (params.workflowEvidence !== undefined && prevCommitSha !== nextCommitSha) {
+      materialReasons.push(
+        `commit SHA changed (${prevCommitSha ?? "none"} -> ${nextCommitSha ?? "none"})`,
+      );
+    }
+
+    const materialChanged = materialReasons.length > 0;
+    const nextRevision = materialChanged ? (existing.revision ?? 1) + 1 : (existing.revision ?? 1);
+
+    const columnChanged = params.column !== undefined && params.column !== existing.column;
+    if (columnChanged && params.column !== undefined) {
+      const [approvals, unresolvedBlockerIds] = await Promise.all([
+        this.getCardApprovals(existing.id),
+        this.getUnresolvedBlockerIds(params.boardId, nextBlockedByCardIds, workflow),
+      ]);
+      const evalResult = evaluateTransitionPolicy({
+        workflow,
+        card: {
+          id: existing.id,
+          column: existing.column,
+          revision: nextRevision,
+          blocked: nextBlocked,
+          blockedByCardIds: nextBlockedByCardIds,
+          linkedArtifactIds: nextLinkedArtifactIds,
+          externalLinks: nextExternalLinks,
+          workflowEvidence: nextEvidence,
+        },
+        toLaneId: params.column,
+        actorType,
+        approvals,
+        unresolvedBlockerIds,
+      });
+
+      if (!evalResult.allowed) {
+        this.throwTransitionDenied(existing.column, params.column, evalResult, workflow);
+      }
+    }
 
     const updates: Partial<typeof boardCards.$inferInsert> = {
       updatedAt: now,
     };
-    if (params.title !== undefined) updates.title = params.title;
-    if (params.description !== undefined) updates.description = params.description;
+    if (params.title !== undefined) updates.title = nextTitle;
+    if (params.description !== undefined) updates.description = nextDescription;
     if (params.priority !== undefined) updates.priority = params.priority;
-    if (params.tags !== undefined) updates.tags = [...params.tags];
-    if (params.linkedArtifactIds !== undefined) {
-      updates.linkedArtifactIds = [...params.linkedArtifactIds];
-    }
-    if (params.externalLinks !== undefined) updates.externalLinks = [...params.externalLinks];
+    if (params.tags !== undefined) updates.tags = nextTags;
+    if (params.linkedArtifactIds !== undefined) updates.linkedArtifactIds = nextLinkedArtifactIds;
+    if (params.externalLinks !== undefined) updates.externalLinks = nextExternalLinks;
     if (params.progressNote !== undefined) updates.progressNote = params.progressNote;
     if (params.agentStatus !== undefined) updates.agentStatus = params.agentStatus;
-    if (params.blocked !== undefined) updates.blocked = params.blocked;
+    if (params.blocked !== undefined) updates.blocked = nextBlocked;
     if (params.blockedReason !== undefined) updates.blockedReason = params.blockedReason;
-    if (params.blockedByCardIds !== undefined) {
-      updates.blockedByCardIds = normalizeBlockedByCardIds(params.blockedByCardIds, params.cardId);
-    }
+    if (params.blockedByCardIds !== undefined) updates.blockedByCardIds = nextBlockedByCardIds;
+    if (params.workflowEvidence !== undefined) updates.workflowEvidence = nextEvidence;
+    if (materialChanged) updates.revision = nextRevision;
 
     const blockedChanged = params.blocked !== undefined && params.blocked !== existing.blocked;
-    const columnChanged = params.column !== undefined && params.column !== existing.column;
     if (params.column !== undefined) {
       updates.column = params.column;
     }
@@ -969,6 +1482,23 @@ export class BoardService {
       updates.position = params.position;
     } else if (columnChanged && params.column !== undefined) {
       updates.position = await this.getNextColumnPosition(params.boardId, params.column);
+    }
+
+    // Apply workflow lane entry/exit behavior when changing lanes
+    if (columnChanged && params.column !== undefined) {
+      const fromLane = getWorkflowLane(workflow, existing.column);
+      const toLane = getWorkflowLane(workflow, params.column);
+      if (fromLane?.exitBehavior?.releaseLease === true) {
+        updates.claimedBy = null;
+        updates.claimedAt = null;
+        updates.leaseExpiresAt = null;
+      }
+      if (toLane?.entryBehavior?.clearLease === true) {
+        updates.leaseExpiresAt = null;
+      }
+      if (params.agentStatus === undefined && toLane?.entryBehavior?.setAgentStatus !== undefined) {
+        updates.agentStatus = toLane.entryBehavior.setAgentStatus;
+      }
     }
 
     const [updated] = await this.db
@@ -987,11 +1517,21 @@ export class BoardService {
       throw notFound(`Card "${params.cardId}" not found on board "${params.boardId}"`);
     }
 
+    if (materialChanged) {
+      await this.invalidateActiveCardApprovals({
+        cardId: updated.id,
+        actorType,
+        actorName,
+        reason: materialReasons.join(", "),
+        now,
+      });
+    }
+
     if (columnChanged && params.column !== undefined) {
       await this.logCardEvent({
         cardId: updated.id,
-        actorType: params.actorType ?? "human",
-        actorName: params.actorName ?? "human",
+        actorType,
+        actorName,
         kind: "status_change",
         body: `Moved from ${existing.column} to ${params.column}`,
         createdAt: now,
@@ -1005,8 +1545,8 @@ export class BoardService {
           : "";
       await this.logCardEvent({
         cardId: updated.id,
-        actorType: params.actorType ?? "human",
-        actorName: params.actorName ?? "human",
+        actorType,
+        actorName,
         kind: "status_change",
         body: params.blocked ? `Marked as blocked${reasonSuffix}` : "Unblocked",
         createdAt: now,
@@ -1035,7 +1575,43 @@ export class BoardService {
   }
 
   async claimCard(params: ClaimCardParams): Promise<BoardCard> {
-    await this.getActiveBoardRow(params.workspaceId, params.boardId);
+    const boardRow = await this.getActiveBoardRow(params.workspaceId, params.boardId);
+    const workflow = resolveBoardWorkflow(boardRow.workflowConfig);
+    const claimableLaneIds = getWorkflowClaimableLaneIds(workflow);
+    const activeLaneId = workflow.defaults.activeLaneId;
+
+    // Pre-check transition policy & dependency blockers before atomic claim
+    const existingPre = await this.getBoardCardRow(
+      params.workspaceId,
+      params.boardId,
+      params.cardId,
+    );
+    if (claimableLaneIds.includes(existingPre.column) && !existingPre.blocked) {
+      const [approvals, unresolvedBlockerIds] = await Promise.all([
+        this.getCardApprovals(existingPre.id),
+        this.getUnresolvedBlockerIds(params.boardId, existingPre.blockedByCardIds ?? [], workflow),
+      ]);
+      const evalResult = evaluateTransitionPolicy({
+        workflow,
+        card: {
+          id: existingPre.id,
+          column: existingPre.column,
+          revision: existingPre.revision ?? 1,
+          blocked: existingPre.blocked,
+          blockedByCardIds: existingPre.blockedByCardIds ?? [],
+          linkedArtifactIds: existingPre.linkedArtifactIds ?? [],
+          externalLinks: existingPre.externalLinks ?? [],
+          workflowEvidence: existingPre.workflowEvidence ?? null,
+        },
+        toLaneId: activeLaneId,
+        actorType: "agent",
+        approvals,
+        unresolvedBlockerIds,
+      });
+      if (!evalResult.allowed) {
+        this.throwTransitionDenied(existingPre.column, activeLaneId, evalResult, workflow);
+      }
+    }
 
     const now = new Date();
     const leaseSeconds = params.leaseSeconds ?? DEFAULT_LEASE_SECONDS;
@@ -1044,7 +1620,7 @@ export class BoardService {
     const updatedRows = await this.db
       .update(boardCards)
       .set({
-        column: "in_progress",
+        column: activeLaneId,
         claimedBy: params.agentName,
         claimedAt: now,
         leaseExpiresAt,
@@ -1056,7 +1632,7 @@ export class BoardService {
           eq(boardCards.id, params.cardId),
           eq(boardCards.boardId, params.boardId),
           isNull(boardCards.deletedAt),
-          eq(boardCards.column, "ready"),
+          inArray(boardCards.column, claimableLaneIds),
           eq(boardCards.blocked, false),
           or(
             isNull(boardCards.claimedBy),
@@ -1098,12 +1674,13 @@ export class BoardService {
       }
 
       throw conflict(
-        existing.column !== "ready"
-          ? `Card "${params.cardId}" is in column "${existing.column}" and cannot be claimed`
+        !claimableLaneIds.includes(existing.column)
+          ? `Card "${params.cardId}" is in lane "${existing.column}" and cannot be claimed (claimable lanes: ${claimableLaneIds.join(", ")})`
           : `Card "${params.cardId}" is already claimed by "${existing.claimedBy}"`,
         {
           cardId: existing.id,
           column: existing.column,
+          claimableLaneIds,
           claimedBy: existing.claimedBy,
           leaseExpiresAt: existing.leaseExpiresAt?.toISOString() ?? null,
         },
@@ -1125,72 +1702,116 @@ export class BoardService {
   }
 
   async claimNextCard(params: ClaimNextCardParams): Promise<ClaimNextCardResponse> {
-    await this.getActiveBoardRow(params.workspaceId, params.boardId);
+    const boardRow = await this.getActiveBoardRow(params.workspaceId, params.boardId);
+    const workflow = resolveBoardWorkflow(boardRow.workflowConfig);
+    const claimableLaneIds = getWorkflowClaimableLaneIds(workflow);
+    const activeLaneId = workflow.defaults.activeLaneId;
 
     const now = new Date();
     const leaseSeconds = params.leaseSeconds ?? DEFAULT_LEASE_SECONDS;
     const leaseExpiresAt = new Date(now.getTime() + leaseSeconds * 1000);
 
-    const updatedRows = await this.db
-      .update(boardCards)
-      .set({
-        column: "in_progress",
-        claimedBy: params.agentName,
-        claimedAt: now,
-        leaseExpiresAt,
-        agentStatus: "working",
-        updatedAt: now,
-      })
+    // Find candidate claimable cards in priority order, filtering by workflow transition policy
+    const candidates = await this.db
+      .select()
+      .from(boardCards)
       .where(
-        eq(
-          boardCards.id,
-          sql`(
-            SELECT ${boardCards.id}
-            FROM ${boardCards}
-            WHERE ${boardCards.boardId} = ${params.boardId}
-              AND ${boardCards.deletedAt} IS NULL
-              AND ${boardCards.column} = 'ready'
-              AND ${boardCards.blocked} = false
-              AND (
-                ${boardCards.claimedBy} IS NULL
-                OR ${boardCards.leaseExpiresAt} IS NULL
-                OR ${boardCards.leaseExpiresAt} < ${now}
-                OR ${boardCards.claimedBy} = ${params.agentName}
-              )
-            ORDER BY
-              CASE ${boardCards.priority}
-                WHEN 'p0' THEN 0
-                WHEN 'p1' THEN 1
-                WHEN 'p2' THEN 2
-                WHEN 'p3' THEN 3
-                ELSE 4
-              END ASC,
-              ${boardCards.position} ASC,
-              ${boardCards.createdAt} ASC
-            LIMIT 1
-            FOR UPDATE SKIP LOCKED
-          )`,
+        and(
+          eq(boardCards.boardId, params.boardId),
+          isNull(boardCards.deletedAt),
+          inArray(boardCards.column, claimableLaneIds),
+          eq(boardCards.blocked, false),
+          or(
+            isNull(boardCards.claimedBy),
+            isNull(boardCards.leaseExpiresAt),
+            lt(boardCards.leaseExpiresAt, now),
+            eq(boardCards.claimedBy, params.agentName),
+          ),
         ),
       )
-      .returning();
+      .orderBy(
+        sql`CASE ${boardCards.priority}
+          WHEN 'p0' THEN 0
+          WHEN 'p1' THEN 1
+          WHEN 'p2' THEN 2
+          WHEN 'p3' THEN 3
+          ELSE 4
+        END ASC`,
+        asc(boardCards.position),
+        asc(boardCards.createdAt),
+      );
 
-    const claimed = updatedRows[0];
-    if (claimed === undefined) {
-      return { card: null };
+    for (const candidate of candidates) {
+      const [approvals, unresolvedBlockerIds] = await Promise.all([
+        this.getCardApprovals(candidate.id),
+        this.getUnresolvedBlockerIds(params.boardId, candidate.blockedByCardIds ?? [], workflow),
+      ]);
+      const evalResult = evaluateTransitionPolicy({
+        workflow,
+        card: {
+          id: candidate.id,
+          column: candidate.column,
+          revision: candidate.revision ?? 1,
+          blocked: candidate.blocked,
+          blockedByCardIds: candidate.blockedByCardIds ?? [],
+          linkedArtifactIds: candidate.linkedArtifactIds ?? [],
+          externalLinks: candidate.externalLinks ?? [],
+          workflowEvidence: candidate.workflowEvidence ?? null,
+        },
+        toLaneId: activeLaneId,
+        actorType: "agent",
+        approvals,
+        unresolvedBlockerIds,
+      });
+      if (!evalResult.allowed) {
+        continue;
+      }
+
+      const updatedRows = await this.db
+        .update(boardCards)
+        .set({
+          column: activeLaneId,
+          claimedBy: params.agentName,
+          claimedAt: now,
+          leaseExpiresAt,
+          agentStatus: "working",
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(boardCards.id, candidate.id),
+            eq(boardCards.boardId, params.boardId),
+            isNull(boardCards.deletedAt),
+            inArray(boardCards.column, claimableLaneIds),
+            eq(boardCards.blocked, false),
+            or(
+              isNull(boardCards.claimedBy),
+              isNull(boardCards.leaseExpiresAt),
+              lt(boardCards.leaseExpiresAt, now),
+              eq(boardCards.claimedBy, params.agentName),
+            ),
+          ),
+        )
+        .returning();
+
+      const claimed = updatedRows[0];
+      if (claimed !== undefined) {
+        await this.logCardEvent({
+          cardId: claimed.id,
+          actorType: "agent",
+          actorName: params.agentName,
+          kind: "claimed",
+          body: `Claimed next card with ${leaseSeconds}s lease`,
+          createdAt: now,
+        });
+
+        await this.touchBoard(params.boardId, now);
+
+        return { card: mapBoardCardRow(claimed, await this.getCardAttachmentCount(claimed.id)) };
+      }
     }
 
-    await this.logCardEvent({
-      cardId: claimed.id,
-      actorType: "agent",
-      actorName: params.agentName,
-      kind: "claimed",
-      body: `Claimed next card with ${leaseSeconds}s lease`,
-      createdAt: now,
-    });
-
-    await this.touchBoard(params.boardId, now);
-
-    return { card: mapBoardCardRow(claimed, await this.getCardAttachmentCount(claimed.id)) };
+    return { card: null };
   }
 
   async heartbeatCard(params: HeartbeatCardParams): Promise<BoardCard> {
@@ -1241,10 +1862,12 @@ export class BoardService {
   }
 
   async releaseCard(params: ReleaseCardParams): Promise<BoardCard> {
+    const boardRow = await this.getActiveBoardRow(params.workspaceId, params.boardId);
+    const workflow = resolveBoardWorkflow(boardRow.workflowConfig);
     const existing = await this.getBoardCardRow(params.workspaceId, params.boardId, params.cardId);
     const now = new Date();
     const shouldRequeue = params.requeue ?? true;
-    const nextColumn: BoardColumn = shouldRequeue ? "ready" : existing.column;
+    const nextColumn: BoardColumn = shouldRequeue ? workflow.defaults.queueLaneId : existing.column;
 
     const [updated] = await this.db
       .update(boardCards)
@@ -1284,7 +1907,41 @@ export class BoardService {
   }
 
   async requestInput(params: RequestInputParams): Promise<BoardCard> {
+    const boardRow = await this.getActiveBoardRow(params.workspaceId, params.boardId);
+    const workflow = resolveBoardWorkflow(boardRow.workflowConfig);
+    const inputLaneId = workflow.defaults.inputRequiredLaneId;
+    if (inputLaneId === null) {
+      throw badRequest("This board's workflow does not configure an input-required lane");
+    }
+
     const existing = await this.getBoardCardRow(params.workspaceId, params.boardId, params.cardId);
+    if (existing.column !== inputLaneId) {
+      const [approvals, unresolvedBlockerIds] = await Promise.all([
+        this.getCardApprovals(existing.id),
+        this.getUnresolvedBlockerIds(params.boardId, existing.blockedByCardIds ?? [], workflow),
+      ]);
+      const evalResult = evaluateTransitionPolicy({
+        workflow,
+        card: {
+          id: existing.id,
+          column: existing.column,
+          revision: existing.revision ?? 1,
+          blocked: existing.blocked,
+          blockedByCardIds: existing.blockedByCardIds ?? [],
+          linkedArtifactIds: existing.linkedArtifactIds ?? [],
+          externalLinks: existing.externalLinks ?? [],
+          workflowEvidence: existing.workflowEvidence ?? null,
+        },
+        toLaneId: inputLaneId,
+        actorType: "agent",
+        approvals,
+        unresolvedBlockerIds,
+      });
+      if (!evalResult.allowed) {
+        this.throwTransitionDenied(existing.column, inputLaneId, evalResult, workflow);
+      }
+    }
+
     const now = new Date();
 
     const inputRequest: CardInputRequest = {
@@ -1296,7 +1953,7 @@ export class BoardService {
     const [updated] = await this.db
       .update(boardCards)
       .set({
-        column: "needs_input",
+        column: inputLaneId,
         agentStatus: "waiting_input",
         leaseExpiresAt: null,
         inputRequest,
@@ -1330,9 +1987,41 @@ export class BoardService {
   }
 
   async answerInput(params: AnswerInputParams): Promise<BoardCard> {
+    const boardRow = await this.getActiveBoardRow(params.workspaceId, params.boardId);
+    const workflow = resolveBoardWorkflow(boardRow.workflowConfig);
     const existing = await this.getBoardCardRow(params.workspaceId, params.boardId, params.cardId);
     if (existing.inputRequest === null) {
       throw badRequest(`Card "${params.cardId}" does not have an active input request`);
+    }
+
+    const actorType: CardActorType = params.actorType ?? "human";
+    const requeueColumn = params.requeueColumn ?? workflow.defaults.queueLaneId;
+
+    if (existing.column !== requeueColumn) {
+      const [approvals, unresolvedBlockerIds] = await Promise.all([
+        this.getCardApprovals(existing.id),
+        this.getUnresolvedBlockerIds(params.boardId, existing.blockedByCardIds ?? [], workflow),
+      ]);
+      const evalResult = evaluateTransitionPolicy({
+        workflow,
+        card: {
+          id: existing.id,
+          column: existing.column,
+          revision: existing.revision ?? 1,
+          blocked: existing.blocked,
+          blockedByCardIds: existing.blockedByCardIds ?? [],
+          linkedArtifactIds: existing.linkedArtifactIds ?? [],
+          externalLinks: existing.externalLinks ?? [],
+          workflowEvidence: existing.workflowEvidence ?? null,
+        },
+        toLaneId: requeueColumn,
+        actorType,
+        approvals,
+        unresolvedBlockerIds,
+      });
+      if (!evalResult.allowed) {
+        this.throwTransitionDenied(existing.column, requeueColumn, evalResult, workflow);
+      }
     }
 
     const now = new Date();
@@ -1345,7 +2034,7 @@ export class BoardService {
     };
 
     const updates: Partial<typeof boardCards.$inferInsert> = {
-      column: params.requeueColumn ?? "ready",
+      column: requeueColumn,
       agentStatus: "idle",
       leaseExpiresAt: null,
       inputRequest: updatedInputRequest,
@@ -1375,7 +2064,7 @@ export class BoardService {
 
     await this.logCardEvent({
       cardId: updated.id,
-      actorType: "human",
+      actorType,
       actorName: answeredBy,
       kind: "input_answered",
       body: params.answer,
@@ -1388,6 +2077,13 @@ export class BoardService {
   }
 
   async submitReview(params: SubmitReviewParams): Promise<BoardCard> {
+    const boardRow = await this.getActiveBoardRow(params.workspaceId, params.boardId);
+    const workflow = resolveBoardWorkflow(boardRow.workflowConfig);
+    const reviewLaneId = workflow.defaults.reviewLaneId;
+    if (reviewLaneId === null) {
+      throw badRequest("This board's workflow does not configure a review lane");
+    }
+
     const existing = await this.getBoardCardRow(params.workspaceId, params.boardId, params.cardId);
     const now = new Date();
 
@@ -1401,14 +2097,56 @@ export class BoardService {
         ? mergeExternalLinks(existing.externalLinks ?? [], params.externalLinks)
         : (existing.externalLinks ?? []);
 
+    const nextEvidence = mergeWorkflowEvidence(
+      existing.workflowEvidence ?? null,
+      params.workflowEvidence,
+    );
+
+    const deliverablesChanged =
+      JSON.stringify(linkedArtifactIds) !== JSON.stringify(existing.linkedArtifactIds ?? []) ||
+      JSON.stringify(externalLinks) !== JSON.stringify(existing.externalLinks ?? []) ||
+      (existing.workflowEvidence?.commitSha ?? null) !== (nextEvidence?.commitSha ?? null);
+    const nextRevision = deliverablesChanged
+      ? (existing.revision ?? 1) + 1
+      : (existing.revision ?? 1);
+
+    if (existing.column !== reviewLaneId) {
+      const [approvals, unresolvedBlockerIds] = await Promise.all([
+        this.getCardApprovals(existing.id),
+        this.getUnresolvedBlockerIds(params.boardId, existing.blockedByCardIds ?? [], workflow),
+      ]);
+      const evalResult = evaluateTransitionPolicy({
+        workflow,
+        card: {
+          id: existing.id,
+          column: existing.column,
+          revision: nextRevision,
+          blocked: existing.blocked,
+          blockedByCardIds: existing.blockedByCardIds ?? [],
+          linkedArtifactIds,
+          externalLinks,
+          workflowEvidence: nextEvidence,
+        },
+        toLaneId: reviewLaneId,
+        actorType: "agent",
+        approvals,
+        unresolvedBlockerIds,
+      });
+      if (!evalResult.allowed) {
+        this.throwTransitionDenied(existing.column, reviewLaneId, evalResult, workflow);
+      }
+    }
+
     const [updated] = await this.db
       .update(boardCards)
       .set({
-        column: "in_review",
+        column: reviewLaneId,
         agentStatus: "idle",
         leaseExpiresAt: null,
         linkedArtifactIds,
         externalLinks,
+        workflowEvidence: nextEvidence,
+        revision: nextRevision,
         updatedAt: now,
       })
       .where(
@@ -1424,10 +2162,21 @@ export class BoardService {
       throw notFound(`Card "${params.cardId}" not found on board "${params.boardId}"`);
     }
 
+    const submitterName = params.agentName ?? existing.claimedBy ?? "agent";
+    if (deliverablesChanged) {
+      await this.invalidateActiveCardApprovals({
+        cardId: updated.id,
+        actorType: "agent",
+        actorName: submitterName,
+        reason: "New deliverables or commit submitted for review",
+        now,
+      });
+    }
+
     await this.logCardEvent({
       cardId: updated.id,
       actorType: "agent",
-      actorName: params.agentName ?? existing.claimedBy ?? "agent",
+      actorName: submitterName,
       kind: "review_submitted",
       body: params.summary,
       createdAt: now,
@@ -1439,11 +2188,44 @@ export class BoardService {
   }
 
   async reviewDecision(params: ReviewDecisionParams): Promise<BoardCard> {
-    await this.getBoardCardRow(params.workspaceId, params.boardId, params.cardId);
+    const boardRow = await this.getActiveBoardRow(params.workspaceId, params.boardId);
+    const workflow = resolveBoardWorkflow(boardRow.workflowConfig);
+    const existing = await this.getBoardCardRow(params.workspaceId, params.boardId, params.cardId);
     const now = new Date();
+    const actorType: CardActorType = params.actorType ?? "human";
 
-    const nextColumn: BoardColumn = params.decision === "approve" ? "done" : "ready";
+    const nextColumn: BoardColumn =
+      params.decision === "approve"
+        ? workflow.defaults.approveTargetLaneId
+        : workflow.defaults.changesRequestedLaneId;
     const reviewerName = params.reviewerName ?? "human";
+
+    if (existing.column !== nextColumn) {
+      const [approvals, unresolvedBlockerIds] = await Promise.all([
+        this.getCardApprovals(existing.id),
+        this.getUnresolvedBlockerIds(params.boardId, existing.blockedByCardIds ?? [], workflow),
+      ]);
+      const evalResult = evaluateTransitionPolicy({
+        workflow,
+        card: {
+          id: existing.id,
+          column: existing.column,
+          revision: existing.revision ?? 1,
+          blocked: existing.blocked,
+          blockedByCardIds: existing.blockedByCardIds ?? [],
+          linkedArtifactIds: existing.linkedArtifactIds ?? [],
+          externalLinks: existing.externalLinks ?? [],
+          workflowEvidence: existing.workflowEvidence ?? null,
+        },
+        toLaneId: nextColumn,
+        actorType,
+        approvals,
+        unresolvedBlockerIds,
+      });
+      if (!evalResult.allowed) {
+        this.throwTransitionDenied(existing.column, nextColumn, evalResult, workflow);
+      }
+    }
 
     const [updated] = await this.db
       .update(boardCards)
@@ -1466,6 +2248,28 @@ export class BoardService {
       throw notFound(`Card "${params.cardId}" not found on board "${params.boardId}"`);
     }
 
+    // Record an auditable approval when a human approves via review-decision
+    if (params.decision === "approve" && actorType === "human") {
+      await this.db.insert(boardCardApprovals).values({
+        id: createBoardCardApprovalId(),
+        boardId: params.boardId,
+        cardId: updated.id,
+        fromLaneId: existing.column,
+        toLaneId: nextColumn,
+        scope: "transition",
+        decision: "approved",
+        approverType: "human",
+        approverId: params.reviewerId ?? null,
+        approverName: reviewerName,
+        cardRevision: existing.revision ?? 1,
+        commitSha: existing.workflowEvidence?.commitSha ?? null,
+        evidence: existing.workflowEvidence ?? null,
+        stale: false,
+        staleReason: null,
+        createdAt: now,
+      });
+    }
+
     const body =
       params.feedback !== undefined && params.feedback.trim().length > 0
         ? `${params.decision}: ${params.feedback.trim()}`
@@ -1473,7 +2277,7 @@ export class BoardService {
 
     await this.logCardEvent({
       cardId: updated.id,
-      actorType: "human",
+      actorType,
       actorName: reviewerName,
       kind: "review_decision",
       body,
@@ -1483,6 +2287,110 @@ export class BoardService {
     await this.touchBoard(params.boardId, now);
 
     return mapBoardCardRow(updated, await this.getCardAttachmentCount(updated.id));
+  }
+
+  async listCardApprovals(
+    workspaceId: string,
+    boardId: string,
+    cardId: string,
+  ): Promise<BoardCardApproval[]> {
+    await this.getBoardCardRow(workspaceId, boardId, cardId);
+    return this.getCardApprovals(cardId);
+  }
+
+  async grantCardApproval(params: GrantCardApprovalParams): Promise<BoardCardApproval> {
+    const boardRow = await this.getActiveBoardRow(params.workspaceId, params.boardId);
+    const workflow = resolveBoardWorkflow(boardRow.workflowConfig);
+    if (getWorkflowLane(workflow, params.toLaneId) === undefined) {
+      throw validationError(
+        `Target lane "${params.toLaneId}" does not exist on this board. Valid lanes: ${workflow.lanes.map((l) => l.id).join(", ")}.`,
+        { toLaneId: params.toLaneId },
+      );
+    }
+
+    const card = await this.getBoardCardRow(params.workspaceId, params.boardId, params.cardId);
+    const now = new Date();
+    const id = createBoardCardApprovalId();
+    const commitSha = params.commitSha ?? card.workflowEvidence?.commitSha ?? null;
+    const evidence = params.evidence ?? card.workflowEvidence ?? null;
+
+    const [row] = await this.db
+      .insert(boardCardApprovals)
+      .values({
+        id,
+        boardId: params.boardId,
+        cardId: card.id,
+        fromLaneId: card.column,
+        toLaneId: params.toLaneId,
+        scope: params.scope,
+        decision: params.decision,
+        approverType: "human",
+        approverId: params.approverId,
+        approverName: params.approverName,
+        cardRevision: card.revision ?? 1,
+        commitSha,
+        evidence,
+        stale: false,
+        staleReason: null,
+        createdAt: now,
+      })
+      .returning();
+
+    if (row === undefined) {
+      throw new Error("Failed to insert board card approval");
+    }
+
+    const shaNote = commitSha !== null ? ` [commit ${commitSha.slice(0, 8)}]` : "";
+    const extraNote = params.note ? ` — ${params.note}` : "";
+    await this.logCardEvent({
+      cardId: card.id,
+      actorType: "human",
+      actorName: params.approverName,
+      kind: "approval_granted",
+      body: `${params.decision} (${params.scope}) for ${card.column} -> ${params.toLaneId} (rev ${card.revision ?? 1}${shaNote})${extraNote}`,
+      createdAt: now,
+    });
+
+    await this.touchBoard(params.boardId, now);
+    return mapBoardCardApprovalRow(row);
+  }
+
+  async revokeCardApproval(params: RevokeCardApprovalParams): Promise<BoardCardApproval> {
+    await this.getBoardCardRow(params.workspaceId, params.boardId, params.cardId);
+    const now = new Date();
+    const reason = params.reason ?? "Revoked by reviewer";
+
+    const [updated] = await this.db
+      .update(boardCardApprovals)
+      .set({
+        decision: "revoked",
+        stale: true,
+        staleReason: reason,
+      })
+      .where(
+        and(
+          eq(boardCardApprovals.id, params.approvalId),
+          eq(boardCardApprovals.boardId, params.boardId),
+          eq(boardCardApprovals.cardId, params.cardId),
+        ),
+      )
+      .returning();
+
+    if (updated === undefined) {
+      throw notFound(`Approval "${params.approvalId}" not found on card "${params.cardId}"`);
+    }
+
+    await this.logCardEvent({
+      cardId: params.cardId,
+      actorType: "human",
+      actorName: params.actorName,
+      kind: "approval_revoked",
+      body: `Revoked approval ${params.approvalId} (${updated.fromLaneId} -> ${updated.toLaneId}): ${reason}`,
+      createdAt: now,
+    });
+
+    await this.touchBoard(params.boardId, now);
+    return mapBoardCardApprovalRow(updated);
   }
 
   async addComment(params: AddCardCommentParams): Promise<BoardCardEvent> {
@@ -1516,6 +2424,7 @@ export class BoardService {
 
   async syncBoardFromSpec(params: SyncBoardFromSpecParams): Promise<SyncBoardFromSpecResponse> {
     const board = await this.getActiveBoardRow(params.workspaceId, params.boardId);
+    const workflow = resolveBoardWorkflow(board.workflowConfig);
     const specArtifactId = params.specArtifactId ?? board.specArtifactId;
 
     if (specArtifactId === null) {
@@ -1601,7 +2510,7 @@ export class BoardService {
           : typeof phase.description === "string"
             ? phase.description
             : null;
-      const mappedColumn = mapSpecPhaseStatusToColumn(phase.status);
+      const mappedColumn = mapSpecPhaseStatusToColumn(phase.status, workflow);
 
       const phaseLinks: CardExternalLink[] = [];
       if (typeof phase.ticketUrl === "string" && phase.ticketUrl.trim().length > 0) {

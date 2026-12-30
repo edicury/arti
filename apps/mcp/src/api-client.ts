@@ -357,6 +357,7 @@ export class McpApiClient {
   ): Promise<T> {
     const headers: Record<string, string> = {
       Accept: "application/json",
+      "X-Arti-Client": "mcp",
       ...init.headers,
     };
 
@@ -487,6 +488,7 @@ export class McpApiClient {
   ): Promise<string> {
     const headers: Record<string, string> = {
       Accept: "*/*",
+      "X-Arti-Client": "mcp",
     };
 
     if (headers.Authorization === undefined) {
@@ -817,6 +819,7 @@ export class McpApiClient {
   }> {
     const headers: Record<string, string> = {
       Accept: "*/*",
+      "X-Arti-Client": "mcp",
     };
     const authorization = this.resolveAuthorizationHeader();
     if (authorization !== undefined) {
@@ -878,6 +881,7 @@ export class McpApiClient {
 
     const headers: Record<string, string> = {
       Accept: "application/json",
+      "X-Arti-Client": "mcp",
     };
     const authorization = this.resolveAuthorizationHeader();
     if (authorization !== undefined) {
@@ -1177,6 +1181,7 @@ export class McpApiClient {
 
     const headers: Record<string, string> = {
       Accept: "application/zip",
+      "X-Arti-Client": "mcp",
     };
     const authorization = this.resolveAuthorizationHeader();
     if (authorization !== undefined) {
@@ -1236,6 +1241,7 @@ export class McpApiClient {
     const headers: Record<string, string> = {
       Accept: "application/json",
       "Content-Type": "application/zip",
+      "X-Arti-Client": "mcp",
     };
 
     if (options.targetApiKey !== undefined && options.targetApiKey.trim().length > 0) {

@@ -28,7 +28,7 @@ Run a recurring watch loop (default: **every 5 minutes**) that monitors Arti Boa
 Before interviewing the user, silently inspect the active Arti workspace so your questions show real options instead of placeholders:
 
 1. Call `list_folders()` to list available workspace folders/projects.
-2. Call `list_boards()` to list boards, their `folderId`, current `ready` / `in_progress` / `needs_input` counts, and Studio URLs (`/b/:boardId`).
+2. Call `list_boards()` to list boards, their `folderId`, dynamic per-lane counts (`cardCounts`), `needsInputCount`, `workflow` preset/lanes, and Studio URLs (`/b/:boardId`).
 3. Check whether `HERDR_ENV=1` is set in the environment so you know whether **Herdr session dispatch** is available alongside in-session subagents.
 
 ## 2. Onboarding Interview (Run Once Before Starting the Loop)
@@ -83,28 +83,29 @@ On each tick, execute these steps in order:
 
 ### Step A — Reconcile, Read Card Content in Full & Steer Tracked Cards
 
-Maintain a per-card snapshot of last-seen state (`updatedAt`, `column`, `blocked`, `description`, `inputRequest`, `linkedArtifactIds`, `attachments`, `externalLinks`, and latest `events`).
+Maintain a per-card snapshot of last-seen state (`updatedAt`, `column`, `revision`, `blocked`, `description`, `inputRequest`, `workflowEvidence`, `approvals`, `availableTransitions`, `linkedArtifactIds`, `attachments`, `externalLinks`, and latest `events`).
 
-On every tick, call `get_card({ boardId, cardId })` to **read in full** every card autopilot is tracking — all **in-flight (`in_progress`)** cards, parked **`needs_input`** cards, and recently submitted **`in_review`** cards:
+On every tick, call `get_card({ boardId, cardId })` to **read in full** every card autopilot is tracking — all **active** (e.g. `in_progress`), parked **`input_required`** (e.g. `needs_input`), **`review`**, **`merge_ready`**, and **`deployment`** cards:
 
-1. **Detect new content or state changes:** Compare the full card payload against the last-seen snapshot. Look for edits to `description`, new `events`/comments, new `attachments` (inspect with `get_card_attachment`), newly linked `linkedArtifactIds` (inspect with `get_artifact`), new `externalLinks`, a new `inputRequest.answer`, `blocked` flags, or `column` moves.
+1. **Detect new content or state changes:** Compare the full card payload against the last-seen snapshot. Look for edits to `description`, new `events`/comments, new `attachments` (inspect with `get_card_attachment`), newly linked `linkedArtifactIds` (inspect with `get_artifact`), new `externalLinks`, a new `inputRequest.answer`, new or invalidated `approvals`, changes in `availableTransitions`, `blocked` flags, or `column` moves.
 2. **Decide & act on what appeared:**
-   - **Steer active worker:** If the card is still `in_progress` and new instructions, scope changes, attachments, or specs appeared, read them in full and immediately steer the running worker — via `send_message` (in-session subagent) or `herdr agent prompt <worker-name> "<update>"` without `--wait` (Herdr session) — so it adjusts course before finishing.
-   - **Stop / release:** If the human moved an `in_progress` card to `backlog` or `done`, or marked `blocked: true`, stop the worker (`manage_subagents` or `herdr agent send-keys <worker-name> esc` / `ctrl+c`), avoid pushing unrequested work, and release the lease if still held.
-   - **Resume to finish work:** If a `needs_input` card gained a human `inputRequest.answer` or clarifying edits/attachments, or an `in_review` card gained review feedback / moved back to `ready` or `in_progress`, read it in full to verify it has enough context to finish — then resume the existing worker (`send_message` or `herdr agent prompt <worker-name> "<update>"`) or re-claim and dispatch a fresh worker with the complete updated content.
-   - **Ask follow-up if still unclear:** If new content is incomplete or conflicts with the Autopilot Policy, call `request_input` with concise `choice`/`approval` options instead of guessing.
+   - **Steer active worker:** If the card is still in an active lane and new instructions, scope changes, attachments, or specs appeared, read them in full and immediately steer the running worker — via `send_message` (in-session subagent) or `herdr agent prompt <worker-name> "<update>"` without `--wait` (Herdr session) — so it adjusts course before finishing.
+   - **Stop / release:** If the human moved an active card to a `backlog` or `terminal` lane, or marked `blocked: true`, stop the worker (`manage_subagents` or `herdr agent send-keys <worker-name> esc` / `ctrl+c`), avoid pushing unrequested work, and release the lease if still held.
+   - **Resume to finish work:** If an `input_required` card gained a human `inputRequest.answer` or clarifying edits/attachments, or a `review` card gained review feedback / moved back to a claimable queue or active lane, read it in full to verify it has enough context to finish — then resume the existing worker (`send_message` or `herdr agent prompt <worker-name> "<update>"`) or re-claim and dispatch a fresh worker with the complete updated content.
+   - **Gated operational progression (`merge_ready` / `deployment`):** Never assume every board stops at `in_review` or allows auto-merge/deploy. Inspect both `board.workflow.operationalPolicy` (from `get_board`) and `availableTransitions` / `approvals` (from `get_card`). Only allow a worker to execute a real merge or deploy when permitted by **both** the user's Autopilot Policy **and** the board's `operationalPolicy` (with active non-stale approval and green required checks), and only if no task-level restriction forbids it. Record real `workflowEvidence` (`commitSha`, `ciStatus`, `reviewStatus`, `prUrl`, `deploymentUrl`, `deploymentEnvironment`, `deploymentSha`) on `update_card` / `submit_for_review`.
+   - **Ask follow-up if still unclear:** If new content is incomplete, a required transition is `human_only` / unapproved, or a card conflicts with the Autopilot Policy, call `request_input` with concise `choice`/`approval` options instead of guessing.
 3. **Reconcile finished & long-running workers:**
    - For **Herdr sessions**, inspect live state with `herdr agent get <worker-name>` (`idle` / `working` / `blocked` / `done` / `unknown`) and `herdr agent read <worker-name> --source recent-unwrapped --lines 120` when settled or `blocked`.
    - For any worker that **finished**, verify the card transitioned cleanly to `in_review` or `needs_input`. If it exited/failed without updating the card, release the lease (`update_card({ boardId, cardId, release: true, agentName, progressNote: "Worker exited before completion" })`) and report the failure.
    - For any worker **still running** whose lease is older than ~10 minutes, send a coordinator heartbeat (`update_card({ boardId, cardId, heartbeat: true, agentName, leaseSeconds: 900 })`) so the lease never expires mid-task.
 4. Update the stored snapshot for each inspected card.
 
-### Step B — Discover Eligible Ready Cards
+### Step B — Discover Eligible Claimable Cards
 
 1. Determine target boards:
    - If watching **all** or a **folder**, call `list_boards({ folderId? })` so newly created boards in scope are automatically picked up.
-   - Filter to boards with `ready > 0` (or check configured board IDs directly).
-2. For each candidate board, call `get_board({ boardId, column: "ready", includeDescriptions: false })`.
+   - Check each board's `workflow` (from `list_boards` or `get_board`) to identify its **claimable** queue lane(s) (`lane.claimable === true`, defaulting to `workflow.defaults.queueLaneId` / `"ready"`), rather than assuming only a hardcoded `"ready"` column.
+2. For each candidate board with cards in a claimable lane, call `get_board({ boardId, column: "<claimableLaneId>", includeDescriptions: false })` and read `board.workflow` (lanes, transitions, `operationalPolicy`).
 3. Filter cards:
    - Exclude cards with `blocked === true` or unresolved `blockedByCardIds`.
    - Exclude cards already claimed by an active subagent.
@@ -161,29 +162,30 @@ You are an Arti Board Worker executing a single claimed card.
 ### Card Specification
 <full card description + relevant externalLinks>
 
-### Autopilot Policy (Strict)
+### Autopilot & Board Workflow Policy (Strict)
 - Auto-commit: `<yes | ask | no>`
 - Auto-push: `<yes | ask | no>`
 - Auto-PR: `<yes | draft | no>`
-- Auto-deploy: `<no | exact approved command>`
+- Auto-merge / Auto-deploy: `<no | exact approved command — must ALSO be permitted by board.workflow.operationalPolicy and task-level restrictions>`
+- Board workflow summary: `<presetId, relevant lanes/roles, operationalPolicy.merge.mode, operationalPolicy.deploy.mode>`
 - Required verification: `<commands or auto-detect typecheck/lint/test/build>`
 
 ### Required Lifecycle
-1. Read the full card content, linked artifacts (`get_artifact`), attachments (`get_card_attachment`), and recent card events before making edits.
-2. Honor any mid-flight steering messages from the coordinator if the human updates the card while you are working.
+1. Read the full card content (`get_card`), including `revision`, `workflowEvidence`, `approvals`, `availableTransitions`, linked artifacts (`get_artifact`), attachments (`get_card_attachment`), and recent card events before making edits.
+2. Honor task-level restrictions (e.g., design-only cards or "do not merge/deploy") and any mid-flight steering messages from the coordinator if the human updates the card while you are working.
 3. Renew lease via `update_card({ boardId, cardId, heartbeat: true, agentName, leaseSeconds: 900, progressNote })` during long work.
-4. **If blocked** on missing requirements, risky changes, or an action not permitted by the Autopilot Policy, call `request_input({ boardId, cardId, question, kind: "choice" | "approval", options, actorName: agentName })` and stop immediately — do not guess or exceed policy.
+4. **If blocked** on missing requirements, risky changes, a `human_only` / unapproved transition, or an action not permitted by the Autopilot Policy or `board.workflow.operationalPolicy`, call `request_input({ boardId, cardId, question, kind: "choice" | "approval", options, actorName: agentName })` and stop immediately — do not guess or exceed policy.
 5. Run all required verification checks and confirm they pass.
-6. Follow the git/PR/deploy flags in Autopilot Policy exactly.
-7. Call `submit_for_review({ boardId, cardId, summary, linkedArtifactIds, externalLinks, actorName: agentName })`.
+6. Follow the git/PR/merge/deploy flags in Autopilot Policy and `board.workflow.operationalPolicy` exactly. Never treat a lane move as proof that a merge or deploy succeeded.
+7. Call `submit_for_review({ boardId, cardId, summary, linkedArtifactIds, externalLinks, workflowEvidence, actorName: agentName })` with real observed `workflowEvidence` (`commitSha`, `ciStatus`, `reviewStatus`, `prUrl`, and deployment fields when applicable).
 8. If you must abort due to an unrecoverable error, release the card cleanly via `update_card({ boardId, cardId, release: true, agentName, progressNote })`.
-9. Report back concisely: status (`in_review` | `needs_input` | `released`), verification results, branch/PR link, and any follow-ups.
+9. Report back concisely: status (target lane, e.g., `in_review` | `needs_input` | `released`), verification results, branch/PR link, recorded `workflowEvidence`, and any follow-ups.
 ```
 
 ## 6. Stopping & Guardrails
 
 - **Stopping cleanly:** When the user asks to stop, cancel the recurring schedule/loop first, report any still-running subagents (ask whether to let them finish or abort and release their leases), and confirm the loop is stopped.
-- **Never exceed granted autonomy:** Never commit, push, open PRs, merge, or deploy unless explicitly permitted in the Autopilot Policy. If a card requests an unapproved action (e.g., production deploy), call `request_input` with `kind: "approval"`.
-- **Never move cards straight to `done`:** Subagents submit to `in_review`; humans approve `in_review` → `done` (unless the user explicitly authorized auto-merge + `done`).
-- **Never fabricate verification or links:** Only include test results, commit SHAs, PR URLs, and artifact IDs actually produced in the run.
-- **Respect `board-worker` etiquette:** Always claim atomically, renew leases, check `inputRequest.answer` first, and release cleanly on abort.
+- **Never exceed granted autonomy:** Never commit, push, open PRs, merge, or deploy unless explicitly permitted by **both** the Autopilot Policy **and** `board.workflow.operationalPolicy`, and never violate task-level restrictions (e.g., design-only cards). If a card requests an unapproved action (e.g., production deploy or `human_only` transition), call `request_input` with `kind: "approval"`.
+- **Lane moves do not prove operational actions:** Moving a card into `deploying` or `done` does not execute or verify a real merge/deploy. Only transition operational lanes after the real action succeeds and real `workflowEvidence` is recorded.
+- **Never fabricate verification or evidence:** Only include test results, commit SHAs, CI/review statuses, deployment URLs/SHAs, PR URLs, and artifact IDs actually observed in the run.
+- **Respect `board-worker` etiquette:** Always discover `board.workflow` and `availableTransitions`, claim atomically, renew leases, check `inputRequest.answer` first, and release cleanly on abort.

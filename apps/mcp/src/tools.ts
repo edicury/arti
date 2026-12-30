@@ -10,8 +10,11 @@ import {
   attachmentIdSchema,
   BOARD_ATTACHMENT_IMAGE_MIME_TYPES,
   type BoardCard,
+  type BoardCardApproval,
   type BoardCardAttachment,
   type BoardCardEvent,
+  type BoardColumnCounts,
+  type BoardWorkflowConfig,
   backupConflictPolicySchema,
   backupVersionModeSchema,
   boardCardAttachmentMimeTypeSchema,
@@ -22,10 +25,13 @@ import {
   buildMcpAppOnlyToolMeta,
   buildMcpAppResourceMeta,
   buildMcpAppToolMeta,
+  type CardTransitionOption,
+  type CardWorkflowEvidence,
   cardAgentStatusSchema,
   cardExternalLinkSchema,
   cardInputKindSchema,
   cardPrioritySchema,
+  cardWorkflowEvidenceSchema,
   customSlugSchema,
   detectLayoutWarnings,
   type FolderTreeNode,
@@ -46,6 +52,7 @@ import {
   vfsPathSchema,
   viewportPresetSchema,
   visibilitySchema,
+  workflowPresetIdSchema,
 } from "@arti/shared";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -258,6 +265,112 @@ function decodeBoundedAttachmentBase64(
   return { ok: true, bytes: decoded };
 }
 
+function formatWorkflowEvidenceSummary(evidence: CardWorkflowEvidence): string | null {
+  const parts: string[] = [];
+  if (typeof evidence.commitSha === "string" && evidence.commitSha.length > 0) {
+    parts.push(`commitSha=${evidence.commitSha}`);
+  }
+  if (evidence.ciStatus !== undefined) {
+    parts.push(`ciStatus=${evidence.ciStatus}`);
+  }
+  if (typeof evidence.ciUrl === "string" && evidence.ciUrl.length > 0) {
+    parts.push(`ciUrl=${evidence.ciUrl}`);
+  }
+  if (evidence.reviewStatus !== undefined) {
+    parts.push(`reviewStatus=${evidence.reviewStatus}`);
+  }
+  if (typeof evidence.prUrl === "string" && evidence.prUrl.length > 0) {
+    parts.push(`prUrl=${evidence.prUrl}`);
+  }
+  if (
+    typeof evidence.deploymentEnvironment === "string" &&
+    evidence.deploymentEnvironment.length > 0
+  ) {
+    parts.push(`deploymentEnvironment=${evidence.deploymentEnvironment}`);
+  }
+  if (typeof evidence.deploymentUrl === "string" && evidence.deploymentUrl.length > 0) {
+    parts.push(`deploymentUrl=${evidence.deploymentUrl}`);
+  }
+  if (typeof evidence.deploymentSha === "string" && evidence.deploymentSha.length > 0) {
+    parts.push(`deploymentSha=${evidence.deploymentSha}`);
+  }
+  if (typeof evidence.notes === "string" && evidence.notes.trim().length > 0) {
+    parts.push(`notes=${evidence.notes.trim()}`);
+  }
+  return parts.length > 0 ? parts.join(", ") : null;
+}
+
+function formatBoardLaneCounts(counts: BoardColumnCounts, workflow?: BoardWorkflowConfig): string {
+  if (workflow !== undefined && Array.isArray(workflow.lanes) && workflow.lanes.length > 0) {
+    return workflow.lanes.map((lane) => `${lane.id}=${counts[lane.id] ?? 0}`).join(", ");
+  }
+  return Object.entries(counts)
+    .map(([laneId, count]) => `${laneId}=${count}`)
+    .join(", ");
+}
+
+function formatWorkflowSummaryLines(workflow: BoardWorkflowConfig): string[] {
+  const lines: string[] = [
+    `Workflow: preset=${workflow.presetId ?? "custom"} (v${workflow.version})`,
+    `Lanes (${workflow.lanes.length}):`,
+    ...workflow.lanes.map(
+      (lane) =>
+        `- ${lane.id} ("${lane.label}") [role: ${lane.role}${lane.claimable === true ? ", claimable" : ""}]`,
+    ),
+    `Transitions (${workflow.transitions.length}):`,
+    ...workflow.transitions.map((rule) => {
+      const attrs = [`actor: ${rule.actorPolicy}`];
+      if (rule.requiresApproval) attrs.push("requiresApproval");
+      if (rule.requiredChecks.length > 0) attrs.push(`checks: ${rule.requiredChecks.join(",")}`);
+      if (rule.operationalAction !== "none") attrs.push(`action: ${rule.operationalAction}`);
+      return `- ${rule.from} -> ${rule.to} [${attrs.join(", ")}]`;
+    }),
+  ];
+
+  const op = workflow.operationalPolicy;
+  lines.push("Operational policy:");
+  lines.push(
+    `- merge: mode=${op.merge.mode}, requireHumanApproval=${op.merge.requireHumanApproval}, requireCiGreen=${op.merge.requireCiGreen}, requireReviewApproval=${op.merge.requireReviewApproval}, requireApprovedCommitMatch=${op.merge.requireApprovedCommitMatch}${op.merge.allowedEnvironments.length > 0 ? `, environments=[${op.merge.allowedEnvironments.join(",")}]` : ""}${op.merge.policyNotes ? ` — ${op.merge.policyNotes}` : ""}`,
+  );
+  lines.push(
+    `- deploy: mode=${op.deploy.mode}, requireHumanApproval=${op.deploy.requireHumanApproval}, requireCiGreen=${op.deploy.requireCiGreen}, requireReviewApproval=${op.deploy.requireReviewApproval}, requireApprovedCommitMatch=${op.deploy.requireApprovedCommitMatch}, requireDeploymentEvidence=${op.deploy.requireDeploymentEvidence}${op.deploy.allowedEnvironments.length > 0 ? `, environments=[${op.deploy.allowedEnvironments.join(",")}]` : ""}${op.deploy.policyNotes ? ` — ${op.deploy.policyNotes}` : ""}`,
+  );
+  lines.push(
+    `- respectTaskLevelRestrictions=${op.respectTaskLevelRestrictions}${op.note ? ` | Note: ${op.note}` : ""}`,
+  );
+
+  return lines;
+}
+
+function formatBoardCardApprovalLine(approval: BoardCardApproval): string {
+  const statusTag = approval.stale ? "STALE" : "ACTIVE";
+  const commitPart = approval.commitSha !== null ? ` (commit ${approval.commitSha})` : "";
+  const stalePart =
+    approval.stale && approval.staleReason !== null && approval.staleReason.length > 0
+      ? ` — stale reason: ${approval.staleReason}`
+      : "";
+  return `- [${statusTag}] ${approval.fromLaneId} -> ${approval.toLaneId} (${approval.scope}: ${approval.decision}) by ${approval.approverName} at rev ${approval.cardRevision}${commitPart}${stalePart}`;
+}
+
+function formatCardTransitionOptionLine(option: CardTransitionOption): string {
+  const attrs = [
+    `actor: ${option.actorPolicy}`,
+    `agentCanAct: ${option.canActAsAgent ? "yes" : "no"}`,
+    `approval: ${option.approvalStatus}`,
+  ];
+  if (option.requiredChecks.length > 0) {
+    attrs.push(`checks: ${option.requiredChecks.join(",")}`);
+  }
+  if (option.operationalAction !== "none") {
+    attrs.push(`action: ${option.operationalAction}`);
+  }
+  const blockedPart =
+    option.agentBlockedReasons.length > 0
+      ? ` | Agent blocked: ${option.agentBlockedReasons.join("; ")}`
+      : "";
+  return `- -> ${option.toLaneId} ("${option.toLaneLabel}") [${attrs.join(", ")}]${blockedPart}`;
+}
+
 function formatBoardCardDetailLines(
   card: BoardCard,
   indent = "",
@@ -292,6 +405,12 @@ function formatBoardCardDetailLines(
     }
     if (card.inputRequest.answer !== undefined) {
       lines.push(`${indent}Input answer: ${card.inputRequest.answer}`);
+    }
+  }
+  if (card.workflowEvidence !== null && card.workflowEvidence !== undefined) {
+    const evidenceSummary = formatWorkflowEvidenceSummary(card.workflowEvidence);
+    if (evidenceSummary !== null) {
+      lines.push(`${indent}Workflow evidence: ${evidenceSummary}`);
     }
   }
   if (
@@ -382,8 +501,53 @@ function formatDiagnostics(diagnostics: readonly ValidateDiagnostic[]): string {
 function formatToolError(error: unknown): ToolResult {
   if (error instanceof McpApiError) {
     const lines: string[] = [`Error (${error.status} ${error.code}): ${error.message}`];
+    const detailsObj =
+      error.details !== null && typeof error.details === "object" && !Array.isArray(error.details)
+        ? (error.details as Record<string, unknown>)
+        : null;
+    const transitionReasons = Array.isArray(detailsObj?.reasons)
+      ? detailsObj.reasons.filter((item): item is string => typeof item === "string")
+      : [];
+    const allowedTransitions = Array.isArray(detailsObj?.allowedTransitions)
+      ? detailsObj.allowedTransitions.filter(
+          (item): item is Record<string, unknown> =>
+            item !== null && typeof item === "object" && !Array.isArray(item),
+        )
+      : [];
+    const hasTransitionErrorDetails =
+      transitionReasons.length > 0 || Array.isArray(detailsObj?.allowedTransitions);
 
-    if (error.status === 401) {
+    if (hasTransitionErrorDetails) {
+      if (transitionReasons.length > 0) {
+        lines.push("Blocked reasons:");
+        for (const reason of transitionReasons) {
+          lines.push(`- ${reason}`);
+        }
+      }
+      if (typeof detailsObj?.approvalStatus === "string") {
+        lines.push(`Approval status: ${detailsObj.approvalStatus}`);
+      }
+      if (Array.isArray(detailsObj?.allowedTransitions)) {
+        if (allowedTransitions.length === 0) {
+          lines.push("Allowed transitions from current lane: none");
+        } else {
+          lines.push("Allowed transitions from current lane:");
+          for (const rule of allowedTransitions) {
+            const to = typeof rule.to === "string" ? rule.to : String(rule.to ?? "?");
+            const actorPolicy = typeof rule.actorPolicy === "string" ? rule.actorPolicy : "unknown";
+            const attrs = [`actor: ${actorPolicy}`];
+            if (rule.requiresApproval === true) attrs.push("requiresApproval");
+            if (Array.isArray(rule.requiredChecks) && rule.requiredChecks.length > 0) {
+              attrs.push(`checks: ${rule.requiredChecks.join(",")}`);
+            }
+            lines.push(`- -> ${to} [${attrs.join(", ")}]`);
+          }
+        }
+      }
+      lines.push(
+        "Action: Inspect availableTransitions via get_card, satisfy required checks/workflowEvidence, or request human approval via request_input.",
+      );
+    } else if (error.status === 401) {
       lines.push("Action: Provide a valid Bearer token or re-authenticate via OAuth 2.1.");
     } else if (error.status === 403) {
       lines.push("Action: Verify your token has the required scope and ownership permissions.");
@@ -1589,7 +1753,8 @@ export function registerArtiToolsAndResources(
                 `Found ${items.length} board(s):`,
                 ...items.map((board) => {
                   const counts = board.cardCounts;
-                  return `- ${board.title} (${board.id}) [ready: ${counts.ready}, in_progress: ${counts.in_progress}, needs_input: ${board.needsInputCount}, in_review: ${counts.in_review}, done: ${counts.done}] — ${board.studioUrl}`;
+                  const laneSummary = formatBoardLaneCounts(counts, board.workflow);
+                  return `- ${board.title} (${board.id}) [${laneSummary} | needs_input: ${board.needsInputCount}] — ${board.studioUrl}`;
                 }),
               ];
 
@@ -1608,12 +1773,13 @@ export function registerArtiToolsAndResources(
     {
       title: MCP_TOOL_ANNOTATIONS.create_board.title,
       description:
-        "Create a new Arti Board (optionally linked to a folder and/or spec artifact to auto-seed phase cards).",
+        "Create a new Arti Board (optionally linked to a folder, spec artifact, or workflow preset such as default, delivery_gated, or agent_autonomous).",
       inputSchema: {
         title: z.string().trim().min(1).max(200),
         description: z.string().max(4000).nullable().optional(),
         folderId: folderIdSchema.nullable().optional(),
         specArtifactId: artifactIdSchema.nullable().optional(),
+        workflowPresetId: workflowPresetIdSchema.optional(),
       },
       annotations: MCP_TOOL_ANNOTATIONS.create_board,
     },
@@ -1624,12 +1790,20 @@ export function registerArtiToolsAndResources(
           ...(args.description !== undefined ? { description: args.description } : {}),
           ...(args.folderId !== undefined ? { folderId: args.folderId } : {}),
           ...(args.specArtifactId !== undefined ? { specArtifactId: args.specArtifactId } : {}),
+          ...(args.workflowPresetId !== undefined
+            ? { workflowPresetId: args.workflowPresetId }
+            : {}),
         });
         const studioUrl = buildBoardUrl(config, board.id);
 
         const lines = [`Created board "${board.title}" (${board.id})`, `Studio URL: ${studioUrl}`];
         if (board.specArtifactId !== null) {
           lines.push(`Linked spec artifact: ${board.specArtifactId}`);
+        }
+        if (board.workflow !== undefined) {
+          lines.push(
+            `Workflow preset: ${board.workflow.presetId ?? "custom"} (${board.workflow.lanes.length} lanes)`,
+          );
         }
 
         return {
@@ -1648,7 +1822,7 @@ export function registerArtiToolsAndResources(
     {
       title: MCP_TOOL_ANNOTATIONS.get_board.title,
       description:
-        "Fetch a board summary and its ordered cards (including inputRequest answers for resuming blocked work), with optional column/agent filters. Pass includeDescriptions: false for compact board scanning.",
+        "Fetch a board summary, its workflow configuration (lanes, transition policies, operational merge/deploy policy), and its ordered cards (including inputRequest answers for resuming blocked work), with optional column/agent filters. Pass includeDescriptions: false for compact board scanning.",
       inputSchema: {
         boardId: boardIdSchema,
         column: boardColumnSchema.optional(),
@@ -1667,12 +1841,14 @@ export function registerArtiToolsAndResources(
         });
         const studioUrl = buildBoardUrl(config, detail.board.id);
         const counts = detail.board.cardCounts;
+        const workflow = detail.board.workflow;
         const includeDescription = args.includeDescriptions !== false;
 
         const lines = [
           `Board "${detail.board.title}" (${detail.board.id})`,
           `Studio URL: ${studioUrl}`,
-          `Counts: backlog=${counts.backlog}, ready=${counts.ready}, in_progress=${counts.in_progress}, needs_input=${detail.board.needsInputCount}, in_review=${counts.in_review}, done=${counts.done}`,
+          `Counts: ${formatBoardLaneCounts(counts, workflow)} (needsInputTotal=${detail.board.needsInputCount})`,
+          ...(workflow !== undefined ? formatWorkflowSummaryLines(workflow) : []),
           ...(detail.cards.length === 0
             ? ["No matching cards."]
             : [
@@ -1685,6 +1861,7 @@ export function registerArtiToolsAndResources(
           content: [{ type: "text", text: lines.join("\n") }],
           structuredContent: {
             board: detail.board,
+            ...(workflow !== undefined ? { workflow } : {}),
             cards: detail.cards,
             studioUrl,
           },
@@ -1698,7 +1875,7 @@ export function registerArtiToolsAndResources(
     {
       title: MCP_TOOL_ANNOTATIONS.get_card.title,
       description:
-        "Fetch full details for a single board card including its complete description, metadata, active attachments with full SHA-256 checksums, and recent activity events.",
+        "Fetch full details for a single board card including its complete description, revision, workflow evidence, active/stale approvals, available workflow transitions, active attachments with full SHA-256 checksums, and recent activity events.",
       inputSchema: {
         boardId: boardIdSchema,
         cardId: boardCardIdSchema,
@@ -1707,22 +1884,34 @@ export function registerArtiToolsAndResources(
     },
     async (args) =>
       runTool(async () => {
-        const [{ card, events }, attachmentsRes] = await Promise.all([
+        const [cardDetail, attachmentsRes] = await Promise.all([
           apiClient.getCard(args.boardId, args.cardId),
           apiClient.listCardAttachments(args.boardId, args.cardId, {
             limit: MAX_BOARD_ATTACHMENTS_PER_CARD,
             offset: 0,
           }),
         ]);
+        const { card, events } = cardDetail;
+        const approvals = cardDetail.approvals ?? [];
+        const availableTransitions = cardDetail.availableTransitions ?? [];
         const studioUrl = buildBoardUrl(config, args.boardId);
         const blockedTag = card.blocked ? " [BLOCKED]" : "";
         const recentEvents = events.slice(-15);
 
         const lines = [
           `Card "${card.title}" (${card.id})${blockedTag}`,
-          `Column: ${card.column} | Priority: ${card.priority} | Status: ${card.agentStatus}${card.claimedBy !== null ? ` | Claimed by: ${card.claimedBy}` : ""}${card.leaseExpiresAt !== null ? ` | Lease expires: ${card.leaseExpiresAt}` : ""}`,
+          `Column: ${card.column} | Priority: ${card.priority} | Revision: ${card.revision ?? 1} | Status: ${card.agentStatus}${card.claimedBy !== null ? ` | Claimed by: ${card.claimedBy}` : ""}${card.leaseExpiresAt !== null ? ` | Lease expires: ${card.leaseExpiresAt}` : ""}`,
           ...(card.progressNote !== null ? [`Progress: ${card.progressNote}`] : []),
           ...formatBoardCardDetailLines(card),
+          ...(approvals.length === 0
+            ? ["Approvals (0): none"]
+            : [`Approvals (${approvals.length}):`, ...approvals.map(formatBoardCardApprovalLine)]),
+          ...(availableTransitions.length === 0
+            ? ["Available transitions (0): none"]
+            : [
+                `Available transitions (${availableTransitions.length}):`,
+                ...availableTransitions.map(formatCardTransitionOptionLine),
+              ]),
           ...(attachmentsRes.attachments.length === 0
             ? ["Attachments (0): none"]
             : [
@@ -1744,6 +1933,8 @@ export function registerArtiToolsAndResources(
             card,
             attachments: attachmentsRes.attachments,
             events,
+            approvals,
+            availableTransitions,
             studioUrl,
           },
         };
@@ -1768,6 +1959,7 @@ export function registerArtiToolsAndResources(
         blocked: z.boolean().optional(),
         blockedReason: z.string().max(500).nullable().optional(),
         blockedByCardIds: z.array(boardCardIdSchema).max(20).optional(),
+        workflowEvidence: cardWorkflowEvidenceSchema.nullable().optional(),
       },
       annotations: MCP_TOOL_ANNOTATIONS.create_card,
     },
@@ -1787,6 +1979,9 @@ export function registerArtiToolsAndResources(
           ...(args.blockedReason !== undefined ? { blockedReason: args.blockedReason } : {}),
           ...(args.blockedByCardIds !== undefined
             ? { blockedByCardIds: args.blockedByCardIds }
+            : {}),
+          ...(args.workflowEvidence !== undefined
+            ? { workflowEvidence: args.workflowEvidence }
             : {}),
           actorType: "agent",
         });
@@ -1832,6 +2027,7 @@ export function registerArtiToolsAndResources(
         blocked: z.boolean().optional(),
         blockedReason: z.string().max(500).nullable().optional(),
         blockedByCardIds: z.array(boardCardIdSchema).max(20).optional(),
+        workflowEvidence: cardWorkflowEvidenceSchema.nullable().optional(),
         heartbeat: z.boolean().optional(),
         release: z.boolean().optional(),
         agentName: z.string().trim().min(1).max(120).optional(),
@@ -1858,7 +2054,8 @@ export function registerArtiToolsAndResources(
           args.externalLinks !== undefined ||
           args.blocked !== undefined ||
           args.blockedReason !== undefined ||
-          args.blockedByCardIds !== undefined;
+          args.blockedByCardIds !== undefined ||
+          args.workflowEvidence !== undefined;
         const hasStatusPatch = args.progressNote !== undefined || args.agentStatus !== undefined;
 
         let card: BoardCard;
@@ -1883,6 +2080,9 @@ export function registerArtiToolsAndResources(
               ...(args.blockedReason !== undefined ? { blockedReason: args.blockedReason } : {}),
               ...(args.blockedByCardIds !== undefined
                 ? { blockedByCardIds: args.blockedByCardIds }
+                : {}),
+              ...(args.workflowEvidence !== undefined
+                ? { workflowEvidence: args.workflowEvidence }
                 : {}),
               actorType: "agent",
               actorName: args.agentName,
@@ -1913,6 +2113,9 @@ export function registerArtiToolsAndResources(
               ...(args.blockedReason !== undefined ? { blockedReason: args.blockedReason } : {}),
               ...(args.blockedByCardIds !== undefined
                 ? { blockedByCardIds: args.blockedByCardIds }
+                : {}),
+              ...(args.workflowEvidence !== undefined
+                ? { workflowEvidence: args.workflowEvidence }
                 : {}),
               actorType: "agent",
               ...(args.agentName !== undefined ? { actorName: args.agentName } : {}),
@@ -1947,6 +2150,9 @@ export function registerArtiToolsAndResources(
             ...(args.blockedReason !== undefined ? { blockedReason: args.blockedReason } : {}),
             ...(args.blockedByCardIds !== undefined
               ? { blockedByCardIds: args.blockedByCardIds }
+              : {}),
+            ...(args.workflowEvidence !== undefined
+              ? { workflowEvidence: args.workflowEvidence }
               : {}),
             actorType: "agent",
             ...(args.agentName !== undefined ? { actorName: args.agentName } : {}),
@@ -2106,6 +2312,7 @@ export function registerArtiToolsAndResources(
         summary: z.string().trim().min(1).max(8000).optional(),
         linkedArtifactIds: z.array(artifactIdSchema).max(64).optional(),
         externalLinks: z.array(cardExternalLinkSchema).max(64).optional(),
+        workflowEvidence: cardWorkflowEvidenceSchema.nullable().optional(),
         actorName: z.string().trim().min(1).max(120).optional(),
       },
       annotations: MCP_TOOL_ANNOTATIONS.submit_for_review,
@@ -2119,6 +2326,9 @@ export function registerArtiToolsAndResources(
             ? { linkedArtifactIds: args.linkedArtifactIds }
             : {}),
           ...(args.externalLinks !== undefined ? { externalLinks: args.externalLinks } : {}),
+          ...(args.workflowEvidence !== undefined
+            ? { workflowEvidence: args.workflowEvidence }
+            : {}),
           ...(args.actorName !== undefined ? { agentName: args.actorName } : {}),
         });
         const studioUrl = buildBoardUrl(config, args.boardId);

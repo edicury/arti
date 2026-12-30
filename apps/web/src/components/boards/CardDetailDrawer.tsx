@@ -1,25 +1,33 @@
 import {
   type Artifact,
-  BOARD_COLUMNS,
   type BoardCard,
   type BoardColumn,
+  type BoardWorkflowConfig,
   CARD_PRIORITIES,
   type CardExternalLink,
   type CardPriority,
+  type CardWorkflowEvidence,
+  isTerminalLane,
+  resolveBoardWorkflow,
 } from "@arti/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  ArrowRight,
   Ban,
   Bot,
+  CheckCircle2,
   Clock,
   ExternalLink,
   FileCode2,
+  GitCommit,
   Link2,
   Loader2,
   MessageSquare,
   Plus,
   Send,
+  ShieldAlert,
+  ShieldCheck,
   Tag,
   Trash2,
   Unlock,
@@ -31,11 +39,11 @@ import { ApiClientError, apiClient } from "../../lib/api-client";
 import { useAuth } from "../../lib/auth";
 import { Badge, Button, cn, Input, Select, Textarea } from "../ui";
 import {
-  BOARD_COLUMN_META,
   CARD_PRIORITY_META,
   formatEventKindLabel,
   formatLeaseRemaining,
   formatRelativeTime,
+  getColumnMeta,
 } from "./board-helpers";
 import { CardAttachmentsSection } from "./CardAttachmentsSection";
 import { InlineInputResolver } from "./InlineInputResolver";
@@ -43,6 +51,7 @@ import { InlineInputResolver } from "./InlineInputResolver";
 export interface CardDetailDrawerProps {
   readonly boardId: string;
   readonly cardId: string;
+  readonly workflow?: BoardWorkflowConfig | undefined;
   readonly initialCard?: BoardCard | undefined;
   readonly boardCards: readonly BoardCard[];
   readonly workspaceArtifacts: readonly Artifact[];
@@ -54,6 +63,7 @@ export interface CardDetailDrawerProps {
 export function CardDetailDrawer({
   boardId,
   cardId,
+  workflow,
   initialCard,
   boardCards,
   workspaceArtifacts,
@@ -63,6 +73,7 @@ export function CardDetailDrawer({
 }: CardDetailDrawerProps) {
   const queryClient = useQueryClient();
   const { user } = useAuth();
+  const resolvedWorkflow = useMemo(() => resolveBoardWorkflow(workflow), [workflow]);
 
   const cardQuery = useQuery({
     queryKey: ["board-card", boardId, cardId],
@@ -71,6 +82,8 @@ export function CardDetailDrawer({
 
   const card = cardQuery.data?.card ?? initialCard ?? null;
   const events = cardQuery.data?.events ?? [];
+  const approvals = cardQuery.data?.approvals ?? [];
+  const availableTransitions = cardQuery.data?.availableTransitions ?? [];
 
   const [title, setTitle] = useState(card?.title ?? "");
   const [description, setDescription] = useState(card?.description ?? "");
@@ -90,6 +103,23 @@ export function CardDetailDrawer({
   const [attachmentPreviewOpen, setAttachmentPreviewOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // Workflow evidence inline editor state
+  const [editingEvidence, setEditingEvidence] = useState(false);
+  const [evCommitSha, setEvCommitSha] = useState(card?.workflowEvidence?.commitSha ?? "");
+  const [evCiStatus, setEvCiStatus] = useState<NonNullable<CardWorkflowEvidence["ciStatus"]>>(
+    card?.workflowEvidence?.ciStatus ?? "unknown",
+  );
+  const [evReviewStatus, setEvReviewStatus] = useState<
+    NonNullable<CardWorkflowEvidence["reviewStatus"]>
+  >(card?.workflowEvidence?.reviewStatus ?? "none");
+  const [evPrUrl, setEvPrUrl] = useState(card?.workflowEvidence?.prUrl ?? "");
+  const [evDeploymentUrl, setEvDeploymentUrl] = useState(
+    card?.workflowEvidence?.deploymentUrl ?? "",
+  );
+  const [evDeploymentSha, setEvDeploymentSha] = useState(
+    card?.workflowEvidence?.deploymentSha ?? "",
+  );
+
   // Sync local form state when card loads or updates
   useEffect(() => {
     if (card !== null && !dirty) {
@@ -100,6 +130,17 @@ export function CardDetailDrawer({
       setTags(card.tags);
     }
   }, [card, dirty]);
+
+  useEffect(() => {
+    if (card !== null && !editingEvidence) {
+      setEvCommitSha(card.workflowEvidence?.commitSha ?? "");
+      setEvCiStatus(card.workflowEvidence?.ciStatus ?? "unknown");
+      setEvReviewStatus(card.workflowEvidence?.reviewStatus ?? "none");
+      setEvPrUrl(card.workflowEvidence?.prUrl ?? "");
+      setEvDeploymentUrl(card.workflowEvidence?.deploymentUrl ?? "");
+      setEvDeploymentSha(card.workflowEvidence?.deploymentSha ?? "");
+    }
+  }, [card, editingEvidence]);
 
   useEffect(() => {
     if (card !== null) {
@@ -220,6 +261,63 @@ export function CardDetailDrawer({
       setErrorMsg(err instanceof ApiClientError ? err.message : "Failed to post comment");
     },
   });
+
+  const grantApprovalMutation = useMutation({
+    mutationFn: (input: {
+      readonly toLaneId: string;
+      readonly scope: "transition" | "merge" | "deploy";
+    }) =>
+      apiClient.grantCardApproval(boardId, cardId, {
+        toLaneId: input.toLaneId,
+        scope: input.scope,
+        decision: "approved",
+        ...(card?.workflowEvidence?.commitSha
+          ? { commitSha: card.workflowEvidence.commitSha }
+          : {}),
+        approverName: user?.name || user?.email || "Human",
+      }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      invalidateAll();
+    },
+    onError: (err) => {
+      setErrorMsg(err instanceof ApiClientError ? err.message : "Failed to grant approval");
+    },
+  });
+
+  const revokeApprovalMutation = useMutation({
+    mutationFn: (approvalId: string) =>
+      apiClient.revokeCardApproval(boardId, cardId, approvalId, {
+        reason: "Revoked from Studio",
+      }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      invalidateAll();
+    },
+    onError: (err) => {
+      setErrorMsg(err instanceof ApiClientError ? err.message : "Failed to revoke approval");
+    },
+  });
+
+  const handleSaveEvidence = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    const nextEvidence: CardWorkflowEvidence = {
+      commitSha: evCommitSha.trim().length > 0 ? evCommitSha.trim() : null,
+      ciStatus: evCiStatus,
+      reviewStatus: evReviewStatus,
+      prUrl: evPrUrl.trim().length > 0 ? evPrUrl.trim() : null,
+      deploymentUrl: evDeploymentUrl.trim().length > 0 ? evDeploymentUrl.trim() : null,
+      deploymentSha: evDeploymentSha.trim().length > 0 ? evDeploymentSha.trim() : null,
+    };
+    updateCardMutation.mutate(
+      { workflowEvidence: nextEvidence },
+      {
+        onSuccess: () => {
+          setEditingEvidence(false);
+        },
+      },
+    );
+  };
 
   const handleSaveDetails = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
@@ -358,10 +456,10 @@ export function CardDetailDrawer({
                   <span
                     className={cn(
                       "h-1.5 w-1.5 rounded-full",
-                      BOARD_COLUMN_META[card.column].dotClass,
+                      getColumnMeta(card.column, resolvedWorkflow).dotClass,
                     )}
                   />
-                  <span>{BOARD_COLUMN_META[card.column].label}</span>
+                  <span>{getColumnMeta(card.column, resolvedWorkflow).label}</span>
                 </Badge>
                 {card.blocked && (
                   <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-red-200 bg-red-100 px-2 py-0.5 text-[11px] font-semibold text-red-700 dark:border-red-900/70 dark:bg-red-950/70 dark:text-red-300">
@@ -622,9 +720,9 @@ export function CardDetailDrawer({
                       setDirty(true);
                     }}
                   >
-                    {BOARD_COLUMNS.map((col) => (
-                      <option key={col} value={col}>
-                        {BOARD_COLUMN_META[col].label}
+                    {resolvedWorkflow.lanes.map((lane) => (
+                      <option key={lane.id} value={lane.id}>
+                        {lane.label}
                       </option>
                     ))}
                   </Select>
@@ -652,6 +750,433 @@ export function CardDetailDrawer({
                     ))}
                   </Select>
                 </div>
+              </section>
+
+              {/* Available Transitions */}
+              {availableTransitions.length > 0 && (
+                <section className="space-y-2.5 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+                  <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
+                    <ArrowRight className="h-3.5 w-3.5" />
+                    <span>Available Transitions ({availableTransitions.length})</span>
+                  </h3>
+                  <div className="space-y-1.5">
+                    {availableTransitions.map((opt) => {
+                      const targetMeta = getColumnMeta(opt.toLaneId, resolvedWorkflow);
+                      return (
+                        <div
+                          key={opt.toLaneId}
+                          className="rounded-lg border border-zinc-200/80 bg-zinc-50/60 p-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-900/50"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                className={cn("h-2 w-2 shrink-0 rounded-full", targetMeta.dotClass)}
+                              />
+                              <span className="truncate font-medium text-zinc-900 dark:text-zinc-100">
+                                {opt.label ?? opt.toLaneLabel}
+                              </span>
+                              <span className="text-[10px] text-zinc-400">({opt.toLaneLabel})</span>
+                            </div>
+                            <Button
+                              size="sm"
+                              variant={opt.canActAsHuman ? "outline" : "ghost"}
+                              disabled={!opt.canActAsHuman || updateCardMutation.isPending}
+                              onClick={() => updateCardMutation.mutate({ column: opt.toLaneId })}
+                              className="h-6 shrink-0 px-2 text-[11px]"
+                            >
+                              Move
+                            </Button>
+                          </div>
+
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                            {opt.actorPolicy === "human_only" && (
+                              <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                                human_only
+                              </Badge>
+                            )}
+                            {opt.actorPolicy === "agent_autonomous" && (
+                              <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                                agent autonomous
+                              </Badge>
+                            )}
+                            {opt.operationalAction !== "none" && (
+                              <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                                {opt.operationalAction}
+                              </Badge>
+                            )}
+                            {opt.approvalStatus === "missing" && (
+                              <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
+                                approval required
+                              </Badge>
+                            )}
+                            {opt.approvalStatus === "stale" && (
+                              <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">
+                                stale approval
+                              </Badge>
+                            )}
+                            {opt.approvalStatus === "approved" && (
+                              <Badge variant="success" className="px-1.5 py-0 text-[10px]">
+                                approved
+                              </Badge>
+                            )}
+                          </div>
+
+                          {!opt.canActAsHuman && opt.humanBlockedReasons.length > 0 && (
+                            <p className="mt-1.5 text-[11px] text-red-600 dark:text-red-400">
+                              {opt.humanBlockedReasons[0]}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {/* Human Approvals */}
+              {(approvals.length > 0 ||
+                availableTransitions.some(
+                  (t) => t.requiresApproval || t.approvalStatus !== "not_required",
+                )) && (
+                <section className="space-y-2.5 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      <span>Human Approvals ({approvals.length})</span>
+                    </h3>
+                    <span className="font-mono text-[10px] text-zinc-400">
+                      rev #{card.revision ?? 1}
+                    </span>
+                  </div>
+
+                  {/* Quick-approve buttons for transitions needing approval */}
+                  <div className="flex flex-wrap gap-1.5">
+                    {availableTransitions
+                      .filter(
+                        (t) =>
+                          (t.requiresApproval || t.approvalStatus !== "not_required") &&
+                          t.approvalStatus !== "approved",
+                      )
+                      .map((t) => (
+                        <Button
+                          key={t.toLaneId}
+                          size="sm"
+                          variant="primary"
+                          disabled={grantApprovalMutation.isPending}
+                          onClick={() =>
+                            grantApprovalMutation.mutate({
+                              toLaneId: t.toLaneId,
+                              scope:
+                                t.operationalAction === "merge"
+                                  ? "merge"
+                                  : t.operationalAction === "deploy"
+                                    ? "deploy"
+                                    : "transition",
+                            })
+                          }
+                          className="h-7 px-2.5 text-[11px]"
+                        >
+                          <CheckCircle2 className="h-3 w-3" />
+                          <span>Approve for {t.toLaneLabel}</span>
+                        </Button>
+                      ))}
+                  </div>
+
+                  {approvals.length === 0 ? (
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                      No human approvals recorded for this card yet.
+                    </p>
+                  ) : (
+                    <ul className="space-y-1.5">
+                      {approvals.map((app) => {
+                        const isRevoked = app.decision === "revoked";
+                        const isRejected = app.decision === "rejected";
+                        const isActive = app.decision === "approved" && !app.stale;
+                        return (
+                          <li
+                            key={app.id}
+                            className="rounded-lg border border-zinc-200/80 bg-zinc-50/70 p-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-900/50"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                                    {app.approverName}
+                                  </span>
+                                  {isActive ? (
+                                    <Badge variant="success" className="px-1.5 py-0 text-[10px]">
+                                      Active
+                                    </Badge>
+                                  ) : isRevoked ? (
+                                    <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                                      Revoked
+                                    </Badge>
+                                  ) : isRejected ? (
+                                    <Badge
+                                      variant="destructive"
+                                      className="px-1.5 py-0 text-[10px]"
+                                    >
+                                      Rejected
+                                    </Badge>
+                                  ) : (
+                                    <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
+                                      Stale
+                                    </Badge>
+                                  )}
+                                  <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                                    {app.scope}
+                                  </Badge>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                                  <span>
+                                    {getColumnMeta(app.fromLaneId, resolvedWorkflow).label} →{" "}
+                                    {getColumnMeta(app.toLaneId, resolvedWorkflow).label}
+                                  </span>
+                                  <span>·</span>
+                                  <span>rev #{app.cardRevision}</span>
+                                  {app.commitSha !== null && (
+                                    <>
+                                      <span>·</span>
+                                      <span>{app.commitSha.slice(0, 8)}</span>
+                                    </>
+                                  )}
+                                  <span>·</span>
+                                  <span>{formatRelativeTime(app.createdAt)}</span>
+                                </div>
+                                {app.staleReason !== null && app.staleReason.length > 0 && (
+                                  <p className="flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-400">
+                                    <ShieldAlert className="h-3 w-3 shrink-0" />
+                                    <span>{app.staleReason}</span>
+                                  </p>
+                                )}
+                              </div>
+
+                              {isActive && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={revokeApprovalMutation.isPending}
+                                  onClick={() => revokeApprovalMutation.mutate(app.id)}
+                                  className="h-6 shrink-0 px-2 text-[11px] text-zinc-500 hover:text-red-600 dark:hover:text-red-400"
+                                >
+                                  Revoke
+                                </Button>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </section>
+              )}
+
+              {/* Workflow Evidence */}
+              <section className="space-y-2.5 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
+                    <GitCommit className="h-3.5 w-3.5" />
+                    <span>Workflow Evidence</span>
+                  </h3>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() => setEditingEvidence((prev) => !prev)}
+                  >
+                    {editingEvidence ? "Cancel" : "Edit"}
+                  </Button>
+                </div>
+
+                {editingEvidence ? (
+                  <form onSubmit={handleSaveEvidence} className="space-y-2.5 text-xs">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label
+                          htmlFor="ev-ci-status"
+                          className="mb-1 block text-[11px] text-zinc-500"
+                        >
+                          CI Status
+                        </label>
+                        <Select
+                          id="ev-ci-status"
+                          value={evCiStatus}
+                          onChange={(e) =>
+                            setEvCiStatus(
+                              e.target.value as NonNullable<CardWorkflowEvidence["ciStatus"]>,
+                            )
+                          }
+                        >
+                          <option value="unknown">Unknown</option>
+                          <option value="pending">Pending</option>
+                          <option value="passed">Passed</option>
+                          <option value="failed">Failed</option>
+                        </Select>
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="ev-review-status"
+                          className="mb-1 block text-[11px] text-zinc-500"
+                        >
+                          Review Status
+                        </label>
+                        <Select
+                          id="ev-review-status"
+                          value={evReviewStatus}
+                          onChange={(e) =>
+                            setEvReviewStatus(
+                              e.target.value as NonNullable<CardWorkflowEvidence["reviewStatus"]>,
+                            )
+                          }
+                        >
+                          <option value="none">None</option>
+                          <option value="pending">Pending</option>
+                          <option value="approved">Approved</option>
+                          <option value="changes_requested">Changes Requested</option>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor="ev-commit" className="mb-1 block text-[11px] text-zinc-500">
+                        Commit SHA
+                      </label>
+                      <Input
+                        id="ev-commit"
+                        value={evCommitSha}
+                        onChange={(e) => setEvCommitSha(e.target.value)}
+                        placeholder="e.g. a1b2c3d4"
+                        className="h-7 font-mono text-xs"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="ev-pr" className="mb-1 block text-[11px] text-zinc-500">
+                        PR URL
+                      </label>
+                      <Input
+                        id="ev-pr"
+                        value={evPrUrl}
+                        onChange={(e) => setEvPrUrl(e.target.value)}
+                        placeholder="https://github.com/org/repo/pull/42"
+                        className="h-7 text-xs"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label
+                          htmlFor="ev-deploy-url"
+                          className="mb-1 block text-[11px] text-zinc-500"
+                        >
+                          Deploy URL
+                        </label>
+                        <Input
+                          id="ev-deploy-url"
+                          value={evDeploymentUrl}
+                          onChange={(e) => setEvDeploymentUrl(e.target.value)}
+                          placeholder="https://app.example.com"
+                          className="h-7 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="ev-deploy-sha"
+                          className="mb-1 block text-[11px] text-zinc-500"
+                        >
+                          Deploy SHA
+                        </label>
+                        <Input
+                          id="ev-deploy-sha"
+                          value={evDeploymentSha}
+                          onChange={(e) => setEvDeploymentSha(e.target.value)}
+                          placeholder="a1b2c3d4"
+                          className="h-7 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex justify-end">
+                      <Button
+                        type="submit"
+                        size="sm"
+                        variant="primary"
+                        disabled={updateCardMutation.isPending}
+                        className="h-7 px-2.5 text-[11px]"
+                      >
+                        {updateCardMutation.isPending ? "Saving…" : "Save Evidence"}
+                      </Button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="space-y-1.5 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant={
+                          card.workflowEvidence?.ciStatus === "passed"
+                            ? "success"
+                            : card.workflowEvidence?.ciStatus === "failed"
+                              ? "destructive"
+                              : "outline"
+                        }
+                        className="font-mono text-[10px]"
+                      >
+                        CI: {card.workflowEvidence?.ciStatus ?? "unknown"}
+                      </Badge>
+                      <Badge
+                        variant={
+                          card.workflowEvidence?.reviewStatus === "approved"
+                            ? "success"
+                            : card.workflowEvidence?.reviewStatus === "changes_requested"
+                              ? "warning"
+                              : "outline"
+                        }
+                        className="font-mono text-[10px]"
+                      >
+                        Review: {card.workflowEvidence?.reviewStatus ?? "none"}
+                      </Badge>
+                      {card.workflowEvidence?.commitSha && (
+                        <Badge variant="secondary" className="font-mono text-[10px]">
+                          {card.workflowEvidence.commitSha.slice(0, 8)}
+                        </Badge>
+                      )}
+                    </div>
+                    {card.workflowEvidence?.prUrl && (
+                      <a
+                        href={card.workflowEvidence.prUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center gap-1 truncate text-[11px] text-indigo-600 hover:underline dark:text-indigo-400"
+                      >
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                        <span className="truncate">PR: {card.workflowEvidence.prUrl}</span>
+                      </a>
+                    )}
+                    {(card.workflowEvidence?.deploymentUrl ||
+                      card.workflowEvidence?.deploymentSha) && (
+                      <div className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                        Deploy:{" "}
+                        {card.workflowEvidence.deploymentUrl ? (
+                          <a
+                            href={card.workflowEvidence.deploymentUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-indigo-600 hover:underline dark:text-indigo-400"
+                          >
+                            {card.workflowEvidence.deploymentUrl}
+                          </a>
+                        ) : (
+                          <span className="font-mono">{card.workflowEvidence.deploymentSha}</span>
+                        )}
+                      </div>
+                    )}
+                    {!card.workflowEvidence && (
+                      <p className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                        No CI, review, or deployment evidence recorded yet.
+                      </p>
+                    )}
+                  </div>
+                )}
               </section>
 
               {/* Tags editor */}
@@ -780,7 +1305,8 @@ export function CardDetailDrawer({
                     <ul className="space-y-1.5">
                       {card.blockedByCardIds.map((blockerId) => {
                         const blocker = boardCardMap.get(blockerId);
-                        const isBlockerDone = blocker?.column === "done";
+                        const isBlockerDone =
+                          blocker !== undefined && isTerminalLane(resolvedWorkflow, blocker.column);
                         return (
                           <li
                             key={blockerId}
@@ -800,12 +1326,12 @@ export function CardDetailDrawer({
                                 className={cn(
                                   "h-2 w-2 shrink-0 rounded-full",
                                   blocker !== undefined
-                                    ? BOARD_COLUMN_META[blocker.column].dotClass
+                                    ? getColumnMeta(blocker.column, resolvedWorkflow).dotClass
                                     : "bg-zinc-400",
                                 )}
                                 title={
                                   blocker !== undefined
-                                    ? BOARD_COLUMN_META[blocker.column].label
+                                    ? getColumnMeta(blocker.column, resolvedWorkflow).label
                                     : undefined
                                 }
                               />
@@ -844,7 +1370,7 @@ export function CardDetailDrawer({
                       <option value="">Select blocking card…</option>
                       {availableBlockerCards.map((other) => (
                         <option key={other.id} value={other.id}>
-                          [{BOARD_COLUMN_META[other.column].label}] {other.title}
+                          [{getColumnMeta(other.column, resolvedWorkflow).label}] {other.title}
                         </option>
                       ))}
                     </Select>

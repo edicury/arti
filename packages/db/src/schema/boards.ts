@@ -1,12 +1,16 @@
 import type {
+  ApprovalDecision,
+  ApprovalScope,
   BoardCardAttachmentMimeType,
   BoardColumn,
+  BoardWorkflowConfig,
   CardActorType,
   CardAgentStatus,
   CardEventKind,
   CardExternalLink,
   CardInputRequest,
   CardPriority,
+  CardWorkflowEvidence,
   Visibility,
 } from "@arti/shared";
 import { sql } from "drizzle-orm";
@@ -42,6 +46,7 @@ export const boards = pgTable(
     }),
     visibility: text("visibility").$type<Visibility>().notNull().default("private"),
     slug: text("slug").unique(),
+    workflowConfig: jsonb("workflow_config").$type<BoardWorkflowConfig | null>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
@@ -84,6 +89,8 @@ export const boardCards = pgTable(
       .$type<string[]>()
       .notNull()
       .default(sql`'[]'::jsonb`),
+    revision: integer("revision").notNull().default(1),
+    workflowEvidence: jsonb("workflow_evidence").$type<CardWorkflowEvidence | null>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
@@ -142,6 +149,36 @@ export const boardCardAttachments = pgTable(
   ],
 );
 
+export const boardCardApprovals = pgTable(
+  "board_card_approvals",
+  {
+    id: text("id").primaryKey(),
+    boardId: text("board_id")
+      .notNull()
+      .references(() => boards.id, { onDelete: "cascade" }),
+    cardId: text("card_id")
+      .notNull()
+      .references(() => boardCards.id, { onDelete: "cascade" }),
+    fromLaneId: text("from_lane_id").notNull(),
+    toLaneId: text("to_lane_id").notNull(),
+    scope: text("scope").$type<ApprovalScope>().notNull().default("transition"),
+    decision: text("decision").$type<ApprovalDecision>().notNull().default("approved"),
+    approverType: text("approver_type").$type<"human">().notNull().default("human"),
+    approverId: text("approver_id"),
+    approverName: text("approver_name").notNull(),
+    cardRevision: integer("card_revision").notNull().default(1),
+    commitSha: text("commit_sha"),
+    evidence: jsonb("evidence").$type<CardWorkflowEvidence | null>(),
+    stale: boolean("stale").notNull().default(false),
+    staleReason: text("stale_reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("board_card_approvals_card_created_idx").on(table.cardId, table.createdAt),
+    index("board_card_approvals_board_card_stale_idx").on(table.boardId, table.cardId, table.stale),
+  ],
+);
+
 export type BoardRow = typeof boards.$inferSelect;
 export type NewBoardRow = typeof boards.$inferInsert;
 
@@ -153,3 +190,6 @@ export type NewBoardCardEventRow = typeof boardCardEvents.$inferInsert;
 
 export type BoardCardAttachmentRow = typeof boardCardAttachments.$inferSelect;
 export type NewBoardCardAttachmentRow = typeof boardCardAttachments.$inferInsert;
+
+export type BoardCardApprovalRow = typeof boardCardApprovals.$inferSelect;
+export type NewBoardCardApprovalRow = typeof boardCardApprovals.$inferInsert;

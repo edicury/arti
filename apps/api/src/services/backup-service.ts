@@ -6,11 +6,13 @@ import {
   artifactFiles,
   artifacts,
   artifactVersions,
+  type BoardCardApprovalRow,
   type BoardCardAttachmentRow,
   type BoardCardEventRow,
   type BoardCardRow,
   type BoardRow,
   blobs,
+  boardCardApprovals,
   boardCardAttachments,
   boardCardEvents,
   boardCards,
@@ -40,6 +42,7 @@ import {
   computeVersionTreeHash,
   createArtifactId,
   createAttachmentId,
+  createBoardCardApprovalId,
   createBoardCardEventId,
   createBoardCardId,
   createBoardId,
@@ -509,6 +512,25 @@ export class BackupService {
       }
     }
 
+    const allApprovalRows: BoardCardApprovalRow[] =
+      cardIds.length > 0
+        ? await this.db
+            .select()
+            .from(boardCardApprovals)
+            .where(inArray(boardCardApprovals.cardId, cardIds))
+            .orderBy(asc(boardCardApprovals.createdAt), asc(boardCardApprovals.id))
+        : [];
+
+    const approvalsByCardId = new Map<string, BoardCardApprovalRow[]>();
+    for (const approval of allApprovalRows) {
+      const list = approvalsByCardId.get(approval.cardId);
+      if (list !== undefined) {
+        list.push(approval);
+      } else {
+        approvalsByCardId.set(approval.cardId, [approval]);
+      }
+    }
+
     const allAttachmentRows: BoardCardAttachmentRow[] =
       cardIds.length > 0
         ? await this.db
@@ -631,11 +653,31 @@ export class BackupService {
           blocked: card.blocked ?? false,
           blockedReason: card.blockedReason ?? null,
           blockedByCardIds: [...(card.blockedByCardIds ?? [])],
+          revision: card.revision ?? 1,
+          workflowEvidence: card.workflowEvidence ?? null,
           deletedAt: card.deletedAt ? card.deletedAt.toISOString() : null,
           createdAt: card.createdAt.toISOString(),
           updatedAt: card.updatedAt.toISOString(),
           events: eventEntries,
           attachments: attachmentEntries,
+          approvals: (approvalsByCardId.get(card.id) ?? []).map((apr) => ({
+            id: apr.id,
+            boardId: apr.boardId,
+            cardId: apr.cardId,
+            fromLaneId: apr.fromLaneId,
+            toLaneId: apr.toLaneId,
+            scope: apr.scope,
+            decision: apr.decision,
+            approverType: apr.approverType,
+            approverId: apr.approverId ?? null,
+            approverName: apr.approverName,
+            cardRevision: apr.cardRevision,
+            commitSha: apr.commitSha ?? null,
+            evidence: apr.evidence ?? null,
+            stale: apr.stale,
+            staleReason: apr.staleReason ?? null,
+            createdAt: apr.createdAt.toISOString(),
+          })),
         };
       });
 
@@ -647,6 +689,7 @@ export class BackupService {
         specArtifactId: board.specArtifactId ?? null,
         visibility: board.visibility,
         slug: board.slug ?? null,
+        workflow: board.workflowConfig ?? null,
         deletedAt: board.deletedAt ? board.deletedAt.toISOString() : null,
         createdAt: board.createdAt.toISOString(),
         updatedAt: board.updatedAt.toISOString(),
@@ -1950,6 +1993,8 @@ export class BackupService {
                 blocked: card.blocked,
                 blockedReason: card.blockedReason,
                 blockedByCardIds: remappedBlockedBy,
+                revision: card.revision ?? 1,
+                workflowEvidence: card.workflowEvidence ?? null,
                 deletedAt: card.deletedAt ? new Date(card.deletedAt) : null,
                 createdAt: new Date(card.createdAt),
                 updatedAt: new Date(card.updatedAt),
@@ -1971,6 +2016,29 @@ export class BackupService {
                   })),
                 );
                 summary.eventsCreated += card.events.length;
+              }
+
+              if (card.approvals.length > 0) {
+                await tx.insert(boardCardApprovals).values(
+                  card.approvals.map((apr) => ({
+                    id: createBoardCardApprovalId(),
+                    boardId: existing.id,
+                    cardId: targetCardId,
+                    fromLaneId: apr.fromLaneId,
+                    toLaneId: apr.toLaneId,
+                    scope: apr.scope,
+                    decision: apr.decision,
+                    approverType: apr.approverType,
+                    approverId: apr.approverId,
+                    approverName: apr.approverName,
+                    cardRevision: apr.cardRevision,
+                    commitSha: apr.commitSha,
+                    evidence: apr.evidence,
+                    stale: apr.stale,
+                    staleReason: apr.staleReason,
+                    createdAt: new Date(apr.createdAt),
+                  })),
+                );
               }
             }
           }
@@ -2018,6 +2086,7 @@ export class BackupService {
             specArtifactId: remappedSpecArtifactId,
             visibility: board.visibility,
             slug: resolvedSlug,
+            workflowConfig: board.workflow ?? null,
             deletedAt: board.deletedAt ? new Date(board.deletedAt) : null,
             createdAt: new Date(board.createdAt),
             updatedAt: new Date(board.updatedAt),
@@ -2068,6 +2137,8 @@ export class BackupService {
             blocked: card.blocked,
             blockedReason: card.blockedReason,
             blockedByCardIds: remappedBlockedBy,
+            revision: card.revision ?? 1,
+            workflowEvidence: card.workflowEvidence ?? null,
             deletedAt: card.deletedAt ? new Date(card.deletedAt) : null,
             createdAt: new Date(card.createdAt),
             updatedAt: new Date(card.updatedAt),
@@ -2089,6 +2160,29 @@ export class BackupService {
               })),
             );
             summary.eventsCreated += card.events.length;
+          }
+
+          if (card.approvals.length > 0) {
+            await tx.insert(boardCardApprovals).values(
+              card.approvals.map((apr) => ({
+                id: createBoardCardApprovalId(),
+                boardId: newBoardId,
+                cardId: newCardId,
+                fromLaneId: apr.fromLaneId,
+                toLaneId: apr.toLaneId,
+                scope: apr.scope,
+                decision: apr.decision,
+                approverType: apr.approverType,
+                approverId: apr.approverId,
+                approverName: apr.approverName,
+                cardRevision: apr.cardRevision,
+                commitSha: apr.commitSha,
+                evidence: apr.evidence,
+                stale: apr.stale,
+                staleReason: apr.staleReason,
+                createdAt: new Date(apr.createdAt),
+              })),
+            );
           }
         }
       }

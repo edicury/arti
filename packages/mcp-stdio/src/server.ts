@@ -23,6 +23,7 @@ import {
   cardExternalLinkSchema,
   cardInputKindSchema,
   cardPrioritySchema,
+  cardWorkflowEvidenceSchema,
   customSlugSchema,
   detectLayoutWarnings,
   folderIdSchema,
@@ -42,6 +43,7 @@ import {
   versionRefSchema,
   vfsPathSchema,
   visibilitySchema,
+  workflowPresetIdSchema,
 } from "@arti/shared";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -261,11 +263,28 @@ function errorResult(payload: unknown): TextToolResult {
 
 function formatToolError(err: unknown): TextToolResult {
   if (err instanceof StdioApiError) {
+    const detailsObj =
+      err.details !== null &&
+      err.details !== undefined &&
+      typeof err.details === "object" &&
+      !Array.isArray(err.details)
+        ? err.details
+        : null;
+    const hasTransitionPolicyDetails =
+      detailsObj !== null &&
+      (Array.isArray(detailsObj.reasons) || Array.isArray(detailsObj.allowedTransitions));
+
     return errorResult({
       error: {
         code: err.code,
         status: err.status,
         message: err.message,
+        ...(hasTransitionPolicyDetails
+          ? {
+              action:
+                "Inspect availableTransitions via get_card, satisfy required checks/workflowEvidence, or request human approval via request_input.",
+            }
+          : {}),
         ...(err.details !== undefined ? { details: err.details } : {}),
         ...(err.requestId !== undefined ? { requestId: err.requestId } : {}),
       },
@@ -1140,12 +1159,13 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
     {
       title: MCP_TOOL_ANNOTATIONS.create_board.title,
       description:
-        "Create a new Arti Board (optionally linked to a folder and/or spec artifact to auto-seed phase cards).",
+        "Create a new Arti Board (optionally linked to a folder, spec artifact, or workflow preset such as default, delivery_gated, or agent_autonomous).",
       inputSchema: {
         title: z.string().trim().min(1).max(200),
         description: z.string().max(4000).nullable().optional(),
         folderId: folderIdSchema.nullable().optional(),
         specArtifactId: artifactIdSchema.nullable().optional(),
+        workflowPresetId: workflowPresetIdSchema.optional(),
       },
       annotations: MCP_TOOL_ANNOTATIONS.create_board,
     },
@@ -1156,6 +1176,9 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
           ...(args.description !== undefined ? { description: args.description } : {}),
           ...(args.folderId !== undefined ? { folderId: args.folderId } : {}),
           ...(args.specArtifactId !== undefined ? { specArtifactId: args.specArtifactId } : {}),
+          ...(args.workflowPresetId !== undefined
+            ? { workflowPresetId: args.workflowPresetId }
+            : {}),
         });
         return okResult({
           board,
@@ -1173,7 +1196,7 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
     {
       title: MCP_TOOL_ANNOTATIONS.get_board.title,
       description:
-        "Fetch a board summary and its ordered cards (including inputRequest answers for resuming blocked work), with optional column/agent filters. Pass includeDescriptions: false to omit card descriptions for compact output.",
+        "Fetch a board summary, its workflow configuration (lanes, transition policies, operational merge/deploy policy), and its ordered cards (including inputRequest answers for resuming blocked work), with optional column/agent filters. Pass includeDescriptions: false to omit card descriptions for compact output.",
       inputSchema: {
         boardId: boardIdSchema,
         column: boardColumnSchema.optional(),
@@ -1203,6 +1226,7 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
         });
         return okResult({
           board: detail.board,
+          ...(detail.board.workflow !== undefined ? { workflow: detail.board.workflow } : {}),
           cards,
           studioUrl: buildBoardUrl(webUrl, detail.board.id),
         });
@@ -1218,7 +1242,7 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
     {
       title: MCP_TOOL_ANNOTATIONS.get_card.title,
       description:
-        "Fetch full details for a single board card including its description, attachment metadata, and event history.",
+        "Fetch full details for a single board card including its description, revision, workflow evidence, active/stale approvals, available workflow transitions, attachment metadata, and event history.",
       inputSchema: {
         boardId: boardIdSchema,
         cardId: boardCardIdSchema,
@@ -1238,6 +1262,8 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
           card: detail.card,
           attachments: attachmentPage.attachments,
           events: detail.events,
+          approvals: detail.approvals ?? [],
+          availableTransitions: detail.availableTransitions ?? [],
           studioUrl: buildBoardUrl(webUrl, args.boardId),
         });
       } catch (err) {
@@ -1264,6 +1290,7 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
         blocked: z.boolean().optional(),
         blockedReason: z.string().max(500).nullable().optional(),
         blockedByCardIds: z.array(boardCardIdSchema).max(20).optional(),
+        workflowEvidence: cardWorkflowEvidenceSchema.nullable().optional(),
       },
       annotations: MCP_TOOL_ANNOTATIONS.create_card,
     },
@@ -1283,6 +1310,9 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
           ...(args.blockedReason !== undefined ? { blockedReason: args.blockedReason } : {}),
           ...(args.blockedByCardIds !== undefined
             ? { blockedByCardIds: args.blockedByCardIds }
+            : {}),
+          ...(args.workflowEvidence !== undefined
+            ? { workflowEvidence: args.workflowEvidence }
             : {}),
           actorType: "agent",
         });
@@ -1319,6 +1349,7 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
         blocked: z.boolean().optional(),
         blockedReason: z.string().max(500).nullable().optional(),
         blockedByCardIds: z.array(boardCardIdSchema).max(20).optional(),
+        workflowEvidence: cardWorkflowEvidenceSchema.nullable().optional(),
         heartbeat: z.boolean().optional(),
         release: z.boolean().optional(),
         agentName: z.string().trim().min(1).max(120).optional(),
@@ -1349,7 +1380,8 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
           args.externalLinks !== undefined ||
           args.blocked !== undefined ||
           args.blockedReason !== undefined ||
-          args.blockedByCardIds !== undefined;
+          args.blockedByCardIds !== undefined ||
+          args.workflowEvidence !== undefined;
         const hasStatusPatch = args.progressNote !== undefined || args.agentStatus !== undefined;
 
         let card: BoardCard;
@@ -1380,6 +1412,9 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
               ...(args.blockedByCardIds !== undefined
                 ? { blockedByCardIds: args.blockedByCardIds }
                 : {}),
+              ...(args.workflowEvidence !== undefined
+                ? { workflowEvidence: args.workflowEvidence }
+                : {}),
               actorType: "agent",
               actorName: args.agentName,
             });
@@ -1409,6 +1444,9 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
               ...(args.blockedReason !== undefined ? { blockedReason: args.blockedReason } : {}),
               ...(args.blockedByCardIds !== undefined
                 ? { blockedByCardIds: args.blockedByCardIds }
+                : {}),
+              ...(args.workflowEvidence !== undefined
+                ? { workflowEvidence: args.workflowEvidence }
                 : {}),
               actorType: "agent",
               ...(args.agentName !== undefined ? { actorName: args.agentName } : {}),
@@ -1447,6 +1485,9 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
             ...(args.blockedReason !== undefined ? { blockedReason: args.blockedReason } : {}),
             ...(args.blockedByCardIds !== undefined
               ? { blockedByCardIds: args.blockedByCardIds }
+              : {}),
+            ...(args.workflowEvidence !== undefined
+              ? { workflowEvidence: args.workflowEvidence }
               : {}),
             actorType: "agent",
             ...(args.agentName !== undefined ? { actorName: args.agentName } : {}),
@@ -1547,6 +1588,7 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
         summary: z.string().trim().min(1).max(8000).optional(),
         linkedArtifactIds: z.array(artifactIdSchema).max(64).optional(),
         externalLinks: z.array(cardExternalLinkSchema).max(64).optional(),
+        workflowEvidence: cardWorkflowEvidenceSchema.nullable().optional(),
         actorName: z.string().trim().min(1).max(120).optional(),
       },
       annotations: MCP_TOOL_ANNOTATIONS.submit_for_review,
@@ -1559,6 +1601,9 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
             ? { linkedArtifactIds: args.linkedArtifactIds }
             : {}),
           ...(args.externalLinks !== undefined ? { externalLinks: args.externalLinks } : {}),
+          ...(args.workflowEvidence !== undefined
+            ? { workflowEvidence: args.workflowEvidence }
+            : {}),
           ...(args.actorName !== undefined ? { agentName: args.actorName } : {}),
         });
         return okResult({

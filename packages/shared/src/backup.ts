@@ -1,13 +1,16 @@
 import { z } from "zod";
 import {
+  boardCardApprovalSchema,
   boardCardAttachmentMimeTypeSchema,
   boardColumnSchema,
+  boardWorkflowConfigSchema,
   cardActorTypeSchema,
   cardAgentStatusSchema,
   cardEventKindSchema,
   cardExternalLinkSchema,
   cardInputRequestSchema,
   cardPrioritySchema,
+  cardWorkflowEvidenceSchema,
   MAX_BOARD_ATTACHMENT_FILENAME_LENGTH,
 } from "./boards.js";
 import { isoTimestampSchema, visibilitySchema } from "./domain.js";
@@ -150,11 +153,14 @@ export const backupBoardCardEntrySchema = z.object({
   blocked: z.boolean(),
   blockedReason: z.string().nullable(),
   blockedByCardIds: z.array(z.string()),
+  revision: z.number().int().positive().optional(),
+  workflowEvidence: cardWorkflowEvidenceSchema.nullable().optional(),
   deletedAt: isoTimestampSchema.nullable(),
   createdAt: isoTimestampSchema,
   updatedAt: isoTimestampSchema,
   events: z.array(backupBoardCardEventEntrySchema),
   attachments: z.array(backupBoardCardAttachmentEntrySchema).default([]),
+  approvals: z.array(boardCardApprovalSchema).default([]),
 });
 
 export type BackupBoardCardEntry = z.infer<typeof backupBoardCardEntrySchema>;
@@ -167,6 +173,7 @@ export const backupBoardEntrySchema = z.object({
   specArtifactId: artifactIdSchema.nullable(),
   visibility: visibilitySchema,
   slug: z.string().nullable(),
+  workflow: boardWorkflowConfigSchema.nullable().optional(),
   deletedAt: isoTimestampSchema.nullable().optional(),
   createdAt: isoTimestampSchema,
   updatedAt: isoTimestampSchema,
