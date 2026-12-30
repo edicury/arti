@@ -7,6 +7,7 @@ function main(): void {
   const config = parseInspectorConfig(process.env);
   const runner = new PlaywrightInspectionRunner({
     previewOrigin: config.previewOrigin,
+    allowedCdnOrigins: config.allowedCdnOrigins,
     maxConsoleEntries: config.maxConsoleEntries,
     maxScreenshotBytes: config.maxScreenshotBytes,
     idleCloseMs: config.idleCloseMs,

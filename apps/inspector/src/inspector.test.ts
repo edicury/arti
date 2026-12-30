@@ -141,6 +141,59 @@ describe("SSRF & egress allowlist", () => {
       assertAllowedPreviewTarget("data:text/html,<h1>hi</h1>", TEST_PREVIEW_ORIGIN),
     ).toThrow(PreviewTargetError);
   });
+
+  it("allows configured HTTPS CDN origins while still blocking arbitrary hosts, HTTP, and IP/localhost", () => {
+    const allowedCdns = ["https://esm.sh", "https://cdn.jsdelivr.net"];
+    expect(
+      isAllowedInspectorRequestUrl(
+        "https://esm.sh/react@19?target=es2022",
+        TEST_PREVIEW_ORIGIN,
+        allowedCdns,
+      ),
+    ).toEqual({ allowed: true });
+    expect(
+      isAllowedInspectorRequestUrl(
+        "https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4",
+        TEST_PREVIEW_ORIGIN,
+        allowedCdns,
+      ),
+    ).toEqual({ allowed: true });
+
+    // Non-allowlisted or downgraded CDN/private hosts remain blocked
+    expect(
+      isAllowedInspectorRequestUrl("http://esm.sh/react@19", TEST_PREVIEW_ORIGIN, allowedCdns)
+        .allowed,
+    ).toBe(false);
+    expect(
+      isAllowedInspectorRequestUrl(
+        "https://evil.example.com/react",
+        TEST_PREVIEW_ORIGIN,
+        allowedCdns,
+      ).allowed,
+    ).toBe(false);
+    // Even if misconfigured with private/localhost/HTTP origins, parseHttpsCdnOrigin rejects them
+    expect(
+      isAllowedInspectorRequestUrl("https://169.254.169.254/meta", TEST_PREVIEW_ORIGIN, [
+        "https://169.254.169.254",
+        "https://localhost",
+        "http://esm.sh",
+      ]).allowed,
+    ).toBe(false);
+    expect(
+      isAllowedInspectorRequestUrl("https://localhost/secret", TEST_PREVIEW_ORIGIN, [
+        "https://localhost",
+      ]).allowed,
+    ).toBe(false);
+
+    // Config defaults and "none" opt-out
+    expect(parseInspectorConfig({}).allowedCdnOrigins).toEqual([
+      "https://esm.sh",
+      "https://cdn.jsdelivr.net",
+    ]);
+    expect(
+      parseInspectorConfig({ INSPECTOR_ALLOWED_CDN_ORIGINS: "none" }).allowedCdnOrigins,
+    ).toEqual([]);
+  });
 });
 
 describe("ConcurrencySemaphore", () => {
