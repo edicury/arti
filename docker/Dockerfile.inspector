@@ -15,8 +15,7 @@ COPY packages ./packages
 COPY apps/inspector ./apps/inspector
 
 RUN pnpm install --frozen-lockfile \
-  && pnpm --filter @arti/inspector... build \
-  && pnpm --filter @arti/inspector deploy --prod --legacy /deploy/inspector
+  && pnpm --filter @arti/inspector... build
 
 FROM node:22-slim AS runtime
 
@@ -26,11 +25,16 @@ ENV NODE_ENV=production \
 
 RUN (getent group 1001 || groupadd --gid 1001 arti) \
   && (id -u 1001 >/dev/null 2>&1 || useradd --uid 1001 --gid 1001 --create-home --shell /usr/sbin/nologin arti) \
-  && mkdir -p /app /ms-playwright \
-  && chown -R 1001:1001 /app /ms-playwright
+  && mkdir -p /workspace /ms-playwright \
+  && chown -R 1001:1001 /workspace /ms-playwright
 
-WORKDIR /app
-COPY --from=builder --chown=1001:1001 /deploy/inspector /app
+WORKDIR /workspace
+COPY --from=builder --chown=1001:1001 /workspace/package.json /workspace/pnpm-workspace.yaml ./
+COPY --from=builder --chown=1001:1001 /workspace/node_modules ./node_modules
+COPY --from=builder --chown=1001:1001 /workspace/packages ./packages
+COPY --from=builder --chown=1001:1001 /workspace/apps/inspector ./apps/inspector
+
+WORKDIR /workspace/apps/inspector
 
 RUN node ./node_modules/playwright-core/cli.js install --with-deps chromium-headless-shell \
   && chown -R 1001:1001 /ms-playwright \

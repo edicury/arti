@@ -53,7 +53,8 @@ jobs:
                 sed -i "/^INSPECTOR_INTERNAL_TOKEN=/d" .env
                 printf "INSPECTOR_INTERNAL_TOKEN=%s\n" "$(openssl rand -hex 32)" >> .env
               fi
-              docker compose --profile proxy --profile inspector up -d --build
+              docker compose --profile proxy --profile inspector up -d --build --wait
+              docker compose --profile proxy --profile inspector exec -T inspector node -e "fetch('\''http://127.0.0.1:4003/healthz'\'').then(r=>r.text()).then(t=>{console.log(t);process.exit(0)}).catch(e=>{console.error(e);process.exit(1)})"
             '
 
       - name: Smoke check
