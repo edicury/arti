@@ -11,6 +11,7 @@ import {
   BOARD_ATTACHMENT_IMAGE_MIME_TYPES,
   type BoardCard,
   type BoardCardAttachment,
+  type BoardCardEvent,
   backupConflictPolicySchema,
   backupVersionModeSchema,
   boardCardAttachmentMimeTypeSchema,
@@ -30,6 +31,8 @@ import {
   type FolderTreeNode,
   folderIdSchema,
   type LayoutWarning,
+  MAX_ATTACHMENT_UPLOAD_TICKET_TTL_SECONDS,
+  MAX_BOARD_ATTACHMENT_BYTES,
   MAX_BOARD_ATTACHMENT_FILENAME_LENGTH,
   MCP_APP_LEGACY_RESOURCE_URIS,
   MCP_APP_MIME_TYPE,
@@ -170,7 +173,7 @@ function buildCardAttachmentDownloadUrl(
 }
 
 function formatAttachmentLine(attachment: BoardCardAttachment): string {
-  return `- ${attachment.filename} (${attachment.id}) [${attachment.detectedMimeType}, ${formatAttachmentBytes(attachment.sizeBytes)}, sha256: ${attachment.sha256.slice(0, 12)}..., by ${attachment.createdBy} at ${attachment.createdAt}]`;
+  return `- ${attachment.filename} (${attachment.id}) [${attachment.detectedMimeType}, ${formatAttachmentBytes(attachment.sizeBytes)} (${attachment.sizeBytes} bytes), sha256: ${attachment.sha256}, by ${attachment.createdBy} at ${attachment.createdAt}]`;
 }
 
 function formatAttachmentMetadataSummary(
@@ -254,7 +257,11 @@ function decodeBoundedAttachmentBase64(
   return { ok: true, bytes: decoded };
 }
 
-function formatBoardCardDetailLines(card: BoardCard, indent = ""): string[] {
+function formatBoardCardDetailLines(
+  card: BoardCard,
+  indent = "",
+  options?: { readonly includeDescription?: boolean | undefined },
+): string[] {
   const lines: string[] = [];
   if (card.blocked && typeof card.blockedReason === "string" && card.blockedReason.length > 0) {
     lines.push(`${indent}Blocked reason: ${card.blockedReason}`);
@@ -286,7 +293,11 @@ function formatBoardCardDetailLines(card: BoardCard, indent = ""): string[] {
       lines.push(`${indent}Input answer: ${card.inputRequest.answer}`);
     }
   }
-  if (typeof card.description === "string" && card.description.trim().length > 0) {
+  if (
+    options?.includeDescription !== false &&
+    typeof card.description === "string" &&
+    card.description.trim().length > 0
+  ) {
     lines.push(`${indent}Description:`);
     for (const descLine of card.description.split(/\r?\n/)) {
       lines.push(`${indent}  ${descLine}`);
@@ -295,7 +306,18 @@ function formatBoardCardDetailLines(card: BoardCard, indent = ""): string[] {
   return lines;
 }
 
-function formatBoardCardLine(card: BoardCard): string {
+function formatBoardCardEventLine(event: BoardCardEvent): string {
+  const summary =
+    typeof event.body === "string" && event.body.trim().length > 0
+      ? `: ${event.body.trim().replace(/\s+/g, " ")}`
+      : "";
+  return `- [${event.createdAt}] ${event.actorName} (${event.actorType}) [${event.kind}]${summary}`;
+}
+
+function formatBoardCardLine(
+  card: BoardCard,
+  options?: { readonly includeDescription?: boolean | undefined },
+): string {
   const blockedPart = card.blocked
     ? ` [BLOCKED${card.blockedReason !== null && card.blockedReason.length > 0 ? `: ${card.blockedReason}` : ""}]`
     : "";
@@ -310,7 +332,7 @@ function formatBoardCardLine(card: BoardCard): string {
   const attachmentPart =
     (card.attachmentCount ?? 0) > 0 ? ` | ${card.attachmentCount} attachment(s)` : "";
   const header = `- [${card.column}] [${card.priority}]${blockedPart} ${card.title} (${card.id}) [status: ${card.agentStatus}${claimPart}]${progressPart}${attachmentPart}${inputPart}`;
-  const detailLines = formatBoardCardDetailLines(card, "  ");
+  const detailLines = formatBoardCardDetailLines(card, "  ", options);
   return detailLines.length > 0 ? [header, ...detailLines].join("\n") : header;
 }
 
@@ -1575,12 +1597,13 @@ export function registerArtiToolsAndResources(
     {
       title: MCP_TOOL_ANNOTATIONS.get_board.title,
       description:
-        "Fetch a board summary and its ordered cards (including inputRequest answers for resuming blocked work), with optional column/agent filters.",
+        "Fetch a board summary and its ordered cards (including inputRequest answers for resuming blocked work), with optional column/agent filters. Pass includeDescriptions: false for compact board scanning.",
       inputSchema: {
         boardId: boardIdSchema,
         column: boardColumnSchema.optional(),
         claimedBy: z.string().min(1).max(120).optional(),
         needsInputOnly: z.boolean().optional(),
+        includeDescriptions: z.boolean().optional(),
       },
       annotations: MCP_TOOL_ANNOTATIONS.get_board,
     },
@@ -1593,6 +1616,7 @@ export function registerArtiToolsAndResources(
         });
         const studioUrl = buildBoardUrl(config, detail.board.id);
         const counts = detail.board.cardCounts;
+        const includeDescription = args.includeDescriptions !== false;
 
         const lines = [
           `Board "${detail.board.title}" (${detail.board.id})`,
@@ -1600,7 +1624,10 @@ export function registerArtiToolsAndResources(
           `Counts: backlog=${counts.backlog}, ready=${counts.ready}, in_progress=${counts.in_progress}, needs_input=${detail.board.needsInputCount}, in_review=${counts.in_review}, done=${counts.done}`,
           ...(detail.cards.length === 0
             ? ["No matching cards."]
-            : [`Cards (${detail.cards.length}):`, ...detail.cards.map(formatBoardCardLine)]),
+            : [
+                `Cards (${detail.cards.length}):`,
+                ...detail.cards.map((card) => formatBoardCardLine(card, { includeDescription })),
+              ]),
         ];
 
         return {
@@ -1608,6 +1635,61 @@ export function registerArtiToolsAndResources(
           structuredContent: {
             board: detail.board,
             cards: detail.cards,
+            studioUrl,
+          },
+        };
+      }),
+  );
+
+  // 19. get_card
+  server.registerTool(
+    "get_card",
+    {
+      title: MCP_TOOL_ANNOTATIONS.get_card.title,
+      description:
+        "Fetch full details for a single board card including its complete description, metadata, active attachments with full SHA-256 checksums, and recent activity events.",
+      inputSchema: {
+        boardId: boardIdSchema,
+        cardId: boardCardIdSchema,
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.get_card,
+    },
+    async (args) =>
+      runTool(async () => {
+        const [{ card, events }, attachmentsRes] = await Promise.all([
+          apiClient.getCard(args.boardId, args.cardId),
+          apiClient.listCardAttachments(args.boardId, args.cardId, { limit: 20, offset: 0 }),
+        ]);
+        const studioUrl = buildBoardUrl(config, args.boardId);
+        const blockedTag = card.blocked ? " [BLOCKED]" : "";
+        const recentEvents = events.slice(-15);
+
+        const lines = [
+          `Card "${card.title}" (${card.id})${blockedTag}`,
+          `Column: ${card.column} | Priority: ${card.priority} | Status: ${card.agentStatus}${card.claimedBy !== null ? ` | Claimed by: ${card.claimedBy}` : ""}${card.leaseExpiresAt !== null ? ` | Lease expires: ${card.leaseExpiresAt}` : ""}`,
+          ...(card.progressNote !== null ? [`Progress: ${card.progressNote}`] : []),
+          ...formatBoardCardDetailLines(card),
+          ...(attachmentsRes.attachments.length === 0
+            ? ["Attachments (0): none"]
+            : [
+                `Attachments (${attachmentsRes.attachments.length} of ${attachmentsRes.total}):`,
+                ...attachmentsRes.attachments.map(formatAttachmentLine),
+              ]),
+          ...(recentEvents.length === 0
+            ? ["Recent events (0): none"]
+            : [
+                `Recent events (${recentEvents.length}${events.length > recentEvents.length ? ` of ${events.length}` : ""}):`,
+                ...recentEvents.map(formatBoardCardEventLine),
+              ]),
+          `Board: ${studioUrl}`,
+        ];
+
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          structuredContent: {
+            card,
+            attachments: attachmentsRes.attachments,
+            events,
             studioUrl,
           },
         };
@@ -2358,7 +2440,52 @@ export function registerArtiToolsAndResources(
       }),
   );
 
-  // 28. remove_card_attachment
+  // 29. create_card_attachment_upload_ticket
+  server.registerTool(
+    "create_card_attachment_upload_ticket",
+    {
+      title: MCP_TOOL_ANNOTATIONS.create_card_attachment_upload_ticket.title,
+      description:
+        "Mint a short-lived, single-use multipart upload ticket URL for uploading binary attachments (up to 20 MiB) directly to a board card via HTTP/curl without passing raw base64 through LLM context.",
+      inputSchema: {
+        boardId: boardIdSchema,
+        cardId: boardCardIdSchema,
+        maxBytes: z.number().int().positive().max(MAX_BOARD_ATTACHMENT_BYTES).optional(),
+        ttlSeconds: z
+          .number()
+          .int()
+          .min(30)
+          .max(MAX_ATTACHMENT_UPLOAD_TICKET_TTL_SECONDS)
+          .optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.create_card_attachment_upload_ticket,
+    },
+    async (args) =>
+      runTool(async () => {
+        const res = await apiClient.createCardAttachmentUploadTicket(args.boardId, args.cardId, {
+          ...(args.maxBytes !== undefined ? { maxBytes: args.maxBytes } : {}),
+          ...(args.ttlSeconds !== undefined ? { ttlSeconds: args.ttlSeconds } : {}),
+        });
+
+        const text = [
+          `Upload URL: ${res.uploadUrl}`,
+          `Expires at: ${res.expiresAt} (single-use)`,
+          `Max bytes: ${res.maxBytes}`,
+          `Allowed MIME types: ${res.allowedMimeTypes.join(", ")}`,
+          `Upload example: curl -sf -X POST "${res.uploadUrl}" -F "file=@/path/to/file.png"`,
+          "Note: Do NOT pass raw base64 through LLM context when shell access is available; use this single-use multipart upload URL directly.",
+        ].join("\n");
+
+        return {
+          content: [{ type: "text", text }],
+          structuredContent: {
+            ...res,
+          },
+        };
+      }),
+  );
+
+  // 30. remove_card_attachment
   server.registerTool(
     "remove_card_attachment",
     {

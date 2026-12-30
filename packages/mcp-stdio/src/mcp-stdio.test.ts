@@ -597,7 +597,7 @@ function resolveBinCommand(): { readonly command: string; readonly args: readonl
 }
 
 describe("stdio child-process JSON-RPC round-trip", () => {
-  it("emits strictly valid JSON-RPC frames on stdout and exposes all 30 tools plus app-only mint_preview_token", async () => {
+  it("emits strictly valid JSON-RPC frames on stdout and exposes all 32 tools plus app-only mint_preview_token", async () => {
     const { command, args } = resolveBinCommand();
     const child = spawn(command, [...args], {
       cwd: PACKAGE_DIR,
@@ -2691,6 +2691,229 @@ describe("createStdioMcpServer card attachment tools & get_board attachmentCount
       ).toBe(true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("supports get_card, create_card_attachment_upload_ticket, and get_board includeDescriptions", async () => {
+    const sampleEvent = {
+      id: "cev_01HZX8K3J5M7N9P2Q4R6S8T0E1",
+      cardId: cardIdWithAttachments,
+      actorType: "agent" as const,
+      actorName: "worker-1",
+      kind: "claimed" as const,
+      body: "Claimed for implementation",
+      createdAt: now,
+    };
+
+    const fullCard = {
+      id: cardIdWithAttachments,
+      boardId,
+      column: "in_progress" as const,
+      position: 0,
+      title: "Card with full description",
+      description: "Detailed markdown specification for this card.",
+      priority: "p1" as const,
+      tags: ["mcp"],
+      claimedBy: "worker-1",
+      claimedAt: now,
+      leaseExpiresAt: now,
+      agentStatus: "working" as const,
+      progressNote: "Working on tests",
+      inputRequest: null,
+      linkedArtifactIds: [],
+      externalLinks: [],
+      specPhaseId: null,
+      blocked: false,
+      blockedReason: null,
+      blockedByCardIds: [],
+      attachmentCount: 2,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const ticketExpiresAt = "2026-01-15T12:02:00.000Z";
+    const recorded: Array<{ method: string; url: string; body: unknown }> = [];
+
+    const fetchFn: FetchFn = async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body =
+        typeof init?.body === "string"
+          ? (JSON.parse(init.body) as Record<string, unknown>)
+          : undefined;
+      recorded.push({ method, url, body });
+      const parsed = new URL(url);
+      const pathname = parsed.pathname;
+
+      if (method === "GET" && pathname === `/v1/boards/${boardId}`) {
+        return new Response(
+          JSON.stringify({
+            board: sampleBoard,
+            cards: [fullCard],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (method === "GET" && pathname === `/v1/boards/${boardId}/cards/${cardIdWithAttachments}`) {
+        return new Response(
+          JSON.stringify({
+            card: fullCard,
+            events: [sampleEvent],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (
+        method === "GET" &&
+        pathname === `/v1/boards/${boardId}/cards/${cardIdWithAttachments}/attachments`
+      ) {
+        return new Response(
+          JSON.stringify({
+            attachments: [pngAttachment, mdAttachment],
+            total: 2,
+            limit: 100,
+            offset: 0,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (
+        method === "POST" &&
+        pathname ===
+          `/v1/boards/${boardId}/cards/${cardIdWithAttachments}/attachments/upload-ticket`
+      ) {
+        const maxBytes = typeof body?.maxBytes === "number" ? body.maxBytes : 20 * 1024 * 1024;
+        return new Response(
+          JSON.stringify({
+            ticket: "upt_signed_ticket_token",
+            uploadUrl: `http://localhost:4000/v1/boards/${boardId}/cards/${cardIdWithAttachments}/attachments?ticket=upt_signed_ticket_token`,
+            expiresAt: ticketExpiresAt,
+            boardId,
+            cardId: cardIdWithAttachments,
+            maxBytes,
+            allowedMimeTypes: ["image/png", "image/jpeg", "text/markdown"],
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: "NOT_FOUND",
+            message: "Card not found",
+          },
+        }),
+        { status: 404, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const server = createStdioMcpServer({
+      apiUrl: "http://localhost:4000",
+      webUrl: "http://localhost:5173",
+      fetchFn,
+    });
+    const client = new Client({ name: "card-and-ticket-test-client", version: "0.0.1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      // 1. get_board with includeDescriptions: false omits description
+      const compactBoardRes = await client.callTool({
+        name: "get_board",
+        arguments: { boardId, includeDescriptions: false },
+      });
+      expect(compactBoardRes.isError).toBeUndefined();
+      const compactCards = (
+        compactBoardRes.structuredContent as { cards: Array<Record<string, unknown>> }
+      ).cards;
+      expect(compactCards).toHaveLength(1);
+      expect("description" in (compactCards[0] ?? {})).toBe(false);
+      expect(compactCards[0]?.title).toBe("Card with full description");
+      expect(compactCards[0]?.attachmentCount).toBe(2);
+
+      // 2. get_board without includeDescriptions (default) preserves description
+      const defaultBoardRes = await client.callTool({
+        name: "get_board",
+        arguments: { boardId },
+      });
+      expect(defaultBoardRes.isError).toBeUndefined();
+      const defaultCards = (
+        defaultBoardRes.structuredContent as { cards: Array<Record<string, unknown>> }
+      ).cards;
+      expect(defaultCards[0]?.description).toBe("Detailed markdown specification for this card.");
+
+      // 3. get_card returns full card, attachments metadata, events, and studioUrl
+      const cardRes = await client.callTool({
+        name: "get_card",
+        arguments: { boardId, cardId: cardIdWithAttachments },
+      });
+      expect(cardRes.isError).toBeUndefined();
+      expect(cardRes.structuredContent).toEqual({
+        card: fullCard,
+        attachments: [pngAttachment, mdAttachment],
+        events: [sampleEvent],
+        studioUrl: `http://localhost:5173/b/${boardId}`,
+      });
+
+      // 4. get_card surfaces structured 404 error when card is missing
+      const missingCardRes = await client.callTool({
+        name: "get_card",
+        arguments: { boardId, cardId: cardIdEmpty },
+      });
+      expect(missingCardRes.isError).toBe(true);
+
+      // 5. create_card_attachment_upload_ticket with explicit maxBytes & ttlSeconds
+      const ticketRes = await client.callTool({
+        name: "create_card_attachment_upload_ticket",
+        arguments: {
+          boardId,
+          cardId: cardIdWithAttachments,
+          maxBytes: 1024 * 1024,
+          ttlSeconds: 180,
+        },
+      });
+      expect(ticketRes.isError).toBeUndefined();
+      expect(ticketRes.structuredContent).toEqual({
+        ticket: "upt_signed_ticket_token",
+        uploadUrl: `http://localhost:4000/v1/boards/${boardId}/cards/${cardIdWithAttachments}/attachments?ticket=upt_signed_ticket_token`,
+        expiresAt: ticketExpiresAt,
+        boardId,
+        cardId: cardIdWithAttachments,
+        maxBytes: 1024 * 1024,
+        allowedMimeTypes: ["image/png", "image/jpeg", "text/markdown"],
+        studioUrl: `http://localhost:5173/b/${boardId}`,
+      });
+
+      // 6. create_card_attachment_upload_ticket with default/omitted options
+      const defaultTicketRes = await client.callTool({
+        name: "create_card_attachment_upload_ticket",
+        arguments: {
+          boardId,
+          cardId: cardIdWithAttachments,
+        },
+      });
+      expect(defaultTicketRes.isError).toBeUndefined();
+      expect((defaultTicketRes.structuredContent as { maxBytes?: number })?.maxBytes).toBe(
+        20 * 1024 * 1024,
+      );
+
+      const ticketCalls = recorded.filter((r) => r.url.endsWith("/attachments/upload-ticket"));
+      expect(ticketCalls).toHaveLength(2);
+      expect(ticketCalls[0]).toMatchObject({
+        method: "POST",
+        body: { maxBytes: 1024 * 1024, ttlSeconds: 180 },
+      });
+      expect(ticketCalls[1]).toMatchObject({
+        method: "POST",
+        body: {},
+      });
+    } finally {
       await client.close();
       await server.close();
     }

@@ -27,6 +27,7 @@ import {
   DEFAULT_ENTRYPOINTS,
   detectLayoutWarnings,
   folderIdSchema,
+  MAX_ATTACHMENT_UPLOAD_TICKET_TTL_SECONDS,
   MAX_BOARD_ATTACHMENT_BYTES,
   MAX_BOARD_ATTACHMENT_FILENAME_LENGTH,
   MAX_VFS_PATH_LENGTH,
@@ -1298,12 +1299,13 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
     {
       title: MCP_TOOL_ANNOTATIONS.get_board.title,
       description:
-        "Fetch a board summary and its ordered cards (including inputRequest answers for resuming blocked work), with optional column/agent filters.",
+        "Fetch a board summary and its ordered cards (including inputRequest answers for resuming blocked work), with optional column/agent filters. Pass includeDescriptions: false to omit card descriptions for compact output.",
       inputSchema: {
         boardId: boardIdSchema,
         column: boardColumnSchema.optional(),
         claimedBy: z.string().min(1).max(120).optional(),
         needsInputOnly: z.boolean().optional(),
+        includeDescriptions: z.boolean().optional(),
       },
       annotations: MCP_TOOL_ANNOTATIONS.get_board,
     },
@@ -1314,16 +1316,52 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
           ...(args.claimedBy !== undefined ? { claimedBy: args.claimedBy } : {}),
           ...(args.needsInputOnly !== undefined ? { needsInputOnly: args.needsInputOnly } : {}),
         });
+        const includeDescriptions = args.includeDescriptions !== false;
         const cards = detail.cards.map((card) => {
-          const { attachmentCount, ...rest } = card;
-          return typeof attachmentCount === "number" && attachmentCount > 0
-            ? { ...rest, attachmentCount }
-            : rest;
+          const { attachmentCount, description, ...rest } = card;
+          return {
+            ...rest,
+            ...(includeDescriptions ? { description } : {}),
+            ...(typeof attachmentCount === "number" && attachmentCount > 0
+              ? { attachmentCount }
+              : {}),
+          };
         });
         return okResult({
           board: detail.board,
           cards,
           studioUrl: buildBoardUrl(webUrl, detail.board.id),
+        });
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 19. get_card
+  server.registerTool(
+    "get_card",
+    {
+      title: MCP_TOOL_ANNOTATIONS.get_card.title,
+      description:
+        "Fetch full details for a single board card including its description, attachment metadata, and event history.",
+      inputSchema: {
+        boardId: boardIdSchema,
+        cardId: boardCardIdSchema,
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.get_card,
+    },
+    async (args) => {
+      try {
+        const [detail, attachmentPage] = await Promise.all([
+          client.getCard(args.boardId, args.cardId),
+          client.listCardAttachments(args.boardId, args.cardId, { limit: 100, offset: 0 }),
+        ]);
+        return okResult({
+          card: detail.card,
+          attachments: attachmentPage.attachments,
+          events: detail.events,
+          studioUrl: buildBoardUrl(webUrl, args.boardId),
         });
       } catch (err) {
         return formatToolError(err);
@@ -2004,7 +2042,43 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
     },
   );
 
-  // 28. remove_card_attachment
+  // 28. create_card_attachment_upload_ticket
+  server.registerTool(
+    "create_card_attachment_upload_ticket",
+    {
+      title: MCP_TOOL_ANNOTATIONS.create_card_attachment_upload_ticket.title,
+      description:
+        "Mint a short-lived, single-card multipart upload ticket URL so a client or agent can upload a file directly via HTTP POST without embedding base64 in MCP tool arguments.",
+      inputSchema: {
+        boardId: boardIdSchema,
+        cardId: boardCardIdSchema,
+        maxBytes: z.number().int().positive().max(MAX_BOARD_ATTACHMENT_BYTES).optional(),
+        ttlSeconds: z
+          .number()
+          .int()
+          .min(30)
+          .max(MAX_ATTACHMENT_UPLOAD_TICKET_TTL_SECONDS)
+          .optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.create_card_attachment_upload_ticket,
+    },
+    async (args) => {
+      try {
+        const ticket = await client.createCardAttachmentUploadTicket(args.boardId, args.cardId, {
+          ...(args.maxBytes !== undefined ? { maxBytes: args.maxBytes } : {}),
+          ...(args.ttlSeconds !== undefined ? { ttlSeconds: args.ttlSeconds } : {}),
+        });
+        return okResult({
+          ...ticket,
+          studioUrl: buildBoardUrl(webUrl, args.boardId),
+        });
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 29. remove_card_attachment
   server.registerTool(
     "remove_card_attachment",
     {

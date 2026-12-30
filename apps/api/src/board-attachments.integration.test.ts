@@ -2,19 +2,23 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { blobs, createDbClient, type DbClient, migrateDb, seedLocalWorkspace } from "@arti/db";
-import type {
-  ApiError,
-  BoardCard,
-  BoardCardAttachment,
-  BoardCardDetailResponse,
-  BoardDetailResponse,
-  BoardSummary,
-  ListBoardCardAttachmentsResponse,
+import {
+  type ApiError,
+  BOARD_ATTACHMENT_MIME_TYPES,
+  type BoardCard,
+  type BoardCardAttachment,
+  type BoardCardAttachmentUploadTicketResponse,
+  type BoardCardDetailResponse,
+  type BoardDetailResponse,
+  type BoardSummary,
+  type ListBoardCardAttachmentsResponse,
 } from "@arti/shared";
 import { blobKeyForSha256, computeSha256Hex, LocalFsStorageAdapter } from "@arti/storage";
 import { eq } from "drizzle-orm";
+import { SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type ApiLogger, createApp } from "./app.js";
+import { ATTACHMENT_UPLOAD_TICKET_PURPOSE } from "./auth/attachment-upload-ticket.js";
 import { type ApiConfig, parseApiConfig } from "./config.js";
 
 const silentLogger: ApiLogger = {
@@ -697,5 +701,229 @@ describe("Board Card Attachments REST API integration", () => {
         )
       ).status,
     ).toBe(404);
+  });
+
+  it("mints single-use upload tickets and supports direct unauthenticated multipart uploads with strict enforcement", async () => {
+    await harness.dbClient.close();
+    await rm(harness.storageDir, { recursive: true, force: true });
+
+    harness = await createTestHarness({
+      authMode: "multi-user",
+      allowRegistration: true,
+      apiOrigin: "https://api.example.test",
+      maxBoardAttachmentBytes: 4096,
+    });
+
+    const registerUser = async (email: string, name: string): Promise<string> => {
+      const res = await harness.app.request(
+        jsonRequest("/v1/auth/register", {
+          method: "POST",
+          body: { email, password: "Password123!", name },
+        }),
+      );
+      expect(res.status).toBe(201);
+      const body = (await res.json()) as { accessToken: string };
+      return body.accessToken;
+    };
+
+    const tokenA = await registerUser("ticket-alice@example.com", "Alice");
+    const tokenB = await registerUser("ticket-bob@example.com", "Bob");
+    const authA = { Authorization: `Bearer ${tokenA}` };
+    const authB = { Authorization: `Bearer ${tokenB}` };
+
+    const { board: boardA, card: cardA } = await createBoardAndCard(harness.app, authA);
+    const { board: boardA2, card: cardA2 } = await createBoardAndCard(harness.app, authA);
+
+    // 1. Cross-workspace mint attempt -> 404
+    const crossWorkspaceMintRes = await harness.app.request(
+      jsonRequest(`/v1/boards/${boardA.id}/cards/${cardA.id}/attachments/upload-ticket`, {
+        method: "POST",
+        headers: authB,
+        body: {},
+      }),
+    );
+    expect(crossWorkspaceMintRes.status).toBe(404);
+
+    // 2. Mint upload ticket for cardA -> 201 + Cache-Control: no-store
+    const mintRes = await harness.app.request(
+      jsonRequest(`/v1/boards/${boardA.id}/cards/${cardA.id}/attachments/upload-ticket`, {
+        method: "POST",
+        headers: authA,
+        body: { ttlSeconds: 90, maxBytes: 1024 },
+      }),
+    );
+    expect(mintRes.status).toBe(201);
+    expect(mintRes.headers.get("cache-control")).toBe("no-store");
+    const ticketBody = (await mintRes.json()) as BoardCardAttachmentUploadTicketResponse;
+    expect(ticketBody.ticket.split(".")).toHaveLength(3);
+    expect(ticketBody.boardId).toBe(boardA.id);
+    expect(ticketBody.cardId).toBe(cardA.id);
+    expect(ticketBody.maxBytes).toBe(1024);
+    expect(ticketBody.allowedMimeTypes).toEqual([...BOARD_ATTACHMENT_MIME_TYPES]);
+    expect(Date.parse(ticketBody.expiresAt)).toBeGreaterThan(Date.now());
+    expect(ticketBody.uploadUrl).toBe(
+      `https://api.example.test/v1/boards/${encodeURIComponent(boardA.id)}/cards/${encodeURIComponent(cardA.id)}/attachments/upload?ticket=${encodeURIComponent(ticketBody.ticket)}`,
+    );
+
+    const parsedUploadUrl = new URL(ticketBody.uploadUrl);
+    const uploadPathWithQuery = `${parsedUploadUrl.pathname}${parsedUploadUrl.search}`;
+
+    // 3. Wrong boardId / wrong cardId with valid ticket -> 403
+    const wrongBoardRes = await harness.app.request(
+      multipartUploadRequest(
+        `/v1/boards/${boardA2.id}/cards/${cardA.id}/attachments/upload?ticket=${encodeURIComponent(ticketBody.ticket)}`,
+        {
+          bytes: VALID_PNG,
+          filename: "wrong-board.png",
+          mimeType: "image/png",
+        },
+      ),
+    );
+    expect(wrongBoardRes.status).toBe(403);
+
+    const wrongCardRes = await harness.app.request(
+      multipartUploadRequest(
+        `/v1/boards/${boardA.id}/cards/${cardA2.id}/attachments/upload?ticket=${encodeURIComponent(ticketBody.ticket)}`,
+        {
+          bytes: VALID_PNG,
+          filename: "wrong-card.png",
+          mimeType: "image/png",
+        },
+      ),
+    );
+    expect(wrongCardRes.status).toBe(403);
+
+    // 4. Spoofed MIME (415) and oversized payload (> ticket maxBytes 1024 -> 413) rejected via ticket upload
+    const htmlBytes = new TextEncoder().encode("<html><script>alert(1)</script></html>");
+    const spoofedRes = await harness.app.request(
+      multipartUploadRequest(uploadPathWithQuery, {
+        bytes: htmlBytes,
+        filename: "spoof.png",
+        mimeType: "image/png",
+      }),
+    );
+    expect(spoofedRes.status).toBe(415);
+
+    const oversizedBytes = new TextEncoder().encode("a".repeat(1200));
+    const oversizedRes = await harness.app.request(
+      multipartUploadRequest(uploadPathWithQuery, {
+        bytes: oversizedBytes,
+        filename: "too-big.txt",
+        mimeType: "text/plain",
+      }),
+    );
+    expect(oversizedRes.status).toBe(413);
+
+    // 5. Direct multipart upload to uploadUrl WITHOUT Authorization header -> 201
+    const uploadRes = await harness.app.request(
+      multipartUploadRequest(uploadPathWithQuery, {
+        bytes: VALID_PNG,
+        filename: "direct-upload.png",
+        mimeType: "image/png",
+      }),
+    );
+    expect(uploadRes.status).toBe(201);
+    expect(uploadRes.headers.get("cache-control")).toBe("no-store");
+    const uploadPayload = (await uploadRes.json()) as { attachment: BoardCardAttachment };
+    expect(uploadPayload.attachment.id).toMatch(/^att_/);
+    expect(uploadPayload.attachment.cardId).toBe(cardA.id);
+    expect(uploadPayload.attachment.filename).toBe("direct-upload.png");
+    expect(uploadPayload.attachment.detectedMimeType).toBe("image/png");
+    expect(uploadPayload.attachment.sizeBytes).toBe(VALID_PNG.byteLength);
+    expect(uploadPayload.attachment.sha256).toBe(computeSha256Hex(VALID_PNG));
+
+    // Verify card attachmentCount incremented & attachment_added event recorded
+    const cardDetailRes = await harness.app.request(
+      jsonRequest(`/v1/boards/${boardA.id}/cards/${cardA.id}`, { headers: authA }),
+    );
+    expect(cardDetailRes.status).toBe(200);
+    const cardDetail = (await cardDetailRes.json()) as BoardCardDetailResponse;
+    expect(cardDetail.card.attachmentCount).toBe(1);
+    expect(cardDetail.events.filter((e) => e.kind === "attachment_added")).toHaveLength(1);
+
+    // 6. Single-use replay rejection -> 401 on second use of same ticket
+    const replayRes = await harness.app.request(
+      multipartUploadRequest(uploadPathWithQuery, {
+        bytes: VALID_PNG,
+        filename: "replay.png",
+        mimeType: "image/png",
+      }),
+    );
+    expect(replayRes.status).toBe(401);
+
+    // 7. Missing / tampered / expired ticket -> 401
+    const missingTicketRes = await harness.app.request(
+      multipartUploadRequest(`/v1/boards/${boardA.id}/cards/${cardA.id}/attachments/upload`, {
+        bytes: VALID_PNG,
+        filename: "no-ticket.png",
+        mimeType: "image/png",
+      }),
+    );
+    expect(missingTicketRes.status).toBe(401);
+
+    const tamperedTicketRes = await harness.app.request(
+      multipartUploadRequest(
+        `/v1/boards/${boardA.id}/cards/${cardA.id}/attachments/upload?ticket=${encodeURIComponent(`${ticketBody.ticket.slice(0, -4)}XXXX`)}`,
+        {
+          bytes: VALID_PNG,
+          filename: "tampered.png",
+          mimeType: "image/png",
+        },
+      ),
+    );
+    expect(tamperedTicketRes.status).toBe(401);
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expiredTicket = await new SignJWT({
+      purpose: ATTACHMENT_UPLOAD_TICKET_PURPOSE,
+      workspaceId: boardA.workspaceId,
+      boardId: boardA.id,
+      cardId: cardA.id,
+      actorId: "expired-actor",
+      maxBytes: 1024,
+    })
+      .setProtectedHeader({ alg: "HS256", typ: "JWT" })
+      .setJti("expired-integration-jti")
+      .setIssuedAt(nowSec - 120)
+      .setExpirationTime(nowSec - 5)
+      .sign(new TextEncoder().encode(harness.config.jwtSecret));
+
+    const expiredTicketRes = await harness.app.request(
+      multipartUploadRequest(`/v1/boards/${boardA.id}/cards/${cardA.id}/attachments/upload`, {
+        bytes: VALID_PNG,
+        filename: "expired.png",
+        mimeType: "image/png",
+        headers: { "X-Upload-Ticket": expiredTicket },
+      }),
+    );
+    expect(expiredTicketRes.status).toBe(401);
+
+    // 8. X-Upload-Ticket header also works for a freshly minted ticket (empty body uses defaults)
+    const mint2Res = await harness.app.request(
+      new Request(
+        `http://localhost/v1/boards/${boardA.id}/cards/${cardA.id}/attachments/upload-ticket`,
+        {
+          method: "POST",
+          headers: authA,
+        },
+      ),
+    );
+    expect(mint2Res.status).toBe(201);
+    const ticket2 = (await mint2Res.json()) as BoardCardAttachmentUploadTicketResponse;
+    expect(ticket2.maxBytes).toBe(4096);
+
+    const headerUploadRes = await harness.app.request(
+      multipartUploadRequest(`/v1/boards/${boardA.id}/cards/${cardA.id}/attachments/upload`, {
+        bytes: VALID_PDF,
+        filename: "via-header.pdf",
+        mimeType: "application/pdf",
+        headers: { "X-Upload-Ticket": ticket2.ticket },
+      }),
+    );
+    expect(headerUploadRes.status).toBe(201);
+    const headerUploadPayload = (await headerUploadRes.json()) as {
+      attachment: BoardCardAttachment;
+    };
+    expect(headerUploadPayload.attachment.detectedMimeType).toBe("application/pdf");
   });
 });
