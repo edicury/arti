@@ -8,6 +8,8 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Eye,
   FileCode,
@@ -37,6 +39,8 @@ import {
   extractPastedImageFiles,
   formatAttachmentUploadError,
   formatFileSize,
+  getAdjacentAttachmentId,
+  getAttachmentPreviewKind,
   isRasterImageMimeType,
   isTextPreviewMimeType,
   MAX_TEXT_PREVIEW_BYTES,
@@ -51,8 +55,7 @@ export interface CardAttachmentsSectionProps {
   readonly onPreviewOpenChange?: ((open: boolean) => void) | undefined;
 }
 
-interface TextPreviewState {
-  readonly attachment: BoardCardAttachment;
+interface CachedTextPreview {
   readonly content: string;
   readonly truncated: boolean;
 }
@@ -108,15 +111,10 @@ export function CardAttachmentsSection({
   );
   const loadingThumbnailIdsRef = useRef<Set<string>>(new Set());
 
-  // Preview modals
-  const [lightboxAttachment, setLightboxAttachment] = useState<BoardCardAttachment | null>(null);
-  const [textPreview, setTextPreview] = useState<TextPreviewState | null>(null);
-
-  const isPreviewOpen = lightboxAttachment !== null || textPreview !== null;
-
-  useEffect(() => {
-    onPreviewOpenChange?.(isPreviewOpen);
-  }, [isPreviewOpen, onPreviewOpenChange]);
+  // Unified attachment preview modal state
+  const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
+  const [textPreviews, setTextPreviews] = useState<Readonly<Record<string, CachedTextPreview>>>({});
+  const [previewLoadError, setPreviewLoadError] = useState<string | null>(null);
 
   const attachmentsQuery = useQuery({
     queryKey: ["board-card-attachments", boardId, cardId],
@@ -126,6 +124,19 @@ export function CardAttachmentsSection({
 
   const attachments = attachmentsQuery.data?.attachments ?? [];
   const totalCount = attachmentsQuery.data?.total ?? initialAttachmentCount;
+
+  const previewIndex = useMemo(() => {
+    if (previewAttachmentId === null) return -1;
+    return attachments.findIndex((att) => att.id === previewAttachmentId);
+  }, [attachments, previewAttachmentId]);
+
+  const activePreviewAttachment = previewIndex >= 0 ? (attachments[previewIndex] ?? null) : null;
+  const isPreviewOpen = activePreviewAttachment !== null;
+  const canNavigatePreview = attachments.length > 1;
+
+  useEffect(() => {
+    onPreviewOpenChange?.(isPreviewOpen);
+  }, [isPreviewOpen, onPreviewOpenChange]);
 
   // Synchronize parent caches so BoardDetailPage tiles & CardDetailDrawer reflect count immediately
   const syncCardAttachmentCount = useCallback(
@@ -163,8 +174,9 @@ export function CardAttachmentsSection({
     loadingThumbnailIdsRef.current.clear();
     setThumbnailUrls({});
     setFailedThumbnailIds(new Set());
-    setLightboxAttachment(null);
-    setTextPreview(null);
+    setPreviewAttachmentId(null);
+    setTextPreviews({});
+    setPreviewLoadError(null);
     setConfirmDeleteId(null);
     setErrorMsg(null);
     setStatusMessage(null);
@@ -177,19 +189,144 @@ export function CardAttachmentsSection({
     };
   }, [cardScopeKey]);
 
-  // Close lightbox/text preview on Escape
+  const handleStepPreview = useCallback(
+    (direction: "prev" | "next"): void => {
+      if (previewAttachmentId === null) return;
+      const nextId = getAdjacentAttachmentId(attachments, previewAttachmentId, direction);
+      if (nextId !== null) {
+        setPreviewLoadError(null);
+        setPreviewAttachmentId(nextId);
+      }
+    },
+    [attachments, previewAttachmentId],
+  );
+
+  // Keyboard navigation while attachment preview is open: Escape, ArrowLeft, ArrowRight, Home, End
   useEffect(() => {
     if (!isPreviewOpen) return;
     const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.metaKey || event.ctrlKey || event.altKey) {
+        return;
+      }
       if (event.key === "Escape") {
+        event.preventDefault();
         event.stopPropagation();
-        setLightboxAttachment(null);
-        setTextPreview(null);
+        setPreviewAttachmentId(null);
+        setPreviewLoadError(null);
+        return;
+      }
+      if (!canNavigatePreview) return;
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        event.stopPropagation();
+        handleStepPreview("prev");
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        event.stopPropagation();
+        handleStepPreview("next");
+      } else if (event.key === "Home") {
+        const first = attachments[0];
+        if (first !== undefined) {
+          event.preventDefault();
+          event.stopPropagation();
+          setPreviewLoadError(null);
+          setPreviewAttachmentId(first.id);
+        }
+      } else if (event.key === "End") {
+        const last = attachments[attachments.length - 1];
+        if (last !== undefined) {
+          event.preventDefault();
+          event.stopPropagation();
+          setPreviewLoadError(null);
+          setPreviewAttachmentId(last.id);
+        }
       }
     };
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [isPreviewOpen]);
+  }, [attachments, canNavigatePreview, handleStepPreview, isPreviewOpen]);
+
+  // Load image blob or text content on demand whenever the active preview attachment changes
+  useEffect(() => {
+    if (activePreviewAttachment === null) return;
+    const kind = getAttachmentPreviewKind(activePreviewAttachment.detectedMimeType);
+    if (kind === "unsupported") {
+      setLoadingPreviewId(null);
+      setPreviewLoadError(null);
+      return;
+    }
+
+    if (kind === "image") {
+      const store = urlStoreRef.current;
+      if (store?.has(activePreviewAttachment.id)) {
+        setLoadingPreviewId(null);
+        setPreviewLoadError(null);
+        return;
+      }
+      const controller = new AbortController();
+      setLoadingPreviewId(activePreviewAttachment.id);
+      setPreviewLoadError(null);
+      void apiClient
+        .downloadCardAttachmentBlob(boardId, cardId, activePreviewAttachment.id, {
+          signal: controller.signal,
+        })
+        .then(({ blob }) => {
+          if (controller.signal.aborted || urlStoreRef.current === null) return;
+          const objectUrl = urlStoreRef.current.set(activePreviewAttachment.id, blob);
+          setThumbnailUrls((prev) => ({ ...prev, [activePreviewAttachment.id]: objectUrl }));
+        })
+        .catch((err) => {
+          if (controller.signal.aborted) return;
+          setPreviewLoadError(formatAttachmentUploadError(err));
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setLoadingPreviewId((current) =>
+              current === activePreviewAttachment.id ? null : current,
+            );
+          }
+        });
+      return () => controller.abort();
+    }
+
+    if (kind === "text") {
+      if (textPreviews[activePreviewAttachment.id] !== undefined) {
+        setLoadingPreviewId(null);
+        setPreviewLoadError(null);
+        return;
+      }
+      const controller = new AbortController();
+      setLoadingPreviewId(activePreviewAttachment.id);
+      setPreviewLoadError(null);
+      void apiClient
+        .downloadCardAttachmentBlob(boardId, cardId, activePreviewAttachment.id, {
+          signal: controller.signal,
+        })
+        .then(async ({ blob }) => {
+          if (controller.signal.aborted) return;
+          const truncated = blob.size > MAX_TEXT_PREVIEW_BYTES;
+          const slice = truncated ? blob.slice(0, MAX_TEXT_PREVIEW_BYTES) : blob;
+          const content = await slice.text();
+          if (controller.signal.aborted) return;
+          setTextPreviews((prev) => ({
+            ...prev,
+            [activePreviewAttachment.id]: { content, truncated },
+          }));
+        })
+        .catch((err) => {
+          if (controller.signal.aborted) return;
+          setPreviewLoadError(formatAttachmentUploadError(err));
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setLoadingPreviewId((current) =>
+              current === activePreviewAttachment.id ? null : current,
+            );
+          }
+        });
+      return () => controller.abort();
+    }
+  }, [activePreviewAttachment, boardId, cardId, textPreviews]);
 
   // Fetch authenticated blobs for raster image thumbnails and revoke stale ones
   const rasterImageAttachments = useMemo(
@@ -357,12 +494,16 @@ export function CardAttachmentsSection({
         delete next[attachmentId];
         return next;
       });
-      if (lightboxAttachment?.id === attachmentId) {
-        setLightboxAttachment(null);
+      if (previewAttachmentId === attachmentId) {
+        const nextId = getAdjacentAttachmentId(attachments, attachmentId, "next");
+        setPreviewAttachmentId(nextId !== attachmentId ? nextId : null);
       }
-      if (textPreview?.attachment.id === attachmentId) {
-        setTextPreview(null);
-      }
+      setTextPreviews((prev) => {
+        if (!(attachmentId in prev)) return prev;
+        const next = { ...prev };
+        delete next[attachmentId];
+        return next;
+      });
       setConfirmDeleteId(null);
       setErrorMsg(null);
       setStatusMessage("Attachment removed.");
@@ -467,39 +608,10 @@ export function CardAttachmentsSection({
     }
   };
 
-  const handleOpenTextPreview = async (attachment: BoardCardAttachment): Promise<void> => {
+  const handleOpenPreview = (attachment: BoardCardAttachment): void => {
     setErrorMsg(null);
-    setLoadingPreviewId(attachment.id);
-    try {
-      const { blob } = await apiClient.downloadCardAttachmentBlob(boardId, cardId, attachment.id);
-      const truncated = blob.size > MAX_TEXT_PREVIEW_BYTES;
-      const slice = truncated ? blob.slice(0, MAX_TEXT_PREVIEW_BYTES) : blob;
-      const content = await slice.text();
-      setTextPreview({ attachment, content, truncated });
-    } catch (err) {
-      setErrorMsg(formatAttachmentUploadError(err));
-    } finally {
-      setLoadingPreviewId(null);
-    }
-  };
-
-  const handleOpenImageLightbox = async (attachment: BoardCardAttachment): Promise<void> => {
-    setErrorMsg(null);
-    const store = urlStoreRef.current;
-    if (store !== null && !store.has(attachment.id)) {
-      setLoadingPreviewId(attachment.id);
-      try {
-        const { blob } = await apiClient.downloadCardAttachmentBlob(boardId, cardId, attachment.id);
-        const objectUrl = store.set(attachment.id, blob);
-        setThumbnailUrls((prev) => ({ ...prev, [attachment.id]: objectUrl }));
-      } catch (err) {
-        setErrorMsg(formatAttachmentUploadError(err));
-        return;
-      } finally {
-        setLoadingPreviewId(null);
-      }
-    }
-    setLightboxAttachment(attachment);
+    setPreviewLoadError(null);
+    setPreviewAttachmentId(attachment.id);
   };
 
   const isUploading = uploadProgress !== null;
@@ -658,7 +770,7 @@ export function CardAttachmentsSection({
                   {isImage ? (
                     <button
                       type="button"
-                      onClick={() => void handleOpenImageLightbox(att)}
+                      onClick={() => handleOpenPreview(att)}
                       title={`Preview ${att.filename}`}
                       aria-label={`Preview image ${att.filename}`}
                       className="relative flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-md border border-zinc-200 bg-zinc-100 transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900 dark:border-zinc-700 dark:bg-zinc-800 dark:focus-visible:ring-zinc-300"
@@ -712,7 +824,7 @@ export function CardAttachmentsSection({
                       size="sm"
                       variant="ghost"
                       disabled={isLoadingPreviewThis}
-                      onClick={() => void handleOpenImageLightbox(att)}
+                      onClick={() => handleOpenPreview(att)}
                       aria-label={`Preview ${att.filename}`}
                       title="Preview image"
                       className="h-7 px-2 text-[11px]"
@@ -732,7 +844,7 @@ export function CardAttachmentsSection({
                       size="sm"
                       variant="ghost"
                       disabled={isLoadingPreviewThis}
-                      onClick={() => void handleOpenTextPreview(att)}
+                      onClick={() => handleOpenPreview(att)}
                       aria-label={`Preview text of ${att.filename}`}
                       title="Preview as plain text"
                       className="h-7 px-2 text-[11px]"
@@ -807,123 +919,196 @@ export function CardAttachmentsSection({
         </ul>
       )}
 
-      {/* Authenticated Image Lightbox */}
-      {lightboxAttachment !== null && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Image preview: ${lightboxAttachment.filename}`}
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4"
-        >
-          <button
-            type="button"
-            aria-label="Close image preview"
-            onClick={() => setLightboxAttachment(null)}
-            className="fixed inset-0 bg-black/75 backdrop-blur-xs"
-          />
-          <div className="relative z-10 flex max-h-[90vh] max-w-[90vw] flex-col overflow-hidden rounded-xl border border-zinc-700 bg-zinc-950 text-zinc-50 shadow-2xl">
-            <div className="flex items-center justify-between gap-4 border-b border-zinc-800 px-4 py-2.5 text-xs">
-              <div className="min-w-0">
-                <p className="truncate font-medium">{lightboxAttachment.filename}</p>
-                <p className="font-mono text-[11px] text-zinc-400">
-                  {formatFileSize(lightboxAttachment.sizeBytes)} ·{" "}
-                  {lightboxAttachment.detectedMimeType}
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Button
+      {/* Unified Attachment Preview Modal with < / > and keyboard navigation */}
+      {activePreviewAttachment !== null &&
+        (() => {
+          const previewKind = getAttachmentPreviewKind(activePreviewAttachment.detectedMimeType);
+          const activeText = textPreviews[activePreviewAttachment.id];
+          const activeImageUrl = thumbnailUrls[activePreviewAttachment.id];
+          const isDarkSurface = previewKind === "image";
+
+          return (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Attachment preview: ${activePreviewAttachment.filename}`}
+              className="fixed inset-0 z-[60] flex items-center justify-center p-4 sm:px-16"
+            >
+              <button
+                type="button"
+                aria-label="Close attachment preview"
+                onClick={() => {
+                  setPreviewAttachmentId(null);
+                  setPreviewLoadError(null);
+                }}
+                className="fixed inset-0 bg-black/75 backdrop-blur-xs"
+              />
+
+              {canNavigatePreview && (
+                <button
                   type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void handleDownload(lightboxAttachment)}
-                  className="h-7 border-zinc-700 bg-zinc-900 px-2.5 text-[11px] text-zinc-100 hover:bg-zinc-800"
+                  aria-label="Previous attachment"
+                  title="Previous attachment (←)"
+                  onClick={() => handleStepPreview("prev")}
+                  className="fixed left-3 top-1/2 z-20 flex h-10 w-10 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-zinc-700/80 bg-zinc-950/90 text-zinc-100 shadow-lg backdrop-blur-xs transition-colors hover:border-zinc-500 hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white sm:left-5 sm:h-11 sm:w-11"
                 >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Download</span>
-                </Button>
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  aria-label="Close preview"
-                  onClick={() => setLightboxAttachment(null)}
-                  className="h-7 w-7 text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                  <ChevronLeft className="h-5 w-5" />
+                </button>
+              )}
+
+              <div
+                className={cn(
+                  "relative z-10 flex max-h-[90vh] flex-col overflow-hidden rounded-xl border shadow-2xl",
+                  previewKind === "text"
+                    ? "w-full max-w-3xl border-zinc-200 bg-white text-zinc-950 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-50"
+                    : previewKind === "image"
+                      ? "max-w-[90vw] border-zinc-700 bg-zinc-950 text-zinc-50"
+                      : "w-full max-w-md border-zinc-200 bg-white text-zinc-950 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-50",
+                )}
+              >
+                <div
+                  className={cn(
+                    "flex items-center justify-between gap-4 border-b px-4 py-2.5 text-xs",
+                    isDarkSurface ? "border-zinc-800" : "border-zinc-200 dark:border-zinc-800",
+                  )}
                 >
-                  <X className="h-4 w-4" />
-                </Button>
-              </div>
-            </div>
-            <div className="flex items-center justify-center overflow-auto bg-zinc-900/60 p-4">
-              {thumbnailUrls[lightboxAttachment.id] !== undefined ? (
-                <img
-                  src={thumbnailUrls[lightboxAttachment.id]}
-                  alt={lightboxAttachment.filename}
-                  className="max-h-[75vh] max-w-[85vw] rounded object-contain"
-                />
-              ) : (
-                <div className="flex items-center gap-2 py-12 text-xs text-zinc-400">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Loading image…</span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <p className="truncate font-medium">{activePreviewAttachment.filename}</p>
+                      {canNavigatePreview && (
+                        <span
+                          className={cn(
+                            "shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-medium",
+                            isDarkSurface
+                              ? "bg-zinc-800 text-zinc-300"
+                              : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300",
+                          )}
+                        >
+                          {previewIndex + 1} / {attachments.length}
+                        </span>
+                      )}
+                    </div>
+                    <p
+                      className={cn(
+                        "font-mono text-[11px]",
+                        isDarkSurface ? "text-zinc-400" : "text-zinc-500 dark:text-zinc-400",
+                      )}
+                    >
+                      {formatFileSize(activePreviewAttachment.sizeBytes)} ·{" "}
+                      {activePreviewAttachment.detectedMimeType}
+                      {previewKind === "text" && activeText?.truncated
+                        ? " · showing first 200 KB"
+                        : ""}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleDownload(activePreviewAttachment)}
+                      className={cn(
+                        "h-7 px-2.5 text-[11px]",
+                        isDarkSurface &&
+                          "border-zinc-700 bg-zinc-900 text-zinc-100 hover:bg-zinc-800",
+                      )}
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Download</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      aria-label="Close preview"
+                      onClick={() => {
+                        setPreviewAttachmentId(null);
+                        setPreviewLoadError(null);
+                      }}
+                      className={cn(
+                        "h-7 w-7",
+                        isDarkSurface && "text-zinc-300 hover:bg-zinc-800 hover:text-white",
+                      )}
+                    >
+                      <X className="h-4 w-4" />
+                    </Button>
+                  </div>
                 </div>
+
+                {previewLoadError !== null ? (
+                  <div className="flex flex-col items-center justify-center gap-2 px-6 py-12 text-center text-xs text-red-400">
+                    <AlertCircle className="h-5 w-5" />
+                    <p>{previewLoadError}</p>
+                  </div>
+                ) : previewKind === "image" ? (
+                  <div className="flex items-center justify-center overflow-auto bg-zinc-900/60 p-4">
+                    {activeImageUrl !== undefined ? (
+                      <img
+                        src={activeImageUrl}
+                        alt={activePreviewAttachment.filename}
+                        className="max-h-[75vh] max-w-[80vw] rounded object-contain"
+                      />
+                    ) : (
+                      <div className="flex items-center gap-2 py-12 text-xs text-zinc-400">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span>Loading image…</span>
+                      </div>
+                    )}
+                  </div>
+                ) : previewKind === "text" ? (
+                  activeText !== undefined ? (
+                    <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words bg-zinc-50 p-4 font-mono text-xs leading-relaxed text-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-200">
+                      {activeText.content}
+                    </pre>
+                  ) : (
+                    <div className="flex items-center justify-center gap-2 py-12 text-xs text-zinc-500 dark:text-zinc-400">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Loading text preview…</span>
+                    </div>
+                  )
+                ) : (
+                  <div className="flex flex-col items-center justify-center gap-3 px-6 py-10 text-center">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900">
+                      {renderAttachmentTypeIcon(activePreviewAttachment.detectedMimeType)}
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-sm font-medium">{activePreviewAttachment.filename}</p>
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                        Inline preview isn&apos;t available for{" "}
+                        <span className="font-mono">
+                          {activePreviewAttachment.detectedMimeType}
+                        </span>
+                        .
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleDownload(activePreviewAttachment)}
+                      className="h-8 px-3 text-xs"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Download file</span>
+                    </Button>
+                  </div>
+                )}
+              </div>
+
+              {canNavigatePreview && (
+                <button
+                  type="button"
+                  aria-label="Next attachment"
+                  title="Next attachment (→)"
+                  onClick={() => handleStepPreview("next")}
+                  className="fixed right-3 top-1/2 z-20 flex h-10 w-10 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-zinc-700/80 bg-zinc-950/90 text-zinc-100 shadow-lg backdrop-blur-xs transition-colors hover:border-zinc-500 hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white sm:right-5 sm:h-11 sm:w-11"
+                >
+                  <ChevronRight className="h-5 w-5" />
+                </button>
               )}
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Escaped Plain-Text Preview Modal (strictly textContent via <pre>, never HTML/SVG/iframe) */}
-      {textPreview !== null && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Text preview: ${textPreview.attachment.filename}`}
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4"
-        >
-          <button
-            type="button"
-            aria-label="Close text preview"
-            onClick={() => setTextPreview(null)}
-            className="fixed inset-0 bg-black/65 backdrop-blur-xs"
-          />
-          <div className="relative z-10 flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white text-zinc-950 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-50">
-            <div className="flex items-center justify-between gap-4 border-b border-zinc-200 px-4 py-2.5 text-xs dark:border-zinc-800">
-              <div className="min-w-0">
-                <p className="truncate font-medium">{textPreview.attachment.filename}</p>
-                <p className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
-                  {formatFileSize(textPreview.attachment.sizeBytes)} ·{" "}
-                  {textPreview.attachment.detectedMimeType}
-                  {textPreview.truncated ? " · showing first 200 KB" : ""}
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void handleDownload(textPreview.attachment)}
-                  className="h-7 px-2.5 text-[11px]"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Download</span>
-                </Button>
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  aria-label="Close text preview"
-                  onClick={() => setTextPreview(null)}
-                  className="h-7 w-7"
-                >
-                  <X className="h-4 w-4" />
-                </Button>
-              </div>
-            </div>
-            <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words bg-zinc-50 p-4 font-mono text-xs leading-relaxed text-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-200">
-              {textPreview.content}
-            </pre>
-          </div>
-        </div>
-      )}
+          );
+        })()}
     </section>
   );
 }
