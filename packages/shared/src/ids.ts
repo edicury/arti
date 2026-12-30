@@ -22,6 +22,7 @@ export const ID_PREFIXES = {
   board: "brd",
   boardCard: "crd",
   boardCardEvent: "cev",
+  attachment: "att",
 } as const;
 
 export type IdPrefix = (typeof ID_PREFIXES)[keyof typeof ID_PREFIXES];
@@ -124,6 +125,10 @@ export const boardCardEventIdSchema = z
     "Invalid board card event ID",
   );
 
+export const attachmentIdSchema = z
+  .string()
+  .regex(new RegExp(`^${ID_PREFIXES.attachment}_${ULID_PATTERN}$`), "Invalid attachment ID");
+
 export type ArtifactId = z.infer<typeof artifactIdSchema>;
 export type VersionId = z.infer<typeof versionIdSchema>;
 export type WorkspaceId = z.infer<typeof workspaceIdSchema>;
@@ -140,6 +145,7 @@ export type FolderId = z.infer<typeof folderIdSchema>;
 export type BoardId = z.infer<typeof boardIdSchema>;
 export type BoardCardId = z.infer<typeof boardCardIdSchema>;
 export type BoardCardEventId = z.infer<typeof boardCardEventIdSchema>;
+export type AttachmentId = z.infer<typeof attachmentIdSchema>;
 
 export function createArtifactId(now?: number): ArtifactId {
   return `${ID_PREFIXES.artifact}_${generateUlid(now)}`;
@@ -203,4 +209,8 @@ export function createBoardCardId(now?: number): BoardCardId {
 
 export function createBoardCardEventId(now?: number): BoardCardEventId {
   return `${ID_PREFIXES.boardCardEvent}_${generateUlid(now)}`;
+}
+
+export function createAttachmentId(now?: number): AttachmentId {
+  return `${ID_PREFIXES.attachment}_${generateUlid(now)}`;
 }

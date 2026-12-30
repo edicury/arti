@@ -1,4 +1,5 @@
 import type {
+  BoardCardAttachmentMimeType,
   BoardColumn,
   CardActorType,
   CardAgentStatus,
@@ -9,8 +10,19 @@ import type {
   Visibility,
 } from "@arti/shared";
 import { sql } from "drizzle-orm";
-import { boolean, index, integer, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import {
+  boolean,
+  char,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
 import { artifacts } from "./artifacts.js";
+import { blobs } from "./blobs.js";
 import { folders } from "./folders.js";
 import { workspaces } from "./workspaces.js";
 
@@ -99,6 +111,37 @@ export const boardCardEvents = pgTable(
   (table) => [index("board_card_events_card_created_idx").on(table.cardId, table.createdAt)],
 );
 
+export const boardCardAttachments = pgTable(
+  "board_card_attachments",
+  {
+    id: text("id").primaryKey(),
+    cardId: text("card_id")
+      .notNull()
+      .references(() => boardCards.id, { onDelete: "cascade" }),
+    blobSha256: char("blob_sha256", { length: 64 })
+      .notNull()
+      .references(() => blobs.sha256, { onDelete: "restrict" }),
+    filename: text("filename").notNull(),
+    detectedMimeType: text("detected_mime_type").$type<BoardCardAttachmentMimeType>().notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    clientIdempotencyKey: text("client_idempotency_key"),
+  },
+  (table) => [
+    index("board_card_attachments_card_deleted_created_idx").on(
+      table.cardId,
+      table.deletedAt,
+      table.createdAt,
+    ),
+    index("board_card_attachments_blob_sha256_idx").on(table.blobSha256),
+    uniqueIndex("board_card_attachments_card_idempotency_uidx")
+      .on(table.cardId, table.clientIdempotencyKey)
+      .where(sql`${table.clientIdempotencyKey} IS NOT NULL AND ${table.deletedAt} IS NULL`),
+  ],
+);
+
 export type BoardRow = typeof boards.$inferSelect;
 export type NewBoardRow = typeof boards.$inferInsert;
 
@@ -107,3 +150,6 @@ export type NewBoardCardRow = typeof boardCards.$inferInsert;
 
 export type BoardCardEventRow = typeof boardCardEvents.$inferSelect;
 export type NewBoardCardEventRow = typeof boardCardEvents.$inferInsert;
+
+export type BoardCardAttachmentRow = typeof boardCardAttachments.$inferSelect;
+export type NewBoardCardAttachmentRow = typeof boardCardAttachments.$inferInsert;

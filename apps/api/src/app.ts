@@ -33,6 +33,7 @@ import { registerShareRoutes } from "./routes/shares.js";
 import { registerVersionRoutes } from "./routes/versions.js";
 import { ArtifactService } from "./services/artifact-service.js";
 import { BackupService } from "./services/backup-service.js";
+import { BoardAttachmentService } from "./services/board-attachment-service.js";
 import { BoardService } from "./services/board-service.js";
 import { DiffService } from "./services/diff-service.js";
 import { FolderService } from "./services/folder-service.js";
@@ -232,6 +233,7 @@ export function createApp(deps: CreateAppDeps): OpenAPIHono<ApiEnv> {
   const folderService = new FolderService({ db });
   const versionService = new VersionService({ db, storage, config });
   const boardService = new BoardService({ db, versionService });
+  const boardAttachmentService = new BoardAttachmentService({ db, storage, config });
   const diffService = new DiffService({ db, storage, versionService });
   const shareService = new ShareService({ db, storage, versionService });
   const sharingService = new SharingService({ db, config, versionService });
@@ -253,7 +255,7 @@ export function createApp(deps: CreateAppDeps): OpenAPIHono<ApiEnv> {
   registerOAuthRoutes(app, { oauthService, config });
   registerArtifactRoutes(app, { artifactService });
   registerFolderRoutes(app, { folderService, artifactService, versionService, config });
-  registerBoardRoutes(app, { boardService });
+  registerBoardRoutes(app, { boardService, boardAttachmentService });
   registerBackupRoutes(app, { backupService });
   registerVersionRoutes(app, { versionService, diffService });
   registerPreviewTokenRoutes(app, { artifactService, versionService, config });

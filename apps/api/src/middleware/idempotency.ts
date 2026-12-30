@@ -13,9 +13,18 @@ function hashRequest(method: string, path: string, rawBody: string): string {
   return createHash("sha256").update(`${method}\n${path}\n${rawBody}`).digest("hex");
 }
 
+const BOARD_ATTACHMENT_UPLOAD_PATH_RE = /^\/v1\/boards\/[^/]+\/cards\/[^/]+\/attachments\/?$/;
+
 export function createIdempotencyMiddleware(db: ArtiDb): MiddlewareHandler<ApiEnv> {
   return async (c, next) => {
     if (c.req.method !== "POST") {
+      await next();
+      return;
+    }
+
+    // Board attachment uploads enforce content-hash-aware idempotency and bounded
+    // streaming inside BoardAttachmentService rather than hashing raw multipart bodies.
+    if (BOARD_ATTACHMENT_UPLOAD_PATH_RE.test(c.req.path)) {
       await next();
       return;
     }

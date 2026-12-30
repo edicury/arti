@@ -4,7 +4,7 @@ import { artifacts } from "./artifacts.js";
 import { auditEvents } from "./audit-events.js";
 import { apiKeys, oauthAuthCodes, oauthClients, oauthTokens, sessions, users } from "./auth.js";
 import { blobs } from "./blobs.js";
-import { boardCardEvents, boardCards, boards } from "./boards.js";
+import { boardCardAttachments, boardCardEvents, boardCards, boards } from "./boards.js";
 import { folders } from "./folders.js";
 import { idempotencyKeys } from "./idempotency-keys.js";
 import { artifactInspections } from "./inspector.js";
@@ -58,12 +58,15 @@ export {
   type NewBlobRow,
 } from "./blobs.js";
 export {
+  type BoardCardAttachmentRow,
   type BoardCardEventRow,
   type BoardCardRow,
   type BoardRow,
+  boardCardAttachments,
   boardCardEvents,
   boardCards,
   boards,
+  type NewBoardCardAttachmentRow,
   type NewBoardCardEventRow,
   type NewBoardCardRow,
   type NewBoardRow,
@@ -106,6 +109,7 @@ export const schema = {
   boards,
   boardCards,
   boardCardEvents,
+  boardCardAttachments,
   artifacts,
   artifactVersions,
   artifactFiles,

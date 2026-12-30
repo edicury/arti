@@ -64,6 +64,13 @@
       "when": 1797542804544,
       "tag": "0008_strange_thena",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798603364615,
+      "tag": "0009_lively_sleeper",
+      "breakpoints": true
     }
   ]
 }

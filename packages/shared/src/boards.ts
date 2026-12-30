@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { isoTimestampSchema, visibilitySchema } from "./domain.js";
+import { sha256HexSchema } from "./hash.js";
 import {
   artifactIdSchema,
+  attachmentIdSchema,
   boardCardEventIdSchema,
   boardCardIdSchema,
   boardIdSchema,
@@ -69,6 +71,8 @@ export const CARD_EVENT_KINDS = [
   "review_submitted",
   "review_decision",
   "spec_synced",
+  "attachment_added",
+  "attachment_removed",
 ] as const;
 
 export type CardEventKind = (typeof CARD_EVENT_KINDS)[number];
@@ -116,6 +120,57 @@ export const boardSummarySchema = boardSchema.extend({
 
 export type BoardSummary = z.infer<typeof boardSummarySchema>;
 
+export const MAX_BOARD_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+export const MAX_BOARD_ATTACHMENTS_PER_CARD = 20;
+export const MAX_BOARD_CARD_ATTACHMENTS_TOTAL_BYTES = 100 * 1024 * 1024;
+export const MAX_BOARD_ATTACHMENT_FILENAME_LENGTH = 240;
+
+export const BOARD_ATTACHMENT_IMAGE_MIME_TYPES = [
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+] as const;
+
+export type BoardAttachmentImageMimeType = (typeof BOARD_ATTACHMENT_IMAGE_MIME_TYPES)[number];
+
+export const BOARD_ATTACHMENT_MIME_TYPES = [
+  ...BOARD_ATTACHMENT_IMAGE_MIME_TYPES,
+  "application/pdf",
+  "text/plain",
+  "text/markdown",
+  "text/csv",
+  "application/json",
+] as const;
+
+export type BoardCardAttachmentMimeType = (typeof BOARD_ATTACHMENT_MIME_TYPES)[number];
+
+export const boardCardAttachmentMimeTypeSchema = z.enum(BOARD_ATTACHMENT_MIME_TYPES);
+
+export const boardCardAttachmentSchema = z.object({
+  id: attachmentIdSchema,
+  cardId: boardCardIdSchema,
+  filename: z.string().min(1).max(MAX_BOARD_ATTACHMENT_FILENAME_LENGTH),
+  detectedMimeType: boardCardAttachmentMimeTypeSchema,
+  sizeBytes: z.number().int().nonnegative().max(MAX_BOARD_ATTACHMENT_BYTES),
+  sha256: sha256HexSchema,
+  createdBy: z.string().min(1).max(120),
+  createdAt: isoTimestampSchema,
+});
+
+export type BoardCardAttachment = z.infer<typeof boardCardAttachmentSchema>;
+
+export const listBoardCardAttachmentsResponseSchema = z.object({
+  attachments: z.array(boardCardAttachmentSchema),
+  total: z.number().int().nonnegative(),
+  limit: z.number().int().positive(),
+  offset: z.number().int().nonnegative(),
+});
+
+export type ListBoardCardAttachmentsResponse = z.infer<
+  typeof listBoardCardAttachmentsResponseSchema
+>;
+
 export const boardCardSchema = z.object({
   id: boardCardIdSchema,
   boardId: boardIdSchema,
@@ -137,6 +192,7 @@ export const boardCardSchema = z.object({
   blocked: z.boolean().default(false),
   blockedReason: z.string().nullable(),
   blockedByCardIds: z.array(boardCardIdSchema),
+  attachmentCount: z.number().int().min(0).default(0),
   createdAt: isoTimestampSchema,
   updatedAt: isoTimestampSchema,
   deletedAt: isoTimestampSchema.nullable().optional(),

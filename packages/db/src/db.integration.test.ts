@@ -7,6 +7,9 @@ import {
   artifacts,
   artifactVersions,
   blobs,
+  boardCardAttachments,
+  boardCards,
+  boards,
   folders,
   workspaces,
 } from "./schema/index.js";
@@ -229,6 +232,94 @@ describe("@arti/db integration (PGlite memory://)", () => {
     expect(savedRootArtifact[0]?.folderId).toBeNull();
     expect(savedGrandchildArtifact).toHaveLength(1);
     expect(savedGrandchildArtifact[0]?.folderId).toBeNull();
+  });
+
+  it("enforces board_card_attachments FKs and partial idempotency unique index", async () => {
+    await seedLocalWorkspace(client.db);
+
+    await client.db.insert(blobs).values({
+      sha256: SAMPLE_BLOB_SHA,
+      sizeBytes: 128,
+      contentType: "image/png",
+    });
+
+    await client.db.insert(boards).values({
+      id: "brd_att_test",
+      workspaceId: LOCAL_WORKSPACE_ID,
+      title: "Attachment Test Board",
+    });
+
+    await client.db.insert(boardCards).values({
+      id: "crd_att_test",
+      boardId: "brd_att_test",
+      title: "Attachment Test Card",
+    });
+
+    // Rejects non-existent blob_sha256
+    await expect(
+      client.db.insert(boardCardAttachments).values({
+        id: "att_missing_blob",
+        cardId: "crd_att_test",
+        blobSha256: MISSING_BLOB_SHA,
+        filename: "missing.png",
+        detectedMimeType: "image/png",
+        sizeBytes: 128,
+        createdBy: "local_owner",
+      }),
+    ).rejects.toThrow();
+
+    // Inserts valid attachment with idempotency key
+    await client.db.insert(boardCardAttachments).values({
+      id: "att_1",
+      cardId: "crd_att_test",
+      blobSha256: SAMPLE_BLOB_SHA,
+      filename: "diagram.png",
+      detectedMimeType: "image/png",
+      sizeBytes: 128,
+      createdBy: "local_owner",
+      clientIdempotencyKey: "idem-key-1",
+    });
+
+    // Rejects duplicate active (card_id, client_idempotency_key)
+    await expect(
+      client.db.insert(boardCardAttachments).values({
+        id: "att_2",
+        cardId: "crd_att_test",
+        blobSha256: SAMPLE_BLOB_SHA,
+        filename: "diagram-dup.png",
+        detectedMimeType: "image/png",
+        sizeBytes: 128,
+        createdBy: "local_owner",
+        clientIdempotencyKey: "idem-key-1",
+      }),
+    ).rejects.toThrow();
+
+    // Deleting referenced blob is restricted
+    await expect(
+      client.db.delete(blobs).where(eq(blobs.sha256, SAMPLE_BLOB_SHA)),
+    ).rejects.toThrow();
+
+    // Soft-deleting allows reusing the same client_idempotency_key
+    await client.db
+      .update(boardCardAttachments)
+      .set({ deletedAt: new Date() })
+      .where(eq(boardCardAttachments.id, "att_1"));
+
+    await client.db.insert(boardCardAttachments).values({
+      id: "att_3",
+      cardId: "crd_att_test",
+      blobSha256: SAMPLE_BLOB_SHA,
+      filename: "diagram-reupload.png",
+      detectedMimeType: "image/png",
+      sizeBytes: 128,
+      createdBy: "local_owner",
+      clientIdempotencyKey: "idem-key-1",
+    });
+
+    // Deleting card cascades to board_card_attachments
+    await client.db.delete(boardCards).where(eq(boardCards.id, "crd_att_test"));
+    const remaining = await client.db.select().from(boardCardAttachments);
+    expect(remaining).toHaveLength(0);
   });
 });
 
