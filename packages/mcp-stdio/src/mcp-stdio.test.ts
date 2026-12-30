@@ -597,7 +597,7 @@ function resolveBinCommand(): { readonly command: string; readonly args: readonl
 }
 
 describe("stdio child-process JSON-RPC round-trip", () => {
-  it("emits strictly valid JSON-RPC frames on stdout and exposes all 26 tools plus app-only mint_preview_token", async () => {
+  it("emits strictly valid JSON-RPC frames on stdout and exposes all 30 tools plus app-only mint_preview_token", async () => {
     const { command, args } = resolveBinCommand();
     const child = spawn(command, [...args], {
       cwd: PACKAGE_DIR,
@@ -2220,5 +2220,479 @@ describe("buildStdioMcpAppViewerHtml security and runtime behavior", () => {
       },
     });
     expect(h.elements.app.getAttribute("data-state")).toBe("unsupported");
+  });
+});
+
+describe("createStdioMcpServer card attachment tools & get_board attachmentCount", () => {
+  const now = "2026-01-15T12:00:00.000Z";
+  const workspaceId = "ws_01HZX8K3J5M7N9P2Q4R6S8T0WS";
+  const boardId = "brd_01HZX8K3J5M7N9P2Q4R6S8T0B1";
+  const cardIdWithAttachments = "crd_01HZX8K3J5M7N9P2Q4R6S8T0C1";
+  const cardIdEmpty = "crd_01HZX8K3J5M7N9P2Q4R6S8T0C2";
+  const pngAttId = "att_01HZX8K3J5M7N9P2Q4R6S8T0A1";
+  const mdAttId = "att_01HZX8K3J5M7N9P2Q4R6S8T0A2";
+  const pdfAttId = "att_01HZX8K3J5M7N9P2Q4R6S8T0A3";
+  const hugeAttId = "att_01HZX8K3J5M7N9P2Q4R6S8T0A4";
+
+  // Valid minimal 1x1 PNG header/bytes
+  const pngBytes = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  ]);
+  const mdBytes = new TextEncoder().encode("# Notes\nHello attachments\n");
+
+  const sampleBoard = {
+    id: boardId,
+    workspaceId,
+    ownerId: "usr_01",
+    folderId: null,
+    title: "Attachment Board",
+    description: null,
+    specArtifactId: null,
+    visibility: "private" as const,
+    slug: null,
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+    cardCounts: {
+      backlog: 0,
+      ready: 2,
+      in_progress: 0,
+      needs_input: 0,
+      in_review: 0,
+      done: 0,
+    },
+    needsInputCount: 0,
+  };
+
+  const makeAttachment = (overrides: {
+    id: string;
+    filename: string;
+    detectedMimeType: string;
+    sizeBytes: number;
+  }) => ({
+    id: overrides.id,
+    cardId: cardIdWithAttachments,
+    filename: overrides.filename,
+    detectedMimeType: overrides.detectedMimeType,
+    sizeBytes: overrides.sizeBytes,
+    sha256: "a".repeat(64),
+    createdBy: "usr_01",
+    createdAt: now,
+  });
+
+  const pngAttachment = makeAttachment({
+    id: pngAttId,
+    filename: "mockup.png",
+    detectedMimeType: "image/png",
+    sizeBytes: pngBytes.byteLength,
+  });
+  const mdAttachment = makeAttachment({
+    id: mdAttId,
+    filename: "notes.md",
+    detectedMimeType: "text/markdown",
+    sizeBytes: mdBytes.byteLength,
+  });
+  const pdfAttachment = makeAttachment({
+    id: pdfAttId,
+    filename: "spec.pdf",
+    detectedMimeType: "application/pdf",
+    sizeBytes: 1024,
+  });
+  const hugeAttachment = makeAttachment({
+    id: hugeAttId,
+    filename: "huge.png",
+    detectedMimeType: "image/png",
+    sizeBytes: 6 * 1024 * 1024,
+  });
+
+  it("surfaces attachmentCount > 0 in get_board and executes list/get/add/remove card attachment tools", async () => {
+    const calls: Array<{ method: string; url: string }> = [];
+    const uploadedForms: Array<{
+      filename: string;
+      mimeType: string;
+      bytes: Uint8Array;
+      idempotencyKey: string | null;
+    }> = [];
+
+    const fetchFn: FetchFn = async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      calls.push({ method, url });
+      const parsed = new URL(url);
+      const pathname = parsed.pathname;
+
+      if (method === "GET" && pathname === `/v1/boards/${boardId}`) {
+        return new Response(
+          JSON.stringify({
+            board: sampleBoard,
+            cards: [
+              {
+                id: cardIdWithAttachments,
+                boardId,
+                column: "ready",
+                position: 0,
+                title: "Card with attachments",
+                description: null,
+                priority: "p1",
+                tags: [],
+                claimedBy: null,
+                claimedAt: null,
+                leaseExpiresAt: null,
+                agentStatus: "idle",
+                progressNote: null,
+                inputRequest: null,
+                linkedArtifactIds: [],
+                externalLinks: [],
+                specPhaseId: null,
+                blocked: false,
+                blockedReason: null,
+                blockedByCardIds: [],
+                attachmentCount: 4,
+                createdAt: now,
+                updatedAt: now,
+              },
+              {
+                id: cardIdEmpty,
+                boardId,
+                column: "ready",
+                position: 1,
+                title: "Card without attachments",
+                description: null,
+                priority: "p2",
+                tags: [],
+                claimedBy: null,
+                claimedAt: null,
+                leaseExpiresAt: null,
+                agentStatus: "idle",
+                progressNote: null,
+                inputRequest: null,
+                linkedArtifactIds: [],
+                externalLinks: [],
+                specPhaseId: null,
+                blocked: false,
+                blockedReason: null,
+                blockedByCardIds: [],
+                attachmentCount: 0,
+                createdAt: now,
+                updatedAt: now,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (
+        method === "GET" &&
+        pathname === `/v1/boards/${boardId}/cards/${cardIdWithAttachments}/attachments`
+      ) {
+        const limit = Number(parsed.searchParams.get("limit") ?? "50");
+        const offset = Number(parsed.searchParams.get("offset") ?? "0");
+        const all = [pngAttachment, mdAttachment, pdfAttachment, hugeAttachment];
+        return new Response(
+          JSON.stringify({
+            attachments: all.slice(offset, offset + limit),
+            total: all.length,
+            limit,
+            offset,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (
+        method === "GET" &&
+        pathname ===
+          `/v1/boards/${boardId}/cards/${cardIdWithAttachments}/attachments/${pngAttId}/download`
+      ) {
+        return new Response(pngBytes, {
+          status: 200,
+          headers: {
+            "Content-Type": "image/png",
+            "Content-Disposition": 'attachment; filename="mockup.png"',
+          },
+        });
+      }
+
+      if (
+        method === "GET" &&
+        pathname ===
+          `/v1/boards/${boardId}/cards/${cardIdWithAttachments}/attachments/${mdAttId}/download`
+      ) {
+        return new Response(mdBytes, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/markdown; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="notes.md"',
+          },
+        });
+      }
+
+      if (
+        method === "POST" &&
+        pathname === `/v1/boards/${boardId}/cards/${cardIdWithAttachments}/attachments`
+      ) {
+        const form = init?.body as FormData;
+        const file = form.get("file") as File;
+        const idempotencyKey = form.get("idempotencyKey");
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        uploadedForms.push({
+          filename: file.name,
+          mimeType: file.type,
+          bytes,
+          idempotencyKey: typeof idempotencyKey === "string" ? idempotencyKey : null,
+        });
+        return new Response(
+          JSON.stringify(
+            makeAttachment({
+              id: pngAttId,
+              filename: file.name,
+              detectedMimeType: file.type === "text/markdown" ? "text/markdown" : "image/png",
+              sizeBytes: bytes.byteLength,
+            }),
+          ),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (
+        method === "DELETE" &&
+        pathname === `/v1/boards/${boardId}/cards/${cardIdWithAttachments}/attachments/${pngAttId}`
+      ) {
+        return new Response(null, { status: 204 });
+      }
+
+      return new Response(null, { status: 404 });
+    };
+
+    const server = createStdioMcpServer({
+      apiUrl: "http://localhost:4000",
+      webUrl: "http://localhost:5173",
+      fetchFn,
+    });
+    const client = new Client({ name: "attachment-test-client", version: "0.0.1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "arti-mcp-stdio-att-"));
+    try {
+      // 1. get_board surfaces attachmentCount > 0 and omits attachmentCount when 0
+      const boardRes = await client.callTool({
+        name: "get_board",
+        arguments: { boardId },
+      });
+      expect(boardRes.isError).toBeUndefined();
+      const boardCards = (
+        boardRes.structuredContent as { cards: Array<{ id: string; attachmentCount?: number }> }
+      ).cards;
+      expect(boardCards[0]?.attachmentCount).toBe(4);
+      expect(boardCards[1]?.attachmentCount).toBeUndefined();
+
+      // 2. list_card_attachments returns paginated metadata without bytes/base64
+      const listRes = await client.callTool({
+        name: "list_card_attachments",
+        arguments: { boardId, cardId: cardIdWithAttachments, limit: 2, offset: 1 },
+      });
+      expect(listRes.isError).toBeUndefined();
+      const listSc = listRes.structuredContent as {
+        attachments: Array<{ id: string }>;
+        total: number;
+        limit: number;
+        offset: number;
+      };
+      expect(listSc.total).toBe(4);
+      expect(listSc.limit).toBe(2);
+      expect(listSc.offset).toBe(1);
+      expect(listSc.attachments.map((a) => a.id)).toEqual([mdAttId, pdfAttId]);
+
+      // 3. get_card_attachment returns native MCP image content block for PNG
+      const pngRes = await client.callTool({
+        name: "get_card_attachment",
+        arguments: { boardId, cardId: cardIdWithAttachments, attachmentId: pngAttId },
+      });
+      expect(pngRes.isError).toBeUndefined();
+      const pngContent = pngRes.content as Array<{
+        type: string;
+        data?: string;
+        mimeType?: string;
+        text?: string;
+      }>;
+      const imageBlock = pngContent.find((block) => block.type === "image");
+      expect(imageBlock).toEqual({
+        type: "image",
+        data: Buffer.from(pngBytes).toString("base64"),
+        mimeType: "image/png",
+      });
+
+      // 4. get_card_attachment returns UTF-8 text for markdown
+      const mdRes = await client.callTool({
+        name: "get_card_attachment",
+        arguments: { boardId, cardId: cardIdWithAttachments, attachmentId: mdAttId },
+      });
+      expect(mdRes.isError).toBeUndefined();
+      expect(mdRes.structuredContent).toMatchObject({
+        inlineContentReturned: true,
+        contentKind: "text",
+        truncated: false,
+        text: "# Notes\nHello attachments\n",
+      });
+
+      // 5. get_card_attachment in metadata mode does not download bytes
+      const downloadCountBeforeMeta = calls.filter((c) => c.url.endsWith("/download")).length;
+      const metaRes = await client.callTool({
+        name: "get_card_attachment",
+        arguments: {
+          boardId,
+          cardId: cardIdWithAttachments,
+          attachmentId: pngAttId,
+          mode: "metadata",
+        },
+      });
+      expect(metaRes.isError).toBeUndefined();
+      expect(calls.filter((c) => c.url.endsWith("/download")).length).toBe(downloadCountBeforeMeta);
+      expect((metaRes.structuredContent as { attachment?: { id?: string } })?.attachment?.id).toBe(
+        pngAttId,
+      );
+
+      // 6. get_card_attachment for PDF and oversized (> 5 MiB) skips download & returns safe metadata
+      const pdfRes = await client.callTool({
+        name: "get_card_attachment",
+        arguments: { boardId, cardId: cardIdWithAttachments, attachmentId: pdfAttId },
+      });
+      expect(pdfRes.isError).toBeUndefined();
+      expect(pdfRes.structuredContent).toMatchObject({
+        inlineContentReturned: false,
+        downloadUrl: `http://localhost:4000/v1/boards/${boardId}/cards/${cardIdWithAttachments}/attachments/${pdfAttId}/download`,
+      });
+
+      const hugeRes = await client.callTool({
+        name: "get_card_attachment",
+        arguments: { boardId, cardId: cardIdWithAttachments, attachmentId: hugeAttId },
+      });
+      expect(hugeRes.isError).toBeUndefined();
+      expect(hugeRes.structuredContent).toMatchObject({
+        inlineContentReturned: false,
+        downloadUrl: `http://localhost:4000/v1/boards/${boardId}/cards/${cardIdWithAttachments}/attachments/${hugeAttId}/download`,
+      });
+      expect(calls.filter((c) => c.url.endsWith("/download")).length).toBe(downloadCountBeforeMeta);
+
+      // 7. add_card_attachment via contentBase64
+      const base64AddRes = await client.callTool({
+        name: "add_card_attachment",
+        arguments: {
+          boardId,
+          cardId: cardIdWithAttachments,
+          filename: "inline.png",
+          mimeType: "image/png",
+          contentBase64: Buffer.from(pngBytes).toString("base64"),
+          idempotencyKey: "idem-inline-1",
+        },
+      });
+      expect(base64AddRes.isError).toBeUndefined();
+      expect(uploadedForms[0]).toEqual({
+        filename: "inline.png",
+        mimeType: "image/png",
+        bytes: pngBytes,
+        idempotencyKey: "idem-inline-1",
+      });
+
+      // 8. add_card_attachment via local filePath (deriving filename from basename)
+      const localFilePath = path.join(tmpDir, "local-notes.md");
+      fs.writeFileSync(localFilePath, mdBytes);
+      const fileAddRes = await client.callTool({
+        name: "add_card_attachment",
+        arguments: {
+          boardId,
+          cardId: cardIdWithAttachments,
+          filePath: localFilePath,
+        },
+      });
+      expect(fileAddRes.isError).toBeUndefined();
+      expect(uploadedForms[1]).toEqual({
+        filename: "local-notes.md",
+        mimeType: "text/markdown",
+        bytes: mdBytes,
+        idempotencyKey: null,
+      });
+
+      // 9. add_card_attachment rejections: neither, both, URL filePath, oversized base64, oversized local file
+      const neitherRes = await client.callTool({
+        name: "add_card_attachment",
+        arguments: { boardId, cardId: cardIdWithAttachments, filename: "x.png" },
+      });
+      expect(neitherRes.isError).toBe(true);
+
+      const bothRes = await client.callTool({
+        name: "add_card_attachment",
+        arguments: {
+          boardId,
+          cardId: cardIdWithAttachments,
+          filename: "x.png",
+          contentBase64: Buffer.from(pngBytes).toString("base64"),
+          filePath: localFilePath,
+        },
+      });
+      expect(bothRes.isError).toBe(true);
+
+      const urlRes = await client.callTool({
+        name: "add_card_attachment",
+        arguments: {
+          boardId,
+          cardId: cardIdWithAttachments,
+          filePath: "https://example.com/secret.png",
+        },
+      });
+      expect(urlRes.isError).toBe(true);
+
+      const oversizedBase64 = Buffer.alloc(5 * 1024 * 1024 + 1, 0x41).toString("base64");
+      const oversizedBase64Res = await client.callTool({
+        name: "add_card_attachment",
+        arguments: {
+          boardId,
+          cardId: cardIdWithAttachments,
+          filename: "too-big.txt",
+          contentBase64: oversizedBase64,
+        },
+      });
+      expect(oversizedBase64Res.isError).toBe(true);
+
+      const oversizedFilePath = path.join(tmpDir, "too-big.bin");
+      fs.writeFileSync(oversizedFilePath, "");
+      fs.truncateSync(oversizedFilePath, 20 * 1024 * 1024 + 1);
+      const oversizedFileRes = await client.callTool({
+        name: "add_card_attachment",
+        arguments: {
+          boardId,
+          cardId: cardIdWithAttachments,
+          filePath: oversizedFilePath,
+        },
+      });
+      expect(oversizedFileRes.isError).toBe(true);
+
+      // 10. remove_card_attachment calls DELETE endpoint
+      const removeRes = await client.callTool({
+        name: "remove_card_attachment",
+        arguments: { boardId, cardId: cardIdWithAttachments, attachmentId: pngAttId },
+      });
+      expect(removeRes.isError).toBeUndefined();
+      expect(removeRes.structuredContent).toEqual({
+        deleted: true,
+        boardId,
+        cardId: cardIdWithAttachments,
+        attachmentId: pngAttId,
+      });
+      expect(
+        calls.some(
+          (c) =>
+            c.method === "DELETE" &&
+            c.url ===
+              `http://localhost:4000/v1/boards/${boardId}/cards/${cardIdWithAttachments}/attachments/${pngAttId}`,
+        ),
+      ).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      await client.close();
+      await server.close();
+    }
   });
 });

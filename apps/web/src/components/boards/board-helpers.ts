@@ -470,5 +470,9 @@ export function formatEventKindLabel(kind: BoardCardEvent["kind"]): string {
       return "reviewed";
     case "spec_synced":
       return "synced from spec";
+    case "attachment_added":
+      return "added attachment";
+    case "attachment_removed":
+      return "removed attachment";
   }
 }

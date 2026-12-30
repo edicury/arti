@@ -37,6 +37,7 @@ import {
   formatLeaseRemaining,
   formatRelativeTime,
 } from "./board-helpers";
+import { CardAttachmentsSection } from "./CardAttachmentsSection";
 import { InlineInputResolver } from "./InlineInputResolver";
 
 export interface CardDetailDrawerProps {
@@ -86,6 +87,7 @@ export function CardDetailDrawer({
   const [extUrl, setExtUrl] = useState("");
   const [commentBody, setCommentBody] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [attachmentPreviewOpen, setAttachmentPreviewOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Sync local form state when card loads or updates
@@ -107,13 +109,13 @@ export function CardDetailDrawer({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !attachmentPreviewOpen) {
         onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
+  }, [onClose, attachmentPreviewOpen]);
 
   const artifactMap = useMemo(() => {
     const map = new Map<string, Artifact>();
@@ -520,6 +522,14 @@ export function CardDetailDrawer({
                   />
                 </div>
               </form>
+
+              {/* Attachments */}
+              <CardAttachmentsSection
+                boardId={boardId}
+                cardId={cardId}
+                initialAttachmentCount={card.attachmentCount}
+                onPreviewOpenChange={setAttachmentPreviewOpen}
+              />
 
               {/* Activity & Comments timeline */}
               <section className="space-y-3 border-t border-zinc-200 pt-5 dark:border-zinc-800">

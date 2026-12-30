@@ -27,6 +27,9 @@ const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 const BEARER_HEADER_RE = /^Bearer\s+(\S+)$/i;
 const MCP_VERSION = "0.1.0";
 const VERIFIED_TOKEN_CACHE_TTL_MS = 30_000;
+// Allow up to 8 MiB JSON-RPC bodies so base64-encoded 5 MiB remote MCP attachments (~6.67 MiB)
+// reach tool-level validation instead of failing at the default 4 MiB transport cap.
+const MCP_MAX_REQUEST_BODY_BYTES = 8 * 1024 * 1024;
 
 function isAuthorizedMetricsRequest(
   authHeader: string | undefined,
@@ -412,6 +415,7 @@ export function createMcpApp(deps: CreateMcpAppDeps): Hono {
       const transport = new WebStandardStreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         enableJsonResponse: true,
+        maxRequestBodySize: MCP_MAX_REQUEST_BODY_BYTES,
         onsessioninitialized: (newSessionId) => {
           sessions.set(newSessionId, {
             server: bound.server,
@@ -433,6 +437,7 @@ export function createMcpApp(deps: CreateMcpAppDeps): Hono {
 
     const statelessTransport = new WebStandardStreamableHTTPServerTransport({
       enableJsonResponse: true,
+      maxRequestBodySize: MCP_MAX_REQUEST_BODY_BYTES,
     });
     await bound.server.connect(statelessTransport);
     return statelessTransport.handleRequest(c.req.raw, { parsedBody });

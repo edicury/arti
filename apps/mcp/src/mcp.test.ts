@@ -2329,4 +2329,614 @@ describe("@arti/mcp Streamable HTTP server", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("supports board card attachment tools with strict remote MCP guardrails", async () => {
+    const ATT_PNG_ID = "att_01HZX8K3J5M7N9P2Q4R6S8T0A1";
+    const ATT_TXT_ID = "att_01HZX8K3J5M7N9P2Q4R6S8T0A2";
+    const ATT_PDF_ID = "att_01HZX8K3J5M7N9P2Q4R6S8T0A3";
+    const ATT_BIG_ID = "att_01HZX8K3J5M7N9P2Q4R6S8T0A4";
+    const ATT_NEW_ID = "att_01HZX8K3J5M7N9P2Q4R6S8T0A5";
+
+    const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02]);
+    const PNG_BASE64 = Buffer.from(PNG_BYTES).toString("base64");
+    const TXT_CONTENT = "# Release Notes\nAll checks passed.\n";
+    const TXT_BYTES = new TextEncoder().encode(TXT_CONTENT);
+    const TXT_BASE64 = Buffer.from(TXT_BYTES).toString("base64");
+
+    const attachments = [
+      {
+        id: ATT_PNG_ID,
+        cardId: CARD_ID,
+        filename: "screenshot.png",
+        detectedMimeType: "image/png",
+        sizeBytes: PNG_BYTES.byteLength,
+        sha256: "b".repeat(64),
+        createdBy: "Edison",
+        createdAt: NOW,
+      },
+      {
+        id: ATT_TXT_ID,
+        cardId: CARD_ID,
+        filename: "notes.md",
+        detectedMimeType: "text/markdown",
+        sizeBytes: TXT_BYTES.byteLength,
+        sha256: "c".repeat(64),
+        createdBy: "worker-1",
+        createdAt: NOW,
+      },
+      {
+        id: ATT_PDF_ID,
+        cardId: CARD_ID,
+        filename: "spec.pdf",
+        detectedMimeType: "application/pdf",
+        sizeBytes: 4096,
+        sha256: "d".repeat(64),
+        createdBy: "Edison",
+        createdAt: NOW,
+      },
+      {
+        id: ATT_BIG_ID,
+        cardId: CARD_ID,
+        filename: "huge-capture.png",
+        detectedMimeType: "image/png",
+        sizeBytes: 8 * 1024 * 1024,
+        sha256: "e".repeat(64),
+        createdBy: "Edison",
+        createdAt: NOW,
+      },
+    ];
+
+    const recordedCalls: Array<{
+      readonly url: string;
+      readonly method: string;
+      readonly idempotencyKey: string | null;
+      readonly uploadedFilename?: string;
+      readonly uploadedMimeType?: string;
+      readonly uploadedBytes?: Uint8Array;
+      readonly uploadedFormIdempotencyKey?: string | null;
+    }> = [];
+
+    const attachmentFetch: FetchFn = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      const headers = new Headers(init?.headers);
+      const parsed = new URL(url);
+
+      if (
+        method === "POST" &&
+        parsed.pathname === `/v1/boards/${BOARD_ID}/cards/${CARD_ID}/attachments`
+      ) {
+        const formData = init?.body as FormData;
+        expect(formData).toBeInstanceOf(FormData);
+        const fileEntry = formData.get("file") as File;
+        const uploadedBytes = new Uint8Array(await fileEntry.arrayBuffer());
+        const formKey = formData.get("idempotencyKey");
+        recordedCalls.push({
+          url,
+          method,
+          idempotencyKey: headers.get("idempotency-key"),
+          uploadedFilename: fileEntry.name,
+          uploadedMimeType: fileEntry.type,
+          uploadedBytes,
+          uploadedFormIdempotencyKey: typeof formKey === "string" ? formKey : null,
+        });
+        return jsonResponse(
+          {
+            id: ATT_NEW_ID,
+            cardId: CARD_ID,
+            filename: fileEntry.name,
+            detectedMimeType: fileEntry.type || "application/octet-stream",
+            sizeBytes: uploadedBytes.byteLength,
+            sha256: "f".repeat(64),
+            createdBy: "codex-worker",
+            createdAt: NOW,
+          },
+          201,
+        );
+      }
+
+      recordedCalls.push({
+        url,
+        method,
+        idempotencyKey: headers.get("idempotency-key"),
+      });
+
+      if (method === "GET" && parsed.pathname === `/v1/boards/${BOARD_ID}`) {
+        return jsonResponse({
+          board: SAMPLE_BOARD_SUMMARY,
+          cards: [
+            {
+              ...SAMPLE_BOARD_CARD,
+              blocked: false,
+              blockedReason: null,
+              blockedByCardIds: [],
+              attachmentCount: 4,
+            },
+          ],
+        });
+      }
+
+      if (
+        method === "GET" &&
+        parsed.pathname === `/v1/boards/${BOARD_ID}/cards/${CARD_ID}/attachments`
+      ) {
+        const limit = Number(parsed.searchParams.get("limit") ?? "50");
+        const offset = Number(parsed.searchParams.get("offset") ?? "0");
+        return jsonResponse({
+          attachments: attachments.slice(offset, offset + limit),
+          total: attachments.length,
+          limit,
+          offset,
+        });
+      }
+
+      if (
+        method === "GET" &&
+        parsed.pathname ===
+          `/v1/boards/${BOARD_ID}/cards/${CARD_ID}/attachments/${ATT_PNG_ID}/download`
+      ) {
+        return new Response(PNG_BYTES, {
+          status: 200,
+          headers: {
+            "Content-Type": "image/png",
+            "Content-Disposition": 'attachment; filename="screenshot.png"',
+          },
+        });
+      }
+
+      if (
+        method === "GET" &&
+        parsed.pathname ===
+          `/v1/boards/${BOARD_ID}/cards/${CARD_ID}/attachments/${ATT_TXT_ID}/download`
+      ) {
+        return new Response(TXT_BYTES, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/markdown; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="notes.md"',
+          },
+        });
+      }
+
+      if (
+        method === "DELETE" &&
+        parsed.pathname === `/v1/boards/${BOARD_ID}/cards/${CARD_ID}/attachments/${ATT_PNG_ID}`
+      ) {
+        return new Response(null, { status: 204 });
+      }
+
+      return jsonResponse(
+        { error: { code: "NOT_FOUND", message: `Unhandled: ${method} ${parsed.pathname}` } },
+        404,
+      );
+    };
+
+    const app = createMcpApp({ config: makeConfig(), fetchFn: attachmentFetch });
+    const sessionId = await initializeSession(app);
+    const sessionHeaders = { "Mcp-Session-Id": sessionId };
+
+    // 1. get_board surfaces attachmentCount and never includes base64/bytes
+    const getBoardRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 200,
+        method: "tools/call",
+        params: { name: "get_board", arguments: { boardId: BOARD_ID } },
+      },
+      sessionHeaders,
+    );
+    expect(getBoardRes.response.status).toBe(200);
+    const getBoardResult = getBoardRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly type: string; readonly text?: string }>;
+      readonly structuredContent?: {
+        readonly cards?: Array<{ readonly attachmentCount?: number }>;
+      };
+    };
+    expect(getBoardResult.isError).toBeUndefined();
+    expect(getBoardResult.content[0]?.text).toContain("| 4 attachment(s)");
+    expect(getBoardResult.content[0]?.text).not.toContain(PNG_BASE64);
+    expect(getBoardResult.structuredContent?.cards?.[0]?.attachmentCount).toBe(4);
+    expect(JSON.stringify(getBoardResult)).not.toContain(PNG_BASE64);
+
+    // 2. list_card_attachments returns metadata only and forwards pagination
+    const listRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 201,
+        method: "tools/call",
+        params: {
+          name: "list_card_attachments",
+          arguments: { boardId: BOARD_ID, cardId: CARD_ID, limit: 2, offset: 0 },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(listRes.response.status).toBe(200);
+    const listResult = listRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly type: string; readonly text?: string }>;
+      readonly structuredContent?: {
+        readonly attachments?: Array<{ readonly id: string; readonly filename: string }>;
+        readonly total?: number;
+        readonly limit?: number;
+        readonly offset?: number;
+      };
+    };
+    expect(listResult.isError).toBeUndefined();
+    expect(listResult.content[0]?.text).toContain("screenshot.png");
+    expect(listResult.content[0]?.text).toContain("notes.md");
+    expect(listResult.structuredContent?.total).toBe(4);
+    expect(listResult.structuredContent?.limit).toBe(2);
+    expect(listResult.structuredContent?.offset).toBe(0);
+    expect(listResult.structuredContent?.attachments).toHaveLength(2);
+    expect(JSON.stringify(listResult)).not.toContain(PNG_BASE64);
+
+    // 3. get_card_attachment in metadata mode does not download bytes
+    const callsBeforeMeta = recordedCalls.length;
+    const metaRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 202,
+        method: "tools/call",
+        params: {
+          name: "get_card_attachment",
+          arguments: {
+            boardId: BOARD_ID,
+            cardId: CARD_ID,
+            attachmentId: ATT_PNG_ID,
+            mode: "metadata",
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(metaRes.response.status).toBe(200);
+    const metaResult = metaRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly type: string; readonly text?: string }>;
+      readonly structuredContent?: {
+        readonly mode?: string;
+        readonly attachment?: { readonly id: string };
+      };
+    };
+    expect(metaResult.isError).toBeUndefined();
+    expect(metaResult.content).toHaveLength(1);
+    expect(metaResult.content[0]?.type).toBe("text");
+    expect(metaResult.structuredContent?.mode).toBe("metadata");
+    expect(metaResult.structuredContent?.attachment?.id).toBe(ATT_PNG_ID);
+    expect(recordedCalls.slice(callsBeforeMeta).some((c) => c.url.endsWith("/download"))).toBe(
+      false,
+    );
+
+    // 4. get_card_attachment for PNG (default content mode) returns native MCP image block
+    const pngRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 203,
+        method: "tools/call",
+        params: {
+          name: "get_card_attachment",
+          arguments: { boardId: BOARD_ID, cardId: CARD_ID, attachmentId: ATT_PNG_ID },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(pngRes.response.status).toBe(200);
+    const pngResult = pngRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{
+        readonly type: string;
+        readonly data?: string;
+        readonly mimeType?: string;
+        readonly text?: string;
+      }>;
+      readonly structuredContent?: {
+        readonly contentIncluded?: boolean;
+        readonly contentKind?: string;
+      };
+    };
+    expect(pngResult.isError).toBeUndefined();
+    expect(pngResult.content[0]).toEqual({
+      type: "image",
+      data: PNG_BASE64,
+      mimeType: "image/png",
+    });
+    expect(pngResult.content[1]?.type).toBe("text");
+    expect(pngResult.content[1]?.text).toContain("screenshot.png");
+    expect(pngResult.structuredContent?.contentIncluded).toBe(true);
+    expect(pngResult.structuredContent?.contentKind).toBe("image");
+    expect(JSON.stringify(pngResult.structuredContent)).not.toContain(PNG_BASE64);
+
+    // 5. get_card_attachment for text/markdown returns bounded UTF-8 text
+    const txtRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 204,
+        method: "tools/call",
+        params: {
+          name: "get_card_attachment",
+          arguments: {
+            boardId: BOARD_ID,
+            cardId: CARD_ID,
+            attachmentId: ATT_TXT_ID,
+            mode: "content",
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(txtRes.response.status).toBe(200);
+    const txtResult = txtRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly type: string; readonly text?: string }>;
+      readonly structuredContent?: { readonly contentKind?: string; readonly text?: string };
+    };
+    expect(txtResult.isError).toBeUndefined();
+    expect(txtResult.content).toHaveLength(2);
+    expect(txtResult.content[1]?.text).toBe(TXT_CONTENT);
+    expect(txtResult.structuredContent?.contentKind).toBe("text");
+    expect(txtResult.structuredContent?.text).toBe(TXT_CONTENT);
+
+    // 6. get_card_attachment for PDF omits inline bytes and returns download guidance
+    const callsBeforePdf = recordedCalls.length;
+    const pdfRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 205,
+        method: "tools/call",
+        params: {
+          name: "get_card_attachment",
+          arguments: { boardId: BOARD_ID, cardId: CARD_ID, attachmentId: ATT_PDF_ID },
+        },
+      },
+      sessionHeaders,
+    );
+    const pdfResult = pdfRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly type: string; readonly text?: string }>;
+      readonly structuredContent?: { readonly contentOmitted?: boolean; readonly reason?: string };
+    };
+    expect(pdfResult.isError).toBeUndefined();
+    expect(pdfResult.structuredContent?.contentOmitted).toBe(true);
+    expect(pdfResult.structuredContent?.reason).toBe("unsupported_inline_mime_type");
+    expect(pdfResult.content[0]?.text).toContain("Arti Studio");
+    expect(recordedCalls.slice(callsBeforePdf).some((c) => c.url.endsWith("/download"))).toBe(
+      false,
+    );
+
+    // 7. get_card_attachment for oversized image (> 5 MiB) omits inline bytes without downloading
+    const callsBeforeBig = recordedCalls.length;
+    const bigRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 206,
+        method: "tools/call",
+        params: {
+          name: "get_card_attachment",
+          arguments: { boardId: BOARD_ID, cardId: CARD_ID, attachmentId: ATT_BIG_ID },
+        },
+      },
+      sessionHeaders,
+    );
+    const bigResult = bigRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly type: string; readonly text?: string }>;
+      readonly structuredContent?: { readonly contentOmitted?: boolean; readonly reason?: string };
+    };
+    expect(bigResult.isError).toBeUndefined();
+    expect(bigResult.structuredContent?.contentOmitted).toBe(true);
+    expect(bigResult.structuredContent?.reason).toBe("exceeds_inline_limit");
+    expect(bigResult.content[0]?.text).toContain("5 MiB");
+    expect(recordedCalls.slice(callsBeforeBig).some((c) => c.url.endsWith("/download"))).toBe(
+      false,
+    );
+
+    // 8. get_card_attachment for unknown attachmentId returns NOT_FOUND
+    const missingRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 207,
+        method: "tools/call",
+        params: {
+          name: "get_card_attachment",
+          arguments: {
+            boardId: BOARD_ID,
+            cardId: CARD_ID,
+            attachmentId: "att_01HZX8K3J5M7N9P2Q4R6S8T999",
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    const missingResult = missingRes.json?.result as {
+      readonly isError?: boolean;
+      readonly structuredContent?: {
+        readonly error?: { readonly code?: string; readonly status?: number };
+      };
+    };
+    expect(missingResult.isError).toBe(true);
+    expect(missingResult.structuredContent?.error?.status).toBe(404);
+    expect(missingResult.structuredContent?.error?.code).toBe("NOT_FOUND");
+
+    // 9. add_card_attachment PNG + text roundtrip via multipart FormData
+    const addPngRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 208,
+        method: "tools/call",
+        params: {
+          name: "add_card_attachment",
+          arguments: {
+            boardId: BOARD_ID,
+            cardId: CARD_ID,
+            filename: "after-fix.png",
+            mimeType: "image/png",
+            contentBase64: PNG_BASE64,
+            idempotencyKey: "upload-png-1",
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    const addPngResult = addPngRes.json?.result as {
+      readonly isError?: boolean;
+      readonly structuredContent?: {
+        readonly attachment?: { readonly id: string; readonly filename: string };
+      };
+    };
+    expect(addPngResult.isError).toBeUndefined();
+    expect(addPngResult.structuredContent?.attachment?.id).toBe(ATT_NEW_ID);
+    expect(addPngResult.structuredContent?.attachment?.filename).toBe("after-fix.png");
+    const lastPngUpload = recordedCalls[recordedCalls.length - 1];
+    expect(lastPngUpload?.method).toBe("POST");
+    expect(lastPngUpload?.uploadedFilename).toBe("after-fix.png");
+    expect(lastPngUpload?.uploadedMimeType).toBe("image/png");
+    expect(lastPngUpload?.uploadedBytes).toEqual(PNG_BYTES);
+    expect(lastPngUpload?.idempotencyKey).toBe("upload-png-1");
+    expect(lastPngUpload?.uploadedFormIdempotencyKey).toBe("upload-png-1");
+
+    const addTxtRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 209,
+        method: "tools/call",
+        params: {
+          name: "add_card_attachment",
+          arguments: {
+            boardId: BOARD_ID,
+            cardId: CARD_ID,
+            filename: "summary.md",
+            mimeType: "text/markdown",
+            contentBase64: TXT_BASE64,
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect((addTxtRes.json?.result as { isError?: boolean })?.isError).toBeUndefined();
+    expect(recordedCalls[recordedCalls.length - 1]?.uploadedBytes).toEqual(TXT_BYTES);
+
+    // 10. add_card_attachment rejects oversized base64, invalid base64, and path-like filenames BEFORE API call
+    const callsBeforeRejects = recordedCalls.length;
+    const oversizedBase64 = "A".repeat(Math.ceil((5 * 1024 * 1024) / 3) * 4 + 4);
+    const oversizedRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 210,
+        method: "tools/call",
+        params: {
+          name: "add_card_attachment",
+          arguments: {
+            boardId: BOARD_ID,
+            cardId: CARD_ID,
+            filename: "too-big.png",
+            mimeType: "image/png",
+            contentBase64: oversizedBase64,
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    const oversizedResult = oversizedRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly text?: string }>;
+    };
+    expect(oversizedResult.isError).toBe(true);
+    expect(oversizedResult.content[0]?.text).toContain("5 MiB");
+    expect(oversizedResult.content[0]?.text).toContain("20 MiB");
+
+    const invalidBase64Res = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 211,
+        method: "tools/call",
+        params: {
+          name: "add_card_attachment",
+          arguments: {
+            boardId: BOARD_ID,
+            cardId: CARD_ID,
+            filename: "bad.txt",
+            mimeType: "text/plain",
+            contentBase64: "not valid base64!!!",
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    const invalidBase64Result = invalidBase64Res.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly text?: string }>;
+    };
+    expect(invalidBase64Result.isError).toBe(true);
+    expect(invalidBase64Result.content[0]?.text).toContain("Invalid base64");
+
+    const pathFilenameRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 212,
+        method: "tools/call",
+        params: {
+          name: "add_card_attachment",
+          arguments: {
+            boardId: BOARD_ID,
+            cardId: CARD_ID,
+            filename: "../etc/passwd",
+            mimeType: "text/plain",
+            contentBase64: TXT_BASE64,
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    const pathFilenameResult = pathFilenameRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly text?: string }>;
+    };
+    expect(pathFilenameResult.isError).toBe(true);
+    expect(pathFilenameResult.content[0]?.text).toContain("Local file paths");
+    expect(recordedCalls.length).toBe(callsBeforeRejects);
+
+    // 11. remove_card_attachment calls DELETE and returns confirmation
+    const removeRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 213,
+        method: "tools/call",
+        params: {
+          name: "remove_card_attachment",
+          arguments: { boardId: BOARD_ID, cardId: CARD_ID, attachmentId: ATT_PNG_ID },
+        },
+      },
+      sessionHeaders,
+    );
+    const removeResult = removeRes.json?.result as {
+      readonly isError?: boolean;
+      readonly structuredContent?: { readonly removed?: boolean; readonly attachmentId?: string };
+    };
+    expect(removeResult.isError).toBeUndefined();
+    expect(removeResult.structuredContent?.removed).toBe(true);
+    expect(removeResult.structuredContent?.attachmentId).toBe(ATT_PNG_ID);
+    expect(
+      recordedCalls.some(
+        (c) =>
+          c.method === "DELETE" &&
+          c.url.endsWith(`/v1/boards/${BOARD_ID}/cards/${CARD_ID}/attachments/${ATT_PNG_ID}`),
+      ),
+    ).toBe(true);
+  });
 });

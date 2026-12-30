@@ -39,6 +39,7 @@ function makeCard(overrides: Partial<BoardCard> = {}): BoardCard {
     blocked: false,
     blockedReason: null,
     blockedByCardIds: [],
+    attachmentCount: 0,
     createdAt: "2026-12-17T12:00:00.000Z",
     updatedAt: "2026-12-17T12:00:00.000Z",
     ...overrides,
@@ -332,6 +333,8 @@ describe("Arti Boards web helpers & API client", () => {
       expect(formatEventKindLabel("input_requested")).toBe("requested input");
       expect(formatEventKindLabel("input_answered")).toBe("answered input");
       expect(formatEventKindLabel("spec_synced")).toBe("synced from spec");
+      expect(formatEventKindLabel("attachment_added")).toBe("added attachment");
+      expect(formatEventKindLabel("attachment_removed")).toBe("removed attachment");
     });
   });
 

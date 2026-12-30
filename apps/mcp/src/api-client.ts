@@ -9,6 +9,7 @@ import {
   type BackupImportResponse,
   type BackupVersionMode,
   type BoardCard,
+  type BoardCardAttachment,
   type BoardColumn,
   type BoardDetailResponse,
   type BoardSummary,
@@ -23,6 +24,7 @@ import {
   type HeartbeatCardRequest,
   type InspectionReport,
   type ListArtifactsQueryInput,
+  type ListBoardCardAttachmentsResponse,
   type ListBoardsResponse,
   type ListFoldersResponse,
   MIME_REGISTRY,
@@ -231,9 +233,9 @@ function encodeVfsPath(vfsPath: string): string {
     .join("/");
 }
 
-function extractFilenameFromContentDisposition(header: string | null): string {
+function extractOptionalFilenameFromContentDisposition(header: string | null): string | undefined {
   if (header === null || header.trim().length === 0) {
-    return "arti-backup.zip";
+    return undefined;
   }
   const utf8Match = /filename\*\s*=\s*UTF-8''([^;\r\n]+)/i.exec(header);
   if (utf8Match?.[1] !== undefined) {
@@ -254,7 +256,11 @@ function extractFilenameFromContentDisposition(header: string | null): string {
   if (unquotedMatch?.[1] !== undefined && unquotedMatch[1].trim().length > 0) {
     return unquotedMatch[1].trim();
   }
-  return "arti-backup.zip";
+  return undefined;
+}
+
+function extractFilenameFromContentDisposition(header: string | null): string {
+  return extractOptionalFilenameFromContentDisposition(header) ?? "arti-backup.zip";
 }
 
 function formatBearerToken(token: string): string {
@@ -755,6 +761,147 @@ export class McpApiClient {
       {
         method: "POST",
         body: input,
+      },
+    );
+  }
+
+  async listCardAttachments(
+    boardId: string,
+    cardId: string,
+    options?: {
+      readonly limit?: number | undefined;
+      readonly offset?: number | undefined;
+    },
+  ): Promise<ListBoardCardAttachmentsResponse> {
+    const searchParams = new URLSearchParams();
+    if (options?.limit !== undefined) searchParams.set("limit", String(options.limit));
+    if (options?.offset !== undefined) searchParams.set("offset", String(options.offset));
+    const qs = searchParams.toString();
+    const basePath = `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/attachments`;
+    const path = qs.length > 0 ? `${basePath}?${qs}` : basePath;
+    return this.requestJson<ListBoardCardAttachmentsResponse>(this.apiOrigin, path, {
+      method: "GET",
+    });
+  }
+
+  async downloadCardAttachment(
+    boardId: string,
+    cardId: string,
+    attachmentId: string,
+  ): Promise<{
+    readonly bytes: Uint8Array;
+    readonly contentType: string;
+    readonly filename?: string | undefined;
+  }> {
+    const headers: Record<string, string> = {
+      Accept: "*/*",
+    };
+    const authorization = this.resolveAuthorizationHeader();
+    if (authorization !== undefined) {
+      headers.Authorization = authorization;
+    }
+
+    const url = `${this.apiOrigin}/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/attachments/${encodeURIComponent(attachmentId)}/download`;
+    const response = await this.fetchFn(url, {
+      method: "GET",
+      headers,
+    });
+
+    if (!response.ok) {
+      const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+      let parsedBody: unknown = null;
+      if (contentType.includes("application/json")) {
+        try {
+          parsedBody = await response.json();
+        } catch {
+          parsedBody = null;
+        }
+      } else {
+        const text = await response.text();
+        parsedBody = text.length > 0 ? text : null;
+      }
+      throw extractApiError(response.status, parsedBody, response.headers);
+    }
+
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const rawContentType = response.headers.get("content-type") ?? "application/octet-stream";
+    const contentType =
+      rawContentType.split(";")[0]?.trim().toLowerCase() || "application/octet-stream";
+    const filename = extractOptionalFilenameFromContentDisposition(
+      response.headers.get("content-disposition"),
+    );
+
+    return {
+      bytes,
+      contentType,
+      ...(filename !== undefined ? { filename } : {}),
+    };
+  }
+
+  async uploadCardAttachment(
+    boardId: string,
+    cardId: string,
+    input: {
+      readonly filename: string;
+      readonly mimeType: string;
+      readonly bytes: Uint8Array;
+      readonly idempotencyKey?: string | undefined;
+    },
+  ): Promise<BoardCardAttachment> {
+    const formData = new FormData();
+    const bytesCopy = new Uint8Array(input.bytes.byteLength);
+    bytesCopy.set(input.bytes);
+    const fileBlob = new Blob([bytesCopy], { type: input.mimeType });
+    formData.append("file", fileBlob, input.filename);
+
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+    };
+    const authorization = this.resolveAuthorizationHeader();
+    if (authorization !== undefined) {
+      headers.Authorization = authorization;
+    }
+
+    const trimmedKey = input.idempotencyKey?.trim();
+    if (trimmedKey !== undefined && trimmedKey.length > 0) {
+      formData.append("idempotencyKey", trimmedKey);
+      headers["Idempotency-Key"] = trimmedKey;
+    }
+
+    const url = `${this.apiOrigin}/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/attachments`;
+    const response = await this.fetchFn(url, {
+      method: "POST",
+      headers,
+      body: formData,
+    });
+
+    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+    let parsedBody: unknown = null;
+    if (contentType.includes("application/json")) {
+      try {
+        parsedBody = await response.json();
+      } catch {
+        parsedBody = null;
+      }
+    } else {
+      const text = await response.text();
+      parsedBody = text.length > 0 ? text : null;
+    }
+
+    if (!response.ok) {
+      throw extractApiError(response.status, parsedBody, response.headers);
+    }
+
+    return parsedBody as BoardCardAttachment;
+  }
+
+  async deleteCardAttachment(boardId: string, cardId: string, attachmentId: string): Promise<void> {
+    await this.requestJson<void>(
+      this.apiOrigin,
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      {
+        method: "DELETE",
+        expectNoContent: true,
       },
     );
   }
