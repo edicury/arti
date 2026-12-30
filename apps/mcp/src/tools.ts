@@ -254,6 +254,47 @@ function decodeBoundedAttachmentBase64(
   return { ok: true, bytes: decoded };
 }
 
+function formatBoardCardDetailLines(card: BoardCard, indent = ""): string[] {
+  const lines: string[] = [];
+  if (card.blocked && typeof card.blockedReason === "string" && card.blockedReason.length > 0) {
+    lines.push(`${indent}Blocked reason: ${card.blockedReason}`);
+  }
+  if (Array.isArray(card.blockedByCardIds) && card.blockedByCardIds.length > 0) {
+    lines.push(`${indent}Blocked by: ${card.blockedByCardIds.join(", ")}`);
+  }
+  if (Array.isArray(card.tags) && card.tags.length > 0) {
+    lines.push(`${indent}Tags: ${card.tags.join(", ")}`);
+  }
+  if (Array.isArray(card.linkedArtifactIds) && card.linkedArtifactIds.length > 0) {
+    lines.push(`${indent}Linked artifacts: ${card.linkedArtifactIds.join(", ")}`);
+  }
+  if (Array.isArray(card.externalLinks) && card.externalLinks.length > 0) {
+    const formattedLinks = card.externalLinks.map((link) => `${link.label} (${link.url})`);
+    lines.push(`${indent}External links: ${formattedLinks.join(", ")}`);
+  }
+  if ((card.attachmentCount ?? 0) > 0) {
+    lines.push(
+      `${indent}Attachments: ${card.attachmentCount} (use list_card_attachments to inspect)`,
+    );
+  }
+  if (card.inputRequest !== null && card.inputRequest !== undefined) {
+    lines.push(`${indent}Input request (${card.inputRequest.kind}): ${card.inputRequest.question}`);
+    if (Array.isArray(card.inputRequest.options) && card.inputRequest.options.length > 0) {
+      lines.push(`${indent}Input options: ${card.inputRequest.options.join(" | ")}`);
+    }
+    if (card.inputRequest.answer !== undefined) {
+      lines.push(`${indent}Input answer: ${card.inputRequest.answer}`);
+    }
+  }
+  if (typeof card.description === "string" && card.description.trim().length > 0) {
+    lines.push(`${indent}Description:`);
+    for (const descLine of card.description.split(/\r?\n/)) {
+      lines.push(`${indent}  ${descLine}`);
+    }
+  }
+  return lines;
+}
+
 function formatBoardCardLine(card: BoardCard): string {
   const blockedPart = card.blocked
     ? ` [BLOCKED${card.blockedReason !== null && card.blockedReason.length > 0 ? `: ${card.blockedReason}` : ""}]`
@@ -268,7 +309,9 @@ function formatBoardCardLine(card: BoardCard): string {
   const progressPart = card.progressNote !== null ? ` | Progress: ${card.progressNote}` : "";
   const attachmentPart =
     (card.attachmentCount ?? 0) > 0 ? ` | ${card.attachmentCount} attachment(s)` : "";
-  return `- [${card.column}] [${card.priority}]${blockedPart} ${card.title} (${card.id}) [status: ${card.agentStatus}${claimPart}]${progressPart}${attachmentPart}${inputPart}`;
+  const header = `- [${card.column}] [${card.priority}]${blockedPart} ${card.title} (${card.id}) [status: ${card.agentStatus}${claimPart}]${progressPart}${attachmentPart}${inputPart}`;
+  const detailLines = formatBoardCardDetailLines(card, "  ");
+  return detailLines.length > 0 ? [header, ...detailLines].join("\n") : header;
 }
 
 function formatFolderTreeLines(nodes: readonly FolderTreeNode[], depth = 0): string[] {
@@ -1616,6 +1659,7 @@ export function registerArtiToolsAndResources(
         const text = [
           `Created card "${card.title}" (${card.id}) on board ${args.boardId}`,
           `Column: ${card.column} | Priority: ${card.priority}`,
+          ...formatBoardCardDetailLines(card),
           `Board: ${studioUrl}`,
         ].join("\n");
 
@@ -1783,9 +1827,10 @@ export function registerArtiToolsAndResources(
 
         const text = [
           `${actionLabel} card "${card.title}" (${card.id})`,
-          `Column: ${card.column} | Status: ${card.agentStatus}${card.claimedBy !== null ? ` | Claimed by: ${card.claimedBy}` : ""}`,
+          `Column: ${card.column} | Priority: ${card.priority} | Status: ${card.agentStatus}${card.claimedBy !== null ? ` | Claimed by: ${card.claimedBy}` : ""}`,
           ...(card.leaseExpiresAt !== null ? [`Lease expires: ${card.leaseExpiresAt}`] : []),
           ...(card.progressNote !== null ? [`Progress: ${card.progressNote}`] : []),
+          ...formatBoardCardDetailLines(card),
           `Board: ${studioUrl}`,
         ].join("\n");
 
@@ -1849,7 +1894,9 @@ export function registerArtiToolsAndResources(
         const blockedTag = card.blocked ? " [BLOCKED]" : "";
         const textLines = [
           `Claimed card "${card.title}" (${card.id})${blockedTag} as ${args.agentName}`,
-          `Column: ${card.column} | Priority: ${card.priority}${card.leaseExpiresAt !== null ? ` | Lease expires: ${card.leaseExpiresAt}` : ""}`,
+          `Column: ${card.column} | Priority: ${card.priority} | Status: ${card.agentStatus}${card.leaseExpiresAt !== null ? ` | Lease expires: ${card.leaseExpiresAt}` : ""}`,
+          ...(card.progressNote !== null ? [`Progress: ${card.progressNote}`] : []),
+          ...formatBoardCardDetailLines(card),
           `Board: ${studioUrl}`,
         ];
         if (card.inputRequest?.answer !== undefined) {
