@@ -41,20 +41,41 @@ const envBoolean = (defaultValue: boolean) =>
 const envString = (defaultValue: string) =>
   z.preprocess(emptyToUndefined, z.string().min(1).default(defaultValue));
 
+const SCOPED_SUBDOMAIN_HOST_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+
 export function validatePreviewFrameAncestorOrigin(raw: string): string {
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
     throw new Error("PREVIEW_FRAME_ANCESTORS entries must be non-empty origins");
   }
-  if (trimmed.includes("*")) {
-    throw new Error(
-      `Invalid PREVIEW_FRAME_ANCESTORS origin "${trimmed}": wildcards are not allowed for private previews`,
-    );
-  }
   if (trimmed.includes("?") || trimmed.includes("#")) {
     throw new Error(
       `Invalid PREVIEW_FRAME_ANCESTORS origin "${trimmed}": query strings and fragments are not allowed`,
     );
+  }
+
+  // Allow narrowly-scoped HTTPS subdomain wildcards (e.g. https://*.web-sandbox.oaiusercontent.com)
+  // for MCP hosts with ephemeral/derived sandbox subdomains, while strictly rejecting bare *,
+  // scheme-only wildcards, single-label TLDs (https://*.com), http:// wildcards, paths, or extra *.
+  if (trimmed.includes("*")) {
+    if (!trimmed.toLowerCase().startsWith("https://*.")) {
+      throw new Error(
+        `Invalid PREVIEW_FRAME_ANCESTORS origin "${trimmed}": only narrowly-scoped https://*.<domain> wildcards are allowed`,
+      );
+    }
+    const baseDomain = trimmed.slice("https://*.".length);
+    if (
+      baseDomain.includes("*") ||
+      baseDomain.includes("/") ||
+      baseDomain.includes("@") ||
+      baseDomain.includes(":") ||
+      !SCOPED_SUBDOMAIN_HOST_RE.test(baseDomain)
+    ) {
+      throw new Error(
+        `Invalid PREVIEW_FRAME_ANCESTORS origin "${trimmed}": wildcard must target a valid multi-label domain without path, port, or credentials`,
+      );
+    }
+    return `https://*.${baseDomain.toLowerCase()}`;
   }
 
   let parsed: URL;

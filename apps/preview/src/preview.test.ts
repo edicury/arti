@@ -1066,10 +1066,29 @@ describe("apps/preview", () => {
       ]);
     });
 
-    it("rejects wildcards and invalid origins in PREVIEW_FRAME_ANCESTORS", () => {
+    it("accepts narrowly-scoped https://*.<domain> sandbox wildcards and rejects unsafe wildcards or invalid origins", () => {
+      const validScoped = parsePreviewConfig({
+        PREVIEW_PORT: "4001",
+        API_ORIGIN: "http://localhost:4000",
+        WEB_ORIGIN: TEST_WEB_ORIGIN,
+        JWT_SECRET: TEST_SECRET,
+        PREVIEW_FRAME_ANCESTORS:
+          "https://chatgpt.com, https://*.web-sandbox.oaiusercontent.com, https://*.claudemcpcontent.com",
+      });
+      expect(validScoped.previewFrameAncestors).toEqual([
+        "https://chatgpt.com",
+        "https://*.web-sandbox.oaiusercontent.com",
+        "https://*.claudemcpcontent.com",
+      ]);
+
       const invalidInputs = [
         "*",
-        "https://*.oaiusercontent.com",
+        "https://*",
+        "https://*.com",
+        "https://*.localhost",
+        "http://*.oaiusercontent.com",
+        "https://a.*.oaiusercontent.com",
+        "https://*.oaiusercontent.com:8443",
         "https://example.com/*",
         "https://chatgpt.com/path",
         "https://chatgpt.com/",
@@ -1081,7 +1100,6 @@ describe("apps/preview", () => {
         "'self'",
         "not-a-valid-url",
         "https://chatgpt.com, *",
-        "https://chatgpt.com https://*.example.com",
       ];
 
       for (const invalid of invalidInputs) {
@@ -1096,9 +1114,8 @@ describe("apps/preview", () => {
         ).toThrow();
       }
 
-      expect(() => validatePreviewFrameAncestorOrigin("https://*.example.com")).toThrow(
-        /wildcard/i,
-      );
+      expect(() => validatePreviewFrameAncestorOrigin("https://*.com")).toThrow(/wildcard/i);
+      expect(() => validatePreviewFrameAncestorOrigin("http://*.example.com")).toThrow(/wildcard/i);
     });
 
     it("applies exact frame-ancestors, no-store, no-referrer, and connect-src 'none' on 200 and 400/401/403/404/500 responses", async () => {

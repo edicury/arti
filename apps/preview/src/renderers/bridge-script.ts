@@ -43,7 +43,53 @@ export function buildBridgeScript(opts: BridgeScriptOptions): string {
   var TARGET_ORIGIN = ${targetOriginLiteral};
   var ALLOWED_ORIGINS = ${allowedOriginsLiteral};
   var ALLOW_ANY_ORIGIN = TARGET_ORIGIN === "*" || ALLOWED_ORIGINS.indexOf("*") !== -1;
-  var activeParentOrigin = !ALLOW_ANY_ORIGIN && ALLOWED_ORIGINS.length === 1 ? ALLOWED_ORIGINS[0] : null;
+  var HAS_SCOPED_WILDCARD = ALLOWED_ORIGINS.some(function (o) {
+    return typeof o === "string" && o.indexOf("https://*.") === 0;
+  });
+  var activeParentOrigin =
+    !ALLOW_ANY_ORIGIN && !HAS_SCOPED_WILDCARD && ALLOWED_ORIGINS.length === 1
+      ? ALLOWED_ORIGINS[0]
+      : null;
+
+  function isAllowedOrigin(origin) {
+    if (ALLOW_ANY_ORIGIN) {
+      return true;
+    }
+    if (typeof origin !== "string" || origin.length === 0) {
+      return false;
+    }
+    for (var i = 0; i < ALLOWED_ORIGINS.length; i++) {
+      var entry = ALLOWED_ORIGINS[i];
+      if (entry === origin) {
+        return true;
+      }
+      if (typeof entry === "string" && entry.indexOf("https://*.") === 0) {
+        if (origin.indexOf("https://") === 0) {
+          var suffix = entry.slice("https://*".length); // ".base.domain"
+          var host = origin.slice("https://".length);
+          if (
+            host.indexOf("/") === -1 &&
+            host.indexOf(":") === -1 &&
+            host.length > suffix.length &&
+            host.slice(host.length - suffix.length).toLowerCase() === suffix.toLowerCase()
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  function isNonSensitiveLifecyclePayload(payload) {
+    return (
+      payload &&
+      typeof payload === "object" &&
+      (payload.type === "arti:ready" ||
+        payload.type === "arti:error" ||
+        payload.type === "arti:resize")
+    );
+  }
   var ARTIFACT_ID = ${artifactIdLiteral};
   var VERSION_NUMBER = ${versionNumberLiteral};
   var MAX_ARG_LENGTH = 4096;
@@ -75,9 +121,21 @@ export function buildBridgeScript(opts: BridgeScriptOptions): string {
       }
       return;
     }
-    for (var idx = 0; idx < ALLOWED_ORIGINS.length; idx++) {
+    if (HAS_SCOPED_WILDCARD && isNonSensitiveLifecyclePayload(payload)) {
       try {
-        window.parent.postMessage(payload, ALLOWED_ORIGINS[idx]);
+        window.parent.postMessage(payload, "*");
+      } catch (_err) {
+        // Ignore cross-origin postMessage errors if parent is unreachable.
+      }
+      return;
+    }
+    for (var idx = 0; idx < ALLOWED_ORIGINS.length; idx++) {
+      var target = ALLOWED_ORIGINS[idx];
+      if (typeof target === "string" && target.indexOf("*") !== -1) {
+        continue;
+      }
+      try {
+        window.parent.postMessage(payload, target);
       } catch (_err) {
         // Ignore cross-origin postMessage errors if parent is unreachable.
       }
@@ -341,7 +399,7 @@ export function buildBridgeScript(opts: BridgeScriptOptions): string {
 
   // Handle host -> iframe messages
   window.addEventListener("message", function (event) {
-    if (!ALLOW_ANY_ORIGIN && ALLOWED_ORIGINS.indexOf(event.origin) === -1) {
+    if (!isAllowedOrigin(event.origin)) {
       return;
     }
     if (!ALLOW_ANY_ORIGIN && typeof event.origin === "string" && event.origin.length > 0) {
