@@ -31,7 +31,10 @@ Before interviewing the user, silently inspect the active Arti workspace so your
 
 ## 2. Onboarding Interview (Run Once Before Starting the Loop)
 
-Interview the user to lock in scope and autonomy permissions. **Skip any question the user already answered in their prompt.** Prefer structured multiple-choice prompts (e.g., `ask_question`) when available; otherwise ask in one compact numbered message so the user can reply in a single turn.
+Interview the user to lock in scope and autonomy permissions. **Skip any question the user already answered in their prompt.**
+
+- **Always ask in a single plain-text numbered message** (listing the real folders and boards discovered in Step 1 alongside concise recommended defaults), then end your turn and wait for the user's reply.
+- **Do NOT call `ask_question`** for this multi-part interview — plain text lets the user answer everything in one quick freeform reply (e.g., `"Waroom, auto-commit + push, no deploy"`) and avoids blocking CLI/Remote Control question modals.
 
 ### Required Decisions
 
@@ -61,8 +64,8 @@ Once answered, echo a compact **Autopilot Policy** block (scope, repo mapping, a
 
 Arm **one** recurring trigger at the agreed cadence (default `5m`), then **run the first sweep immediately** so the user sees immediate progress without waiting for the first tick:
 
-- **Native scheduler (preferred):** Schedule a recurring job (e.g., `schedule` with `CronExpression: "*/5 * * * *"` and a concise prompt referencing the active Autopilot Policy).
-- **Fallback (`/loop`):** Use `/loop 5m` (or a monitored background shell loop with a unique sentinel) if no native scheduler tool exists.
+- **Native scheduler (preferred):** Call the built-in `schedule` tool with `CronExpression: "*/5 * * * *"`, `IsDaemon: true`, and a concise `Prompt` referencing the active Autopilot Policy. Never use a shell `sleep` loop when a native scheduler exists, and end your turn cleanly after the first sweep so the session waits reactively.
+- **Fallback (`/loop`):** Only if no native scheduler tool exists in the host environment, use `/loop 5m` (or a monitored background shell loop with a unique sentinel).
 - Never start duplicate loops for the same scope. Track the schedule/task ID so you can cancel it cleanly when asked to stop.
 
 ## 4. Tick Algorithm (Runs Immediately & Every 5 Minutes)
