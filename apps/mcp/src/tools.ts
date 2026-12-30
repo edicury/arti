@@ -34,6 +34,7 @@ import {
   MAX_ATTACHMENT_UPLOAD_TICKET_TTL_SECONDS,
   MAX_BOARD_ATTACHMENT_BYTES,
   MAX_BOARD_ATTACHMENT_FILENAME_LENGTH,
+  MAX_BOARD_ATTACHMENTS_PER_CARD,
   MCP_APP_LEGACY_RESOURCE_URIS,
   MCP_APP_MIME_TYPE,
   MCP_APP_RESOURCE_URI,
@@ -1690,7 +1691,10 @@ export function registerArtiToolsAndResources(
       runTool(async () => {
         const [{ card, events }, attachmentsRes] = await Promise.all([
           apiClient.getCard(args.boardId, args.cardId),
-          apiClient.listCardAttachments(args.boardId, args.cardId, { limit: 20, offset: 0 }),
+          apiClient.listCardAttachments(args.boardId, args.cardId, {
+            limit: MAX_BOARD_ATTACHMENTS_PER_CARD,
+            offset: 0,
+          }),
         ]);
         const studioUrl = buildBoardUrl(config, args.boardId);
         const blockedTag = card.blocked ? " [BLOCKED]" : "";
@@ -2164,7 +2168,7 @@ export function registerArtiToolsAndResources(
       inputSchema: {
         boardId: boardIdSchema,
         cardId: boardCardIdSchema,
-        limit: z.number().int().min(1).max(100).optional(),
+        limit: z.number().int().min(1).max(MAX_BOARD_ATTACHMENTS_PER_CARD).optional(),
         offset: z.number().int().min(0).optional(),
       },
       annotations: MCP_TOOL_ANNOTATIONS.list_card_attachments,
@@ -2218,11 +2222,24 @@ export function registerArtiToolsAndResources(
     },
     async (args) =>
       runTool(async () => {
-        const listed = await apiClient.listCardAttachments(args.boardId, args.cardId, {
-          limit: 100,
-          offset: 0,
-        });
-        const attachment = listed.attachments.find((item) => item.id === args.attachmentId);
+        let attachment: BoardCardAttachment | undefined;
+        let offset = 0;
+        const pageSize = MAX_BOARD_ATTACHMENTS_PER_CARD;
+        while (attachment === undefined) {
+          const listed = await apiClient.listCardAttachments(args.boardId, args.cardId, {
+            limit: pageSize,
+            offset,
+          });
+          attachment = listed.attachments.find((item) => item.id === args.attachmentId);
+          offset += listed.attachments.length;
+          if (
+            attachment !== undefined ||
+            offset >= listed.total ||
+            listed.attachments.length === 0
+          ) {
+            break;
+          }
+        }
         if (attachment === undefined) {
           throw new McpApiError({
             status: 404,

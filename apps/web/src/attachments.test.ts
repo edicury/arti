@@ -216,11 +216,11 @@ describe("Board card attachments API client & helpers", () => {
         code: "NETWORK_ERROR",
       });
 
-      expect(
-        formatAttachmentUploadError(
-          new ApiClientError({ status: 413, code: "UNKNOWN_ERROR", message: "" }),
-        ),
-      ).toContain("20 MB");
+      const quotaErrorMessage = formatAttachmentUploadError(
+        new ApiClientError({ status: 413, code: "UNKNOWN_ERROR", message: "" }),
+      );
+      expect(quotaErrorMessage).toContain("20 MB");
+      expect(quotaErrorMessage).toContain("200 files per card");
 
       expect(
         formatAttachmentUploadError(
