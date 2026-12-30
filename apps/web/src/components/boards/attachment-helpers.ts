@@ -40,6 +40,31 @@ export function isTextPreviewMimeType(mimeType: string): boolean {
   return TEXT_PREVIEW_MIME_SET.has(mimeType.toLowerCase());
 }
 
+export type AttachmentPreviewKind = "image" | "text" | "unsupported";
+
+export function getAttachmentPreviewKind(mimeType: string): AttachmentPreviewKind {
+  if (isRasterImageMimeType(mimeType)) return "image";
+  if (isTextPreviewMimeType(mimeType)) return "text";
+  return "unsupported";
+}
+
+/**
+ * Returns the adjacent attachment ID in `attachments` with wrap-around navigation.
+ * Returns `null` when fewer than 2 attachments exist or `currentId` is not found.
+ */
+export function getAdjacentAttachmentId<T extends { readonly id: string }>(
+  attachments: readonly T[],
+  currentId: string,
+  direction: "prev" | "next",
+): string | null {
+  if (attachments.length < 2) return null;
+  const currentIndex = attachments.findIndex((att) => att.id === currentId);
+  if (currentIndex === -1) return null;
+  const delta = direction === "next" ? 1 : -1;
+  const nextIndex = (currentIndex + delta + attachments.length) % attachments.length;
+  return attachments[nextIndex]?.id ?? null;
+}
+
 export function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
   if (bytes < 1024) return `${Math.round(bytes)} B`;

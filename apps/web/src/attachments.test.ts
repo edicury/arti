@@ -5,6 +5,8 @@ import {
   extractPastedImageFiles,
   formatAttachmentUploadError,
   formatFileSize,
+  getAdjacentAttachmentId,
+  getAttachmentPreviewKind,
   isRasterImageMimeType,
   isTextPreviewMimeType,
 } from "./components/boards/attachment-helpers";
@@ -382,6 +384,30 @@ describe("Board card attachments API client & helpers", () => {
       expect(formatFileSize(25 * 1024)).toBe("25 KB");
       expect(formatFileSize(3.5 * 1024 * 1024)).toBe("3.5 MB");
       expect(formatFileSize(-5)).toBe("0 B");
+    });
+
+    it("classifies preview kinds and cycles adjacent attachment IDs with wrap-around", () => {
+      expect(getAttachmentPreviewKind("image/png")).toBe("image");
+      expect(getAttachmentPreviewKind("text/markdown")).toBe("text");
+      expect(getAttachmentPreviewKind("application/pdf")).toBe("unsupported");
+
+      const list = [
+        makeAttachment({ id: "att_1" }),
+        makeAttachment({ id: "att_2" }),
+        makeAttachment({ id: "att_3" }),
+      ];
+
+      expect(getAdjacentAttachmentId([], "att_1", "next")).toBeNull();
+      expect(getAdjacentAttachmentId(list.slice(0, 1), "att_1", "next")).toBeNull();
+      expect(getAdjacentAttachmentId(list, "att_missing", "next")).toBeNull();
+
+      expect(getAdjacentAttachmentId(list, "att_1", "next")).toBe("att_2");
+      expect(getAdjacentAttachmentId(list, "att_2", "next")).toBe("att_3");
+      expect(getAdjacentAttachmentId(list, "att_3", "next")).toBe("att_1");
+
+      expect(getAdjacentAttachmentId(list, "att_1", "prev")).toBe("att_3");
+      expect(getAdjacentAttachmentId(list, "att_2", "prev")).toBe("att_1");
+      expect(getAdjacentAttachmentId(list, "att_3", "prev")).toBe("att_2");
     });
   });
 });
