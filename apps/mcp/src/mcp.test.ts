@@ -556,8 +556,8 @@ function createMockFetch(options?: {
         );
       }
       return jsonResponse({
-        valid: true,
-        compileMs: 14,
+        ok: true,
+        durationMs: 14,
         diagnostics: [],
         resolvedImports: ["react", "lucide-react"],
       });
@@ -3252,5 +3252,237 @@ describe("@arti/mcp Streamable HTTP server", () => {
     expect(fullBoardResult.isError).toBeUndefined();
     expect(fullBoardResult.content[0]?.text).toContain("Description:");
     expect(fullBoardResult.content[0]?.text).toContain("Full multi-line spec");
+  });
+
+  it("handles canonical /v1/artifacts/validate { ok, durationMs, resolvedImports }, compiler diagnostics, transport errors, malformed payloads, and inspector_unavailable guidance", async () => {
+    let mode: "ok_vfs" | "invalid_code" | "transport_error" | "malformed_body" = "ok_vfs";
+    let lastValidateBody: unknown = null;
+
+    const customFetch: FetchFn = async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input.toString());
+      if (url.pathname === "/v1/artifacts/validate") {
+        lastValidateBody = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+        if (mode === "transport_error") {
+          throw new TypeError("fetch failed: ECONNREFUSED");
+        }
+        if (mode === "malformed_body") {
+          return jsonResponse({ unexpected: true }, 200);
+        }
+        if (mode === "invalid_code") {
+          return jsonResponse(
+            {
+              ok: false,
+              durationMs: 8,
+              diagnostics: [
+                {
+                  file: "App.tsx",
+                  line: 3,
+                  column: 12,
+                  severity: "error",
+                  message: "Unexpected token",
+                  snippet: "export default function Broken( {",
+                },
+              ],
+            },
+            200,
+          );
+        }
+        return jsonResponse(
+          {
+            ok: true,
+            durationMs: 19,
+            diagnostics: [],
+            resolvedImports: ["lucide-react", "react", "react-dom"],
+          },
+          200,
+        );
+      }
+
+      if (url.pathname === `/v1/artifacts/${ARTIFACT_ID}/inspect`) {
+        return jsonResponse(
+          {
+            error: {
+              code: "INTERNAL_ERROR",
+              message: "INSPECTOR_UNAVAILABLE: Headless inspector service is not configured",
+            },
+          },
+          503,
+        );
+      }
+
+      return jsonResponse({ error: { code: "NOT_FOUND", message: "Unhandled route" } }, 404);
+    };
+
+    const app = createMcpApp({ config: makeConfig(), fetchFn: customFetch });
+    const sessionId = await initializeSession(app);
+    const sessionHeaders = { "Mcp-Session-Id": sessionId };
+
+    // 1. Canonical multi-file spec VFS with API { ok: true, durationMs, resolvedImports }
+    const specFiles = {
+      "App.tsx": 'import { FileText } from "lucide-react"; export default () => <FileText />;',
+      "spec-meta.json": '{"title":"Spec"}',
+      "spec/overview.md": "# Overview",
+      "components/SpecTemplate.tsx": "export const SpecTemplate = () => null;",
+    };
+    const okRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 401,
+        method: "tools/call",
+        params: {
+          name: "validate_artifact",
+          arguments: {
+            mimeType: "application/vnd.arti.react",
+            entrypoint: "App.tsx",
+            files: specFiles,
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(okRes.response.status).toBe(200);
+    const okResult = okRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly text?: string }>;
+      readonly structuredContent?: {
+        readonly valid?: boolean;
+        readonly ok?: boolean;
+        readonly compileMs?: number;
+        readonly resolvedImports?: readonly string[];
+      };
+    };
+    expect(okResult.isError).toBeUndefined();
+    expect(okResult.structuredContent?.valid).toBe(true);
+    expect(okResult.structuredContent?.ok).toBe(true);
+    expect(okResult.structuredContent?.compileMs).toBe(19);
+    expect(okResult.structuredContent?.resolvedImports).toEqual([
+      "lucide-react",
+      "react",
+      "react-dom",
+    ]);
+    expect(okResult.content[0]?.text).toContain("Validation passed in 19ms");
+    expect(okResult.content[0]?.text).toContain("Resolved imports: lucide-react, react, react-dom");
+    expect(lastValidateBody).toEqual({
+      mimeType: "application/vnd.arti.react",
+      entrypoint: "App.tsx",
+      files: specFiles,
+    });
+
+    // 2. Invalid code returns isError: true with actionable diagnostics + snippet
+    mode = "invalid_code";
+    const invalidRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 402,
+        method: "tools/call",
+        params: {
+          name: "validate_artifact",
+          arguments: {
+            mimeType: "application/vnd.arti.react",
+            content: "export default function Broken( {",
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    const invalidResult = invalidRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly text?: string }>;
+      readonly structuredContent?: {
+        readonly valid?: boolean;
+        readonly diagnostics?: Array<{ readonly file?: string; readonly message?: string }>;
+      };
+    };
+    expect(invalidResult.isError).toBe(true);
+    expect(invalidResult.structuredContent?.valid).toBe(false);
+    expect(invalidResult.structuredContent?.diagnostics?.length).toBe(1);
+    expect(invalidResult.content[0]?.text).toContain("[ERROR] App.tsx:3:12: Unexpected token");
+    expect(invalidResult.content[0]?.text).toContain("export default function Broken( {");
+
+    // 3. Transport failure returns clear TRANSPORT_ERROR instead of zero-diagnostic validation failure
+    mode = "transport_error";
+    const transportRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 403,
+        method: "tools/call",
+        params: {
+          name: "validate_artifact",
+          arguments: {
+            mimeType: "application/vnd.arti.react",
+            content: "export default () => <div />;",
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    const transportResult = transportRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly text?: string }>;
+      readonly structuredContent?: { readonly error?: { readonly code?: string } };
+    };
+    expect(transportResult.isError).toBe(true);
+    expect(transportResult.structuredContent?.error?.code).toBe("TRANSPORT_ERROR");
+    expect(transportResult.content[0]?.text).toContain("TRANSPORT_ERROR");
+    expect(transportResult.content[0]?.text).toContain("not an artifact validation error");
+
+    // 4. Malformed upstream payload returns INVALID_UPSTREAM_RESPONSE instead of 0-diagnostic failure
+    mode = "malformed_body";
+    const malformedRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 404,
+        method: "tools/call",
+        params: {
+          name: "validate_artifact",
+          arguments: {
+            mimeType: "application/vnd.arti.react",
+            content: "export default () => <div />;",
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    const malformedResult = malformedRes.json?.result as {
+      readonly isError?: boolean;
+      readonly structuredContent?: { readonly error?: { readonly code?: string } };
+    };
+    expect(malformedResult.isError).toBe(true);
+    expect(malformedResult.structuredContent?.error?.code).toBe("INVALID_UPSTREAM_RESPONSE");
+
+    // 5. inspect_artifact returns inspector_unavailable with workbenchUrl + manualAlternative
+    const inspectRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 405,
+        method: "tools/call",
+        params: {
+          name: "inspect_artifact",
+          arguments: { artifactId: ARTIFACT_ID, version: 2 },
+        },
+      },
+      sessionHeaders,
+    );
+    const inspectResult = inspectRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly text?: string }>;
+      readonly structuredContent?: {
+        readonly status?: string;
+        readonly workbenchUrl?: string;
+        readonly manualAlternative?: string;
+      };
+    };
+    expect(inspectResult.isError).toBeUndefined();
+    expect(inspectResult.structuredContent?.status).toBe("inspector_unavailable");
+    expect(inspectResult.structuredContent?.workbenchUrl).toBe(
+      `http://localhost:5173/a/${ARTIFACT_ID}?v=2`,
+    );
+    expect(inspectResult.structuredContent?.manualAlternative).toContain("validate_artifact");
+    expect(inspectResult.content[0]?.text).toContain("Manual verification:");
   });
 });

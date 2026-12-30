@@ -330,6 +330,7 @@ export const validateArtifactResponseSchema = z.object({
   ok: z.boolean(),
   diagnostics: z.array(validationDiagnosticSchema),
   durationMs: z.number().nonnegative(),
+  resolvedImports: z.array(z.string()).optional(),
 });
 
 export type ValidateArtifactResponse = z.infer<typeof validateArtifactResponseSchema>;

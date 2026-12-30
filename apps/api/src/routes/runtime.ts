@@ -124,10 +124,16 @@ function buildRuntimeCapabilities(config: ApiConfig): RuntimeCapabilities {
 function finalizeResult(
   diagnostics: ValidationDiagnostic[],
   startMs: number,
+  resolvedImports?: readonly string[],
 ): ValidateArtifactResponse {
   const ok = !diagnostics.some((diag) => diag.severity === "error");
   const durationMs = Math.max(0, Math.round(performance.now() - startMs));
-  return { ok, diagnostics, durationMs };
+  return {
+    ok,
+    diagnostics,
+    durationMs,
+    ...(resolvedImports !== undefined ? { resolvedImports: [...resolvedImports] } : {}),
+  };
 }
 
 export function registerRuntimeRoutes(app: OpenAPIHono<ApiEnv>, deps: RuntimeRouteDeps): void {
@@ -140,6 +146,7 @@ export function registerRuntimeRoutes(app: OpenAPIHono<ApiEnv>, deps: RuntimeRou
     const startMs = performance.now();
     const body = c.req.valid("json");
     const diagnostics: ValidationDiagnostic[] = [];
+    let resolvedImports: string[] | undefined;
     const defaultEntrypoint = MIME_REGISTRY[body.mimeType].defaultEntrypoint;
 
     let normalizedEntrypoint: string | undefined;
@@ -154,7 +161,7 @@ export function registerRuntimeRoutes(app: OpenAPIHono<ApiEnv>, deps: RuntimeRou
           message: err instanceof Error ? err.message : "Invalid entrypoint path",
           severity: "error",
         });
-        return c.json(finalizeResult(diagnostics, startMs), 200);
+        return c.json(finalizeResult(diagnostics, startMs, resolvedImports), 200);
       }
     }
 
@@ -176,7 +183,7 @@ export function registerRuntimeRoutes(app: OpenAPIHono<ApiEnv>, deps: RuntimeRou
         message,
         severity: "error",
       });
-      return c.json(finalizeResult(diagnostics, startMs), 200);
+      return c.json(finalizeResult(diagnostics, startMs, resolvedImports), 200);
     }
 
     const fileEntries = Object.entries(normalizedFiles);
@@ -226,7 +233,7 @@ export function registerRuntimeRoutes(app: OpenAPIHono<ApiEnv>, deps: RuntimeRou
         message: `Entrypoint "${resolvedEntrypoint}" not found in files`,
         severity: "error",
       });
-      return c.json(finalizeResult(diagnostics, startMs), 200);
+      return c.json(finalizeResult(diagnostics, startMs, resolvedImports), 200);
     }
 
     if (body.mimeType === "application/vnd.arti.react" || body.mimeType === "text/mdx") {
@@ -260,6 +267,8 @@ export function registerRuntimeRoutes(app: OpenAPIHono<ApiEnv>, deps: RuntimeRou
                 },
           );
         }
+      } else {
+        resolvedImports = Object.keys(compileResult.importMap).sort((a, b) => a.localeCompare(b));
       }
     } else if (body.mimeType === "application/json") {
       try {
@@ -335,6 +344,6 @@ export function registerRuntimeRoutes(app: OpenAPIHono<ApiEnv>, deps: RuntimeRou
       });
     }
 
-    return c.json(finalizeResult(diagnostics, startMs), 200);
+    return c.json(finalizeResult(diagnostics, startMs, resolvedImports), 200);
   });
 }
