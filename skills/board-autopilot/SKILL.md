@@ -33,8 +33,12 @@ Before interviewing the user, silently inspect the active Arti workspace so your
 
 Interview the user to lock in scope and autonomy permissions. **Skip any question the user already answered in their prompt.**
 
-- **Always ask in a single plain-text numbered message** (listing the real folders and boards discovered in Step 1 alongside concise recommended defaults), then end your turn and wait for the user's reply.
-- **Do NOT call `ask_question`** for this multi-part interview — plain text lets the user answer everything in one quick freeform reply (e.g., `"Waroom, auto-commit + push, no deploy"`) and avoids blocking CLI/Remote Control question modals.
+- **Prefer the interactive `ask_question` tool** when available, keeping it compact (**at most 3 short questions**, 2–4 concise options each, with a `(Recommended)` option first) so the interactive picker stays fast and uncluttered:
+  1. **Scope:** Real folders/boards discovered in Step 1 (with `All boards in workspace` first). Mention optional topic/tag filtering only if the user selects `Other`.
+  2. **Git & Delivery Autonomy (`is_multi_select: true`):** `Branch + auto-commit (Recommended)`, `Auto-push branch`, `Open Pull Request (draft or ready)`, `Auto-deploy / merge`.
+  3. **Cadence & Concurrency:** `Every 5m, up to 2 parallel subagents (Recommended)`, `Every 5m, 1 subagent`, `Every 10m, up to 3 parallel subagents`.
+- Auto-detect the target repo (current workspace) and verification commands (typecheck/lint/test/build) by default; only ask for a repo mapping if watching multiple distinct projects.
+- Fall back to a single compact plain-text numbered message only if `ask_question` is unavailable.
 
 ### Required Decisions
 
