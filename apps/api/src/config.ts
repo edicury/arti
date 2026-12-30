@@ -1,3 +1,8 @@
+import {
+  MAX_BOARD_ATTACHMENT_BYTES,
+  MAX_BOARD_ATTACHMENTS_PER_CARD,
+  MAX_BOARD_CARD_ATTACHMENTS_TOTAL_BYTES,
+} from "@arti/shared";
 import { z } from "zod";
 
 const emptyToUndefined = (value: unknown): unknown => {
@@ -56,6 +61,9 @@ export const apiConfigSchema = z.object({
   storageLocalDir: envString("./data/blobs"),
   maxArtifactBytes: envInt(5_242_880),
   maxFilesPerVersion: envInt(100),
+  maxBoardAttachmentBytes: envInt(MAX_BOARD_ATTACHMENT_BYTES),
+  maxBoardAttachmentsPerCard: envInt(MAX_BOARD_ATTACHMENTS_PER_CARD),
+  maxBoardCardAttachmentsTotalBytes: envInt(MAX_BOARD_CARD_ATTACHMENTS_TOTAL_BYTES),
   enableApiDocs: envBoolean(true),
   corsOrigin: envString("*"),
   authMode: z.preprocess(emptyToUndefined, z.enum(AUTH_MODES).default("local")),
@@ -102,6 +110,9 @@ export function parseApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig 
     storageLocalDir: env.STORAGE_LOCAL_DIR,
     maxArtifactBytes: env.MAX_ARTIFACT_BYTES,
     maxFilesPerVersion: env.MAX_FILES_PER_VERSION,
+    maxBoardAttachmentBytes: env.MAX_BOARD_ATTACHMENT_BYTES,
+    maxBoardAttachmentsPerCard: env.MAX_BOARD_ATTACHMENTS_PER_CARD,
+    maxBoardCardAttachmentsTotalBytes: env.MAX_BOARD_CARD_ATTACHMENTS_TOTAL_BYTES,
     enableApiDocs: env.ENABLE_API_DOCS,
     corsOrigin: env.CORS_ORIGIN,
     authMode: env.AUTH_MODE,

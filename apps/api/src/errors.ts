@@ -1,7 +1,7 @@
 import { type ApiError, type ApiErrorCode, VfsPathError } from "@arti/shared";
 import { ZodError } from "zod";
 
-export type AppErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 500;
+export type AppErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 415 | 422 | 429 | 500 | 502;
 
 export class AppError extends Error {
   readonly status: AppErrorStatus;
@@ -50,8 +50,16 @@ export function payloadTooLarge(message: string, details?: Record<string, unknow
   return new AppError(413, "PAYLOAD_TOO_LARGE", message, details);
 }
 
+export function unsupportedMediaType(message: string, details?: Record<string, unknown>): AppError {
+  return new AppError(415, "VALIDATION_ERROR", message, details);
+}
+
 export function rateLimited(message: string, details?: Record<string, unknown>): AppError {
   return new AppError(429, "RATE_LIMITED", message, details);
+}
+
+export function internalError(message: string, details?: Record<string, unknown>): AppError {
+  return new AppError(500, "INTERNAL_ERROR", message, details);
 }
 
 export interface ErrorEnvelopeResult {

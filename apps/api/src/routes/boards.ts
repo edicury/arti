@@ -2,6 +2,8 @@ import {
   addCardCommentSchema,
   answerInputSchema,
   apiErrorSchema,
+  attachmentIdSchema,
+  boardCardAttachmentSchema,
   boardCardDetailResponseSchema,
   boardCardEventSchema,
   boardCardIdSchema,
@@ -18,6 +20,7 @@ import {
   createBoardRequestSchema,
   folderIdSchema,
   heartbeatCardRequestSchema,
+  listBoardCardAttachmentsResponseSchema,
   listBoardsResponseSchema,
   listDeletedLanesResponseSchema,
   releaseCardRequestSchema,
@@ -34,11 +37,21 @@ import {
   updateBoardRequestSchema,
 } from "@arti/shared";
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
+import { validationError } from "../errors.js";
 import { type ApiEnv, requireScope } from "../middleware/auth.js";
+import { IDEMPOTENCY_KEY_HEADER } from "../middleware/idempotency.js";
+import type { BoardAttachmentService } from "../services/board-attachment-service.js";
+import {
+  buildContentDispositionHeader,
+  readBoundedRequestBytes,
+} from "../services/board-attachment-validation.js";
 import type { BoardService } from "../services/board-service.js";
+
+const MULTIPART_OVERHEAD_BYTES = 64 * 1024;
 
 export interface BoardRouteDeps {
   readonly boardService: BoardService;
+  readonly boardAttachmentService: BoardAttachmentService;
 }
 
 const boardIdParamSchema = z.object({
@@ -57,6 +70,43 @@ const boardCardParamSchema = z.object({
     param: { name: "cardId", in: "path" },
     description: "Board card identifier",
   }),
+});
+
+const boardCardAttachmentParamSchema = z.object({
+  boardId: boardIdSchema.openapi({
+    param: { name: "boardId", in: "path" },
+    description: "Board identifier",
+  }),
+  cardId: boardCardIdSchema.openapi({
+    param: { name: "cardId", in: "path" },
+    description: "Board card identifier",
+  }),
+  attachmentId: attachmentIdSchema.openapi({
+    param: { name: "attachmentId", in: "path" },
+    description: "Board card attachment identifier",
+  }),
+});
+
+const listBoardAttachmentsQuerySchema = z.object({
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .default(50)
+    .openapi({
+      param: { name: "limit", in: "query" },
+      description: "Maximum number of attachments to return (1-100, default 50)",
+    }),
+  offset: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .default(0)
+    .openapi({
+      param: { name: "offset", in: "query" },
+      description: "Pagination offset (default 0)",
+    }),
 });
 
 const listBoardsQuerySchema = z.object({
@@ -710,6 +760,46 @@ const addCardCommentRoute = createRoute({
   },
 });
 
+const listCardAttachmentsRoute = createRoute({
+  method: "get",
+  path: "/v1/boards/{boardId}/cards/{cardId}/attachments",
+  tags: ["Boards"],
+  summary: "List active attachment metadata for a card",
+  request: {
+    params: boardCardParamSchema,
+    query: listBoardAttachmentsQuerySchema,
+  },
+  responses: {
+    200: {
+      description: "Paginated attachment metadata ordered by creation time",
+      content: { "application/json": { schema: listBoardCardAttachmentsResponseSchema } },
+    },
+    404: {
+      description: "Board or card not found",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+  },
+});
+
+const deleteCardAttachmentRoute = createRoute({
+  method: "delete",
+  path: "/v1/boards/{boardId}/cards/{cardId}/attachments/{attachmentId}",
+  tags: ["Boards"],
+  summary: "Soft-delete an attachment from a card",
+  request: {
+    params: boardCardAttachmentParamSchema,
+  },
+  responses: {
+    204: {
+      description: "Attachment soft-deleted",
+    },
+    404: {
+      description: "Board, card, or attachment not found",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+  },
+});
+
 export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDeps): void {
   app.on("GET", "/v1/boards", requireScope("artifacts:read"));
   app.openapi(listBoardsRoute, async (c) => {
@@ -1041,5 +1131,249 @@ export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDe
       body: body.body,
     });
     return c.json(event, 201);
+  });
+
+  app.openAPIRegistry.registerPath({
+    method: "post",
+    path: "/v1/boards/{boardId}/cards/{cardId}/attachments",
+    tags: ["Boards"],
+    summary: "Upload a private attachment to a board card",
+    request: {
+      params: boardCardParamSchema,
+      body: {
+        required: true,
+        content: {
+          "multipart/form-data": {
+            schema: {
+              type: "object",
+              properties: {
+                file: { type: "string", format: "binary" },
+                idempotencyKey: { type: "string", maxLength: 200 },
+              },
+              required: ["file"],
+            },
+          },
+        },
+      },
+    },
+    responses: {
+      200: {
+        description: "Idempotent attachment replay",
+        content: { "application/json": { schema: boardCardAttachmentSchema } },
+      },
+      201: {
+        description: "Attachment uploaded",
+        content: { "application/json": { schema: boardCardAttachmentSchema } },
+      },
+      400: {
+        description: "Validation error",
+        content: { "application/json": { schema: apiErrorSchema } },
+      },
+      404: {
+        description: "Board or card not found",
+        content: { "application/json": { schema: apiErrorSchema } },
+      },
+      409: {
+        description: "Idempotency key conflict with different payload",
+        content: { "application/json": { schema: apiErrorSchema } },
+      },
+      413: {
+        description: "Attachment size or card quota exceeded",
+        content: { "application/json": { schema: apiErrorSchema } },
+      },
+      415: {
+        description: "Unsupported or spoofed attachment media type",
+        content: { "application/json": { schema: apiErrorSchema } },
+      },
+    },
+  });
+
+  app.post(
+    "/v1/boards/:boardId/cards/:cardId/attachments",
+    requireScope("artifacts:write"),
+    async (c) => {
+      const parsedParams = boardCardParamSchema.safeParse({
+        boardId: c.req.param("boardId"),
+        cardId: c.req.param("cardId"),
+      });
+      if (!parsedParams.success) {
+        throw validationError("Invalid board or card identifier", {
+          issues: parsedParams.error.issues.map((issue) => ({
+            path: issue.path.join("."),
+            message: issue.message,
+            code: issue.code,
+          })),
+        });
+      }
+
+      const rawContentType = c.req.header("content-type") ?? "";
+      if (!rawContentType.toLowerCase().includes("multipart/form-data")) {
+        throw validationError(
+          `Unsupported Content-Type "${rawContentType}". Expected multipart/form-data.`,
+        );
+      }
+
+      const maxRequestBytes =
+        deps.boardAttachmentService.getMaxAttachmentBytes() + MULTIPART_OVERHEAD_BYTES;
+      const rawBodyBytes = await readBoundedRequestBytes(c.req.raw, maxRequestBytes);
+
+      let formData: FormData;
+      try {
+        const bodyCopy = new Uint8Array(rawBodyBytes.byteLength);
+        bodyCopy.set(rawBodyBytes);
+        formData = await new Response(bodyCopy, {
+          headers: { "content-type": rawContentType },
+        }).formData();
+      } catch {
+        throw validationError("Invalid multipart/form-data request body");
+      }
+
+      const fileEntry = formData.get("file");
+      if (
+        fileEntry === null ||
+        typeof fileEntry === "string" ||
+        typeof fileEntry.arrayBuffer !== "function"
+      ) {
+        throw validationError("Multipart upload must include a binary 'file' field");
+      }
+
+      const fileBytes = new Uint8Array(await fileEntry.arrayBuffer());
+      const rawFilename =
+        "name" in fileEntry && typeof fileEntry.name === "string" ? fileEntry.name : "";
+      const declaredMimeType =
+        "type" in fileEntry && typeof fileEntry.type === "string" ? fileEntry.type : null;
+
+      const formIdempotencyEntry = formData.get("idempotencyKey");
+      const formIdempotencyKey =
+        typeof formIdempotencyEntry === "string" && formIdempotencyEntry.trim().length > 0
+          ? formIdempotencyEntry.trim()
+          : null;
+      const headerIdempotencyKey = c.req.header(IDEMPOTENCY_KEY_HEADER)?.trim() || null;
+      const clientIdempotencyKey = formIdempotencyKey ?? headerIdempotencyKey;
+
+      const user = c.get("user");
+      const actorId = c.get("actorId");
+      const createdBy = user?.name ?? actorId ?? "human";
+      const actorType = user !== undefined || c.get("authMode") === "local" ? "human" : "agent";
+
+      const result = await deps.boardAttachmentService.uploadAttachment({
+        workspaceId: c.get("workspaceId"),
+        boardId: parsedParams.data.boardId,
+        cardId: parsedParams.data.cardId,
+        createdBy,
+        actorType,
+        rawFilename,
+        declaredMimeType,
+        bytes: fileBytes,
+        clientIdempotencyKey,
+      });
+
+      if (result.replayed) {
+        c.header("Idempotency-Replayed", "true");
+        return c.json(result.attachment, 200);
+      }
+
+      return c.json(result.attachment, 201);
+    },
+  );
+
+  app.on("GET", "/v1/boards/:boardId/cards/:cardId/attachments", requireScope("artifacts:read"));
+  app.openapi(listCardAttachmentsRoute, async (c) => {
+    const { boardId, cardId } = c.req.valid("param");
+    const query = c.req.valid("query");
+    const result = await deps.boardAttachmentService.listAttachments({
+      workspaceId: c.get("workspaceId"),
+      boardId,
+      cardId,
+      limit: query.limit,
+      offset: query.offset,
+    });
+    return c.json(result, 200);
+  });
+
+  app.openAPIRegistry.registerPath({
+    method: "get",
+    path: "/v1/boards/{boardId}/cards/{cardId}/attachments/{attachmentId}/download",
+    tags: ["Boards"],
+    summary: "Download a private board card attachment with integrity verification",
+    request: {
+      params: boardCardAttachmentParamSchema,
+    },
+    responses: {
+      200: {
+        description: "Attachment binary bytes",
+        content: {
+          "application/octet-stream": {
+            schema: { type: "string", format: "binary" },
+          },
+        },
+      },
+      404: {
+        description: "Board, card, or attachment not found",
+        content: { "application/json": { schema: apiErrorSchema } },
+      },
+    },
+  });
+
+  app.get(
+    "/v1/boards/:boardId/cards/:cardId/attachments/:attachmentId/download",
+    requireScope("artifacts:read"),
+    async (c) => {
+      const parsedParams = boardCardAttachmentParamSchema.safeParse({
+        boardId: c.req.param("boardId"),
+        cardId: c.req.param("cardId"),
+        attachmentId: c.req.param("attachmentId"),
+      });
+      if (!parsedParams.success) {
+        throw validationError("Invalid board, card, or attachment identifier", {
+          issues: parsedParams.error.issues.map((issue) => ({
+            path: issue.path.join("."),
+            message: issue.message,
+            code: issue.code,
+          })),
+        });
+      }
+
+      const result = await deps.boardAttachmentService.downloadAttachment({
+        workspaceId: c.get("workspaceId"),
+        boardId: parsedParams.data.boardId,
+        cardId: parsedParams.data.cardId,
+        attachmentId: parsedParams.data.attachmentId,
+      });
+
+      const bodyBytes = new Uint8Array(result.bytes.byteLength);
+      bodyBytes.set(result.bytes);
+
+      return c.body(bodyBytes, 200, {
+        "Content-Type": result.attachment.detectedMimeType,
+        "Content-Disposition": buildContentDispositionHeader(result.attachment.filename),
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+      });
+    },
+  );
+
+  app.on(
+    "DELETE",
+    "/v1/boards/:boardId/cards/:cardId/attachments/:attachmentId",
+    requireScope("artifacts:write"),
+  );
+  app.openapi(deleteCardAttachmentRoute, async (c) => {
+    const { boardId, cardId, attachmentId } = c.req.valid("param");
+    const user = c.get("user");
+    const actorId = c.get("actorId");
+    const deletedBy = user?.name ?? actorId ?? "human";
+    const actorType = user !== undefined || c.get("authMode") === "local" ? "human" : "agent";
+
+    await deps.boardAttachmentService.deleteAttachment({
+      workspaceId: c.get("workspaceId"),
+      boardId,
+      cardId,
+      attachmentId,
+      deletedBy,
+      actorType,
+    });
+    return c.body(null, 204);
   });
 }

@@ -4,6 +4,7 @@ import {
   type BoardCardEventRow,
   type BoardCardRow,
   type BoardRow,
+  boardCardAttachments,
   boardCardEvents,
   boardCards,
   boards,
@@ -80,7 +81,7 @@ export function mapBoardRow(row: BoardRow): Board {
   };
 }
 
-export function mapBoardCardRow(row: BoardCardRow): BoardCard {
+export function mapBoardCardRow(row: BoardCardRow, attachmentCount = 0): BoardCard {
   return {
     id: row.id,
     boardId: row.boardId,
@@ -102,6 +103,7 @@ export function mapBoardCardRow(row: BoardCardRow): BoardCard {
     blocked: row.blocked ?? false,
     blockedReason: row.blockedReason ?? null,
     blockedByCardIds: row.blockedByCardIds ?? [],
+    attachmentCount,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
@@ -605,6 +607,40 @@ export class BoardService {
     return map;
   }
 
+  private async getAttachmentCountsByCardIds(
+    cardIds: readonly string[],
+  ): Promise<Map<string, number>> {
+    const map = new Map<string, number>();
+    if (cardIds.length === 0) {
+      return map;
+    }
+
+    const rows = await this.db
+      .select({
+        cardId: boardCardAttachments.cardId,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(boardCardAttachments)
+      .where(
+        and(
+          inArray(boardCardAttachments.cardId, [...cardIds]),
+          isNull(boardCardAttachments.deletedAt),
+        ),
+      )
+      .groupBy(boardCardAttachments.cardId);
+
+    for (const row of rows) {
+      map.set(row.cardId, Number(row.count));
+    }
+
+    return map;
+  }
+
+  private async getCardAttachmentCount(cardId: string): Promise<number> {
+    const counts = await this.getAttachmentCountsByCardIds([cardId]);
+    return counts.get(cardId) ?? 0;
+  }
+
   private async toBoardSummary(row: BoardRow): Promise<BoardSummary> {
     const countsMap = await this.getCardCountsByBoardIds([row.id]);
     const cardCounts = countsMap.get(row.id) ?? emptyColumnCounts();
@@ -731,10 +767,14 @@ export class BoardService {
       )
       .orderBy(desc(boardCards.updatedAt));
 
+    const attachmentCounts = await this.getAttachmentCountsByCardIds(
+      rows.map((row) => row.card.id),
+    );
+
     const items = rows.map((row) => ({
       boardId: row.boardId,
       boardTitle: row.boardTitle,
-      card: mapBoardCardRow(row.card),
+      card: mapBoardCardRow(row.card, attachmentCounts.get(row.card.id) ?? 0),
     }));
 
     return {
@@ -765,9 +805,11 @@ export class BoardService {
         .orderBy(asc(boardCards.position), asc(boardCards.createdAt)),
     ]);
 
+    const attachmentCounts = await this.getAttachmentCountsByCardIds(cardRows.map((row) => row.id));
+
     return {
       board: summary,
-      cards: cardRows.map(mapBoardCardRow),
+      cards: cardRows.map((row) => mapBoardCardRow(row, attachmentCounts.get(row.id) ?? 0)),
     };
   }
 
@@ -880,14 +922,17 @@ export class BoardService {
     cardId: string,
   ): Promise<BoardCardDetailResponse> {
     const cardRow = await this.getBoardCardRow(workspaceId, boardId, cardId);
-    const eventRows = await this.db
-      .select()
-      .from(boardCardEvents)
-      .where(eq(boardCardEvents.cardId, cardId))
-      .orderBy(asc(boardCardEvents.createdAt), asc(boardCardEvents.id));
+    const [eventRows, attachmentCount] = await Promise.all([
+      this.db
+        .select()
+        .from(boardCardEvents)
+        .where(eq(boardCardEvents.cardId, cardId))
+        .orderBy(asc(boardCardEvents.createdAt), asc(boardCardEvents.id)),
+      this.getCardAttachmentCount(cardId),
+    ]);
 
     return {
-      card: mapBoardCardRow(cardRow),
+      card: mapBoardCardRow(cardRow, attachmentCount),
       events: eventRows.map(mapBoardCardEventRow),
     };
   }
@@ -970,7 +1015,7 @@ export class BoardService {
 
     await this.touchBoard(params.boardId, now);
 
-    return mapBoardCardRow(updated);
+    return mapBoardCardRow(updated, await this.getCardAttachmentCount(updated.id));
   }
 
   async deleteCard(workspaceId: string, boardId: string, cardId: string): Promise<void> {
@@ -1076,7 +1121,7 @@ export class BoardService {
 
     await this.touchBoard(params.boardId, now);
 
-    return mapBoardCardRow(claimed);
+    return mapBoardCardRow(claimed, await this.getCardAttachmentCount(claimed.id));
   }
 
   async claimNextCard(params: ClaimNextCardParams): Promise<ClaimNextCardResponse> {
@@ -1145,7 +1190,7 @@ export class BoardService {
 
     await this.touchBoard(params.boardId, now);
 
-    return { card: mapBoardCardRow(claimed) };
+    return { card: mapBoardCardRow(claimed, await this.getCardAttachmentCount(claimed.id)) };
   }
 
   async heartbeatCard(params: HeartbeatCardParams): Promise<BoardCard> {
@@ -1192,7 +1237,7 @@ export class BoardService {
       throw notFound(`Card "${params.cardId}" not found on board "${params.boardId}"`);
     }
 
-    return mapBoardCardRow(updated);
+    return mapBoardCardRow(updated, await this.getCardAttachmentCount(updated.id));
   }
 
   async releaseCard(params: ReleaseCardParams): Promise<BoardCard> {
@@ -1235,7 +1280,7 @@ export class BoardService {
 
     await this.touchBoard(params.boardId, now);
 
-    return mapBoardCardRow(updated);
+    return mapBoardCardRow(updated, await this.getCardAttachmentCount(updated.id));
   }
 
   async requestInput(params: RequestInputParams): Promise<BoardCard> {
@@ -1281,7 +1326,7 @@ export class BoardService {
 
     await this.touchBoard(params.boardId, now);
 
-    return mapBoardCardRow(updated);
+    return mapBoardCardRow(updated, await this.getCardAttachmentCount(updated.id));
   }
 
   async answerInput(params: AnswerInputParams): Promise<BoardCard> {
@@ -1339,7 +1384,7 @@ export class BoardService {
 
     await this.touchBoard(params.boardId, now);
 
-    return mapBoardCardRow(updated);
+    return mapBoardCardRow(updated, await this.getCardAttachmentCount(updated.id));
   }
 
   async submitReview(params: SubmitReviewParams): Promise<BoardCard> {
@@ -1390,7 +1435,7 @@ export class BoardService {
 
     await this.touchBoard(params.boardId, now);
 
-    return mapBoardCardRow(updated);
+    return mapBoardCardRow(updated, await this.getCardAttachmentCount(updated.id));
   }
 
   async reviewDecision(params: ReviewDecisionParams): Promise<BoardCard> {
@@ -1437,7 +1482,7 @@ export class BoardService {
 
     await this.touchBoard(params.boardId, now);
 
-    return mapBoardCardRow(updated);
+    return mapBoardCardRow(updated, await this.getCardAttachmentCount(updated.id));
   }
 
   async addComment(params: AddCardCommentParams): Promise<BoardCardEvent> {
@@ -1525,6 +1570,10 @@ export class BoardService {
         existingByPhaseId.set(card.specPhaseId, card);
       }
     }
+
+    const existingAttachmentCounts = await this.getAttachmentCountsByCardIds(
+      existingCards.map((card) => card.id),
+    );
 
     const now = new Date();
     let syncedCount = 0;
@@ -1623,11 +1672,15 @@ export class BoardService {
               body: `Updated phase "${phaseId}" from ${specArtifactId}`,
               createdAt: now,
             });
-            syncedCards.push(mapBoardCardRow(updated));
+            syncedCards.push(
+              mapBoardCardRow(updated, existingAttachmentCounts.get(updated.id) ?? 0),
+            );
             updatedCount += 1;
           }
         } else {
-          syncedCards.push(mapBoardCardRow(existing));
+          syncedCards.push(
+            mapBoardCardRow(existing, existingAttachmentCounts.get(existing.id) ?? 0),
+          );
         }
 
         syncedCount += 1;
