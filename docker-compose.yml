@@ -119,7 +119,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:-change-me-generate-with-openssl-rand-hex-32}
       ALLOW_PUBLIC_EMBEDS: ${ALLOW_PUBLIC_EMBEDS:-true}
       EMBED_FRAME_ANCESTORS: ${EMBED_FRAME_ANCESTORS:-*}
-      PREVIEW_FRAME_ANCESTORS: ${PREVIEW_FRAME_ANCESTORS:-}
+      PREVIEW_FRAME_ANCESTORS: ${PREVIEW_FRAME_ANCESTORS:-https://chatgpt.com,https://mcp-endpoint-3f70b26367d173608673efb5be135bff.web-sandbox.oaiusercontent.com,https://mcp-endpoint-1008587eb41dfe3650113e19f8d8c471.web-sandbox.oaiusercontent.com,https://mcp-endpoint-78956b39093bd1a05654c7dbe93daf80.web-sandbox.oaiusercontent.com,https://claude.ai}
       METRICS_TOKEN: ${METRICS_TOKEN:-}
     ports:
       - "127.0.0.1:${PREVIEW_PORT:-4001}:4001"
