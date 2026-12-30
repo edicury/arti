@@ -1,0 +1,168 @@
+---
+name: board-autopilot
+description: >-
+  Run a recurring 5-minute watch loop over Arti Boards to discover ready-to-develop
+  cards (across all boards or filtered by folder/workspace, board, or topic/tag),
+  interview the user up front for git/push/PR/deploy autonomy policies, and dispatch
+  isolated subagents to claim, implement, verify, and submit cards for review. Use
+  when the user wants an autonomous background dev loop watching Arti boards,
+  continuous task pickup and subagent dispatch, or hands-off board execution.
+license: MIT
+compatibility: >-
+  Works with Arti MCP board tools (list_folders, list_boards, get_board, get_card,
+  get_card_attachment, claim_card, update_card, request_input, submit_for_review,
+  get_artifact), a recurring scheduler (native cron/schedule tool or /loop), and
+  subagent dispatch/messaging.
+metadata:
+  package: "@arti/skills"
+  spec-version: "1"
+---
+
+# Arti Board Autopilot
+
+Run a recurring watch loop (default: **every 5 minutes**) that monitors Arti Boards for `ready` tasks, establishes explicit autonomy rules with the user up front, and dispatches isolated subagents to execute each card end-to-end.
+
+## 1. Pre-Flight Discovery
+
+Before interviewing the user, silently inspect the active Arti workspace so your questions show real options instead of placeholders:
+
+1. Call `list_folders()` to list available workspace folders/projects.
+2. Call `list_boards()` to list boards, their `folderId`, current `ready` / `in_progress` / `needs_input` counts, and Studio URLs (`/b/:boardId`).
+
+## 2. Onboarding Interview (Run Once Before Starting the Loop)
+
+Interview the user to lock in scope and autonomy permissions. **Skip any question the user already answered in their prompt.** Prefer structured multiple-choice prompts (e.g., `ask_question`) when available; otherwise ask in one compact numbered message so the user can reply in a single turn.
+
+### Required Decisions
+
+1. **Watch Scope**
+   - **Workspace / Folder:** All folders *(default)* or specific folder(s) from `list_folders()`.
+   - **Board(s):** All boards in scope *(default)* or specific board(s) from `list_boards()`.
+   - **Topic / Tag / Priority Filter:** All ready tasks *(default)*, or restrict by card `tags`, title keyword, or minimum priority (`p0`–`p3`).
+   - **Target Repo(s):** Local repository path(s) where subagents should develop (default: current workspace; if watching multiple projects, map folder/board/tag → repo path).
+2. **Git & Delivery Autonomy** *(ask explicitly — never assume write/push/deploy authority)*
+   - **Branching:** Create a dedicated branch/worktree per card (`arti/<card-slug>`)? *(Recommended: Yes)*
+   - **Auto-commit:** Commit verified changes locally? *(Yes / Ask first / No)*
+   - **Auto-push:** Push the card branch to remote? *(Yes / Ask first / No)*
+   - **Pull Request:** Automatically open a PR (regular or draft) and attach its URL to `submit_for_review`? *(Yes / Draft PR / No)*
+   - **Auto-deploy / Auto-merge:** Run a deploy command or merge automatically? *(Default: **No** — only enable if the user explicitly opts in and specifies the exact command/environment)*
+3. **Cadence & Concurrency**
+   - **Poll Interval:** Default `5m` (adjustable).
+   - **Max Concurrent Subagents:** Default `2` when using isolated branches/worktrees, or `1` when sharing a single working tree.
+4. **Verification & Deliverables**
+   - **Checks before review:** Auto-detect and run repo checks (typecheck, lint, unit tests, build), or use user-specified commands.
+   - **Review artifacts:** Optionally generate a companion `arti:reviews` walkthrough artifact alongside the PR/summary.
+
+### Confirm Policy Summary
+
+Once answered, echo a compact **Autopilot Policy** block (scope, repo mapping, autonomy flags, cadence, max concurrency, verification commands) before arming the loop. Every dispatched subagent inherits this exact policy.
+
+## 3. Arm the 5-Minute Watch Loop
+
+Arm **one** recurring trigger at the agreed cadence (default `5m`), then **run the first sweep immediately** so the user sees immediate progress without waiting for the first tick:
+
+- **Native scheduler (preferred):** Schedule a recurring job (e.g., `schedule` with `CronExpression: "*/5 * * * *"` and a concise prompt referencing the active Autopilot Policy).
+- **Fallback (`/loop`):** Use `/loop 5m` (or a monitored background shell loop with a unique sentinel) if no native scheduler tool exists.
+- Never start duplicate loops for the same scope. Track the schedule/task ID so you can cancel it cleanly when asked to stop.
+
+## 4. Tick Algorithm (Runs Immediately & Every 5 Minutes)
+
+On each tick, execute these steps in order:
+
+### Step A — Reconcile, Read Card Content in Full & Steer Tracked Cards
+
+Maintain a per-card snapshot of last-seen state (`updatedAt`, `column`, `blocked`, `description`, `inputRequest`, `linkedArtifactIds`, `attachments`, `externalLinks`, and latest `events`).
+
+On every tick, call `get_card({ boardId, cardId })` to **read in full** every card autopilot is tracking — all **in-flight (`in_progress`)** cards, parked **`needs_input`** cards, and recently submitted **`in_review`** cards:
+
+1. **Detect new content or state changes:** Compare the full card payload against the last-seen snapshot. Look for edits to `description`, new `events`/comments, new `attachments` (inspect with `get_card_attachment`), newly linked `linkedArtifactIds` (inspect with `get_artifact`), new `externalLinks`, a new `inputRequest.answer`, `blocked` flags, or `column` moves.
+2. **Decide & act on what appeared:**
+   - **Steer active subagent:** If the card is still `in_progress` and new instructions, scope changes, attachments, or specs appeared, read them in full and immediately message the running subagent (`send_message`) with the updated requirements so it adjusts course before finishing.
+   - **Stop / release:** If the human moved an `in_progress` card to `backlog` or `done`, or marked `blocked: true`, instruct/cancel the subagent, avoid pushing unrequested work, and release the lease if still held.
+   - **Resume to finish work:** If a `needs_input` card gained a human `inputRequest.answer` or clarifying edits/attachments, or an `in_review` card gained review feedback / moved back to `ready` or `in_progress`, read it in full to verify it has enough context to finish — then resume the existing subagent (`send_message`) or re-claim and dispatch a subagent with the complete updated content.
+   - **Ask follow-up if still unclear:** If new content is incomplete or conflicts with the Autopilot Policy, call `request_input` with concise `choice`/`approval` options instead of guessing.
+3. **Reconcile finished & long-running subagents:**
+   - For any subagent that **finished**, verify the card transitioned cleanly to `in_review` or `needs_input`. If it exited/failed without updating the card, release the lease (`update_card({ boardId, cardId, release: true, agentName, progressNote: "Subagent exited before completion" })`) and report the failure.
+   - For any subagent **still running** whose lease is older than ~10 minutes, send a coordinator heartbeat (`update_card({ boardId, cardId, heartbeat: true, agentName, leaseSeconds: 900 })`) so the lease never expires mid-task.
+4. Update the stored snapshot for each inspected card.
+
+### Step B — Discover Eligible Ready Cards
+
+1. Determine target boards:
+   - If watching **all** or a **folder**, call `list_boards({ folderId? })` so newly created boards in scope are automatically picked up.
+   - Filter to boards with `ready > 0` (or check configured board IDs directly).
+2. For each candidate board, call `get_board({ boardId, column: "ready", includeDescriptions: false })`.
+3. Filter cards:
+   - Exclude cards with `blocked === true` or unresolved `blockedByCardIds`.
+   - Exclude cards already claimed by an active subagent.
+   - Apply any configured topic/tag/priority filters.
+4. Sort eligible cards:
+   - **Highest priority first:** cards with a fresh human `inputRequest.answer` (resuming previously blocked work).
+   - Then by card priority (`p0` → `p1` → `p2` → `p3`) and board order (`position`).
+
+### Step C — Claim, Read in Full & Dispatch Subagents
+
+While `activeSubagents < maxConcurrency` and eligible cards remain:
+
+1. **Claim atomically:**
+   - If unfiltered on that board and claiming the top card, call `claim_card({ boardId, agentName: "autopilot-<workerId>", leaseSeconds: 900 })` (omitting `cardId` to avoid racing sibling workers).
+   - If targeting a filtered or resumed card, pass its explicit `cardId`.
+   - If `claimed === false`, skip to the next card/board.
+2. **Read card content in full & check readiness:**
+   - Call `get_card({ boardId, cardId })` to read the complete `description`, `tags`, `events`, `linkedArtifactIds`, `externalLinks`, `attachments`, and `inputRequest.answer` (and inspect key linked artifacts/attachments if needed).
+   - Save the card's initial snapshot so future ticks can detect edits or newly added content.
+   - If the full card is clearly missing critical requirements or requests an action outside the Autopilot Policy, call `request_input` immediately instead of dispatching blind work.
+3. **Dispatch an isolated subagent:**
+   - Use an isolated workspace (`workspace: "branch"` or `"share"`, or a dedicated `git worktree` per card) whenever `maxConcurrency > 1` so subagents never clobber each other's files or git index.
+   - Pass a self-contained **Subagent Brief** (template below).
+
+### Step D — Concise Tick Report
+
+- **Active tick** (dispatched, completed, or blocked cards): report a short status update with board/card titles, subagent assignments, PR/review links, and any `needs_input` Studio URLs requiring human answers.
+- **Idle tick** (no changes and no ready cards): keep it to a single brief status line (e.g., `No new ready cards in scope; 1 subagent active.`).
+
+## 5. Subagent Brief Template
+
+Include every item below when invoking each worker subagent:
+
+```markdown
+You are an Arti Board Worker executing a single claimed card.
+
+- **Board ID:** `<boardId>` | **Card ID:** `<cardId>`
+- **Agent Name (for lease calls):** `<agentName>`
+- **Card Title:** `<title>`
+- **Priority / Tags:** `<priority>` / `<tags>`
+- **Target Repo Path:** `<repoPath>`
+- **Branch / Worktree:** `arti/<card-slug>` (isolated from main)
+- **Linked Arti Artifacts:** `<linkedArtifactIds>` (read via `get_artifact` before coding)
+- **Human Answer (if resuming):** `<inputRequest.answer or "None">`
+
+### Card Specification
+<full card description + relevant externalLinks>
+
+### Autopilot Policy (Strict)
+- Auto-commit: `<yes | ask | no>`
+- Auto-push: `<yes | ask | no>`
+- Auto-PR: `<yes | draft | no>`
+- Auto-deploy: `<no | exact approved command>`
+- Required verification: `<commands or auto-detect typecheck/lint/test/build>`
+
+### Required Lifecycle
+1. Read the full card content, linked artifacts (`get_artifact`), attachments (`get_card_attachment`), and recent card events before making edits.
+2. Honor any mid-flight steering messages from the coordinator if the human updates the card while you are working.
+3. Renew lease via `update_card({ boardId, cardId, heartbeat: true, agentName, leaseSeconds: 900, progressNote })` during long work.
+4. **If blocked** on missing requirements, risky changes, or an action not permitted by the Autopilot Policy, call `request_input({ boardId, cardId, question, kind: "choice" | "approval", options, actorName: agentName })` and stop immediately — do not guess or exceed policy.
+5. Run all required verification checks and confirm they pass.
+6. Follow the git/PR/deploy flags in Autopilot Policy exactly.
+7. Call `submit_for_review({ boardId, cardId, summary, linkedArtifactIds, externalLinks, actorName: agentName })`.
+8. If you must abort due to an unrecoverable error, release the card cleanly via `update_card({ boardId, cardId, release: true, agentName, progressNote })`.
+9. Report back concisely: status (`in_review` | `needs_input` | `released`), verification results, branch/PR link, and any follow-ups.
+```
+
+## 6. Stopping & Guardrails
+
+- **Stopping cleanly:** When the user asks to stop, cancel the recurring schedule/loop first, report any still-running subagents (ask whether to let them finish or abort and release their leases), and confirm the loop is stopped.
+- **Never exceed granted autonomy:** Never commit, push, open PRs, merge, or deploy unless explicitly permitted in the Autopilot Policy. If a card requests an unapproved action (e.g., production deploy), call `request_input` with `kind: "approval"`.
+- **Never move cards straight to `done`:** Subagents submit to `in_review`; humans approve `in_review` → `done` (unless the user explicitly authorized auto-merge + `done`).
+- **Never fabricate verification or links:** Only include test results, commit SHAs, PR URLs, and artifact IDs actually produced in the run.
+- **Respect `board-worker` etiquette:** Always claim atomically, renew leases, check `inputRequest.answer` first, and release cleanly on abort.
