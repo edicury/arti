@@ -27,6 +27,10 @@ export interface PlaywrightInspectionRunnerOptions {
   previewOrigin: string;
   maxConsoleEntries?: number;
   maxScreenshotBytes?: number;
+  /** Close idle Chromium after this many ms (0 disables auto-close). Default: 300_000 (5 min). */
+  idleCloseMs?: number;
+  /** Optional custom launcher (primarily for tests). */
+  launchBrowser?: () => Promise<Browser>;
 }
 
 export class InspectorTimeoutError extends Error {
@@ -88,13 +92,52 @@ export class PlaywrightInspectionRunner implements InspectionRunner {
   private readonly previewOrigin: string;
   private readonly maxConsoleEntries: number;
   private readonly maxScreenshotBytes: number;
+  private readonly idleCloseMs: number;
+  private readonly launchBrowser: () => Promise<Browser>;
   private browser: Browser | null = null;
   private launchPromise: Promise<Browser> | null = null;
+  private activeJobs = 0;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: PlaywrightInspectionRunnerOptions) {
     this.previewOrigin = options.previewOrigin;
     this.maxConsoleEntries = options.maxConsoleEntries ?? 100;
     this.maxScreenshotBytes = options.maxScreenshotBytes ?? 2_097_152;
+    this.idleCloseMs = options.idleCloseMs ?? 300_000;
+    this.launchBrowser = options.launchBrowser ?? (() => chromium.launch({ headless: true }));
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private scheduleIdleClose(): void {
+    this.clearIdleTimer();
+    if (this.idleCloseMs <= 0 || this.activeJobs > 0 || !this.browser?.isConnected()) {
+      return;
+    }
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (this.activeJobs > 0) {
+        return;
+      }
+      console.info(
+        JSON.stringify({
+          level: "info",
+          service: "inspector",
+          event: "browser_idle_close",
+          idleCloseMs: this.idleCloseMs,
+          msg: "Closing idle Chromium browser to release memory",
+        }),
+      );
+      void this.close().catch((err: unknown) => {
+        console.error("Error while closing idle Playwright browser:", err);
+      });
+    }, this.idleCloseMs);
+    this.idleTimer.unref();
   }
 
   isReady(): boolean {
@@ -102,6 +145,7 @@ export class PlaywrightInspectionRunner implements InspectionRunner {
   }
 
   async close(): Promise<void> {
+    this.clearIdleTimer();
     const current = this.browser;
     this.browser = null;
     this.launchPromise = null;
@@ -121,16 +165,14 @@ export class PlaywrightInspectionRunner implements InspectionRunner {
     }
 
     this.browser = null;
-    const launch = chromium
-      .launch({
-        headless: true,
-      })
+    const launch = this.launchBrowser()
       .then((launched) => {
         this.browser = launched;
         this.launchPromise = null;
         launched.on("disconnected", () => {
           if (this.browser === launched) {
             this.browser = null;
+            this.clearIdleTimer();
           }
         });
         return launched;
@@ -351,10 +393,14 @@ export class PlaywrightInspectionRunner implements InspectionRunner {
       };
     };
 
+    this.activeJobs += 1;
+    this.clearIdleTimer();
     try {
       return await withTimeout(runJob(), opts.timeoutMs);
     } finally {
       await closeContextSafely(context);
+      this.activeJobs = Math.max(0, this.activeJobs - 1);
+      this.scheduleIdleClose();
     }
   }
 
@@ -418,10 +464,14 @@ export class PlaywrightInspectionRunner implements InspectionRunner {
       return bytes;
     };
 
+    this.activeJobs += 1;
+    this.clearIdleTimer();
     try {
       return await withTimeout(runJob(), opts.timeoutMs);
     } finally {
       await closeContextSafely(context);
+      this.activeJobs = Math.max(0, this.activeJobs - 1);
+      this.scheduleIdleClose();
     }
   }
 }

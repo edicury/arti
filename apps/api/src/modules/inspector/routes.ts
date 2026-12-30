@@ -222,7 +222,10 @@ export function registerInspectorRoutes(app: OpenAPIHono<ApiEnv>, deps: Inspecto
       deps.config.jwtSecret,
     );
 
-    const previewOrigin = deps.config.previewOrigin.replace(/\/+$/, "");
+    const previewOrigin = (deps.config.inspectorPreviewOrigin ?? deps.config.previewOrigin).replace(
+      /\/+$/,
+      "",
+    );
     const previewUrl = `${previewOrigin}/p/${artifactId}/${version.versionNumber}?token=${token}`;
     const inspectorOrigin = deps.config.inspectorUrl.replace(/\/+$/, "");
 

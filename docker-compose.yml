@@ -83,6 +83,7 @@ services:
       MAX_ARTIFACT_BYTES: ${MAX_ARTIFACT_BYTES:-5242880}
       MAX_FILES_PER_VERSION: ${MAX_FILES_PER_VERSION:-100}
       INSPECTOR_URL: ${INSPECTOR_URL:-}
+      INSPECTOR_PREVIEW_ORIGIN: ${INSPECTOR_PREVIEW_ORIGIN:-http://preview:4001}
       INSPECTOR_INTERNAL_TOKEN: ${INSPECTOR_INTERNAL_TOKEN:-}
       METRICS_TOKEN: ${METRICS_TOKEN:-}
     ports:
@@ -196,7 +197,8 @@ services:
     profiles: ["inspector"]
     restart: unless-stopped
     init: true
-    shm_size: "1gb"
+    mem_limit: ${INSPECTOR_MEM_LIMIT:-1g}
+    shm_size: ${INSPECTOR_SHM_SIZE:-512m}
     depends_on:
       preview:
         condition: service_healthy
@@ -207,12 +209,11 @@ services:
       PREVIEW_ORIGIN: http://preview:4001
       INSPECTOR_CONCURRENCY: ${INSPECTOR_CONCURRENCY:-2}
       INSPECTOR_TIMEOUT_MS: ${INSPECTOR_TIMEOUT_MS:-15000}
+      INSPECTOR_IDLE_CLOSE_MS: ${INSPECTOR_IDLE_CLOSE_MS:-300000}
       INSPECTOR_INTERNAL_TOKEN: ${INSPECTOR_INTERNAL_TOKEN:-change-me-inspector-internal-token}
       INSPECTOR_MAX_CONSOLE_ENTRIES: ${INSPECTOR_MAX_CONSOLE_ENTRIES:-100}
       INSPECTOR_MAX_SCREENSHOT_BYTES: ${INSPECTOR_MAX_SCREENSHOT_BYTES:-2097152}
       METRICS_TOKEN: ${METRICS_TOKEN:-}
-    ports:
-      - "${INSPECTOR_PORT:-4003}:4003"
     healthcheck:
       test:
         [

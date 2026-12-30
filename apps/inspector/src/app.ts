@@ -51,6 +51,7 @@ export function createInspectorApp(options: CreateInspectorAppOptions): Hono {
       previewOrigin: config.previewOrigin,
       maxConsoleEntries: config.maxConsoleEntries,
       maxScreenshotBytes: config.maxScreenshotBytes,
+      idleCloseMs: config.idleCloseMs,
     });
   const semaphore = new ConcurrencySemaphore(config.concurrency);
 
