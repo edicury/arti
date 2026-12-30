@@ -44,8 +44,23 @@
 	}
 }
 
+# Dedicated MCP Streamable HTTP origin (clean OAuth 2.1 /.well-known/oauth-protected-resource discovery)
+mcp.{$ARTI_DOMAIN:localhost} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	reverse_proxy mcp:4002 {
+		flush_interval -1
+	}
+}
+
 # Isolated artifact preview origin (never shares origin with Web/API/MCP)
-preview.{$ARTI_DOMAIN:localhost}, *.preview.{$ARTI_DOMAIN:localhost} {
+preview.{$ARTI_DOMAIN:localhost} {
 	encode zstd gzip
 
 	header {
