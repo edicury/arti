@@ -16,7 +16,7 @@ COPY apps/api ./apps/api
 
 RUN pnpm install --frozen-lockfile \
   && pnpm --filter @arti/api... build \
-  && pnpm prune --prod
+  && CI=true pnpm prune --prod
 
 FROM node:22-slim AS runtime
 RUN groupadd --gid 1001 arti \
