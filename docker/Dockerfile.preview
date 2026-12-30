@@ -15,8 +15,7 @@ COPY packages ./packages
 COPY apps/preview ./apps/preview
 
 RUN pnpm install --frozen-lockfile \
-  && pnpm --filter @arti/preview... build \
-  && CI=true pnpm prune --prod
+  && pnpm --filter @arti/preview... build
 
 FROM node:22-slim AS runtime
 RUN groupadd --gid 1001 arti \
