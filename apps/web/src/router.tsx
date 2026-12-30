@@ -1,10 +1,12 @@
 import { createRootRoute, createRoute, createRouter, Outlet } from "@tanstack/react-router";
 import type { EmbedChrome, EmbedTheme } from "./features/sharing/embed-helpers";
+import { useAuth } from "./lib/auth";
 import { LoginPage, OAuthConsentPage, RegisterPage } from "./pages/AuthPages";
 import { BoardDetailPage } from "./pages/BoardDetailPage";
 import { BoardsPage } from "./pages/BoardsPage";
 import { DiffPage } from "./pages/DiffPage";
 import { EmbedViewerPage } from "./pages/EmbedViewerPage";
+import { LandingPage } from "./pages/LandingPage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { PublicFolderPage } from "./pages/PublicFolderPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -15,10 +17,18 @@ const rootRoute = createRootRoute({
   component: () => <Outlet />,
 });
 
+function HomeRouteComponent() {
+  const { authMode, isAuthenticated, isLoading } = useAuth();
+  if (authMode === "multi-user" && !isAuthenticated && !isLoading) {
+    return <LandingPage />;
+  }
+  return <LibraryPage />;
+}
+
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
-  component: LibraryPage,
+  component: HomeRouteComponent,
 });
 
 const boardsRoute = createRoute({
