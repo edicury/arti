@@ -798,5 +798,46 @@ describe("Phase 11 — MCP Apps inline UI", () => {
     // Copy Link & Open Fullscreen use getStableUrl() (never previewUrl)
     expect(html).toContain("return state.workbenchUrl || state.shareUrl || null;");
     expect(html).not.toContain("console.");
+
+    // UI-only metadata delivery fallbacks: window.openai.toolResponseMetadata + auto mint_preview_token
+    expect(html).toContain("readOpenAiPreviewMeta");
+    expect(html).toContain("oai.toolResponseMetadata");
+    expect(html).toContain("hydrateFromOpenAiGlobals");
+    expect(html).toContain("openai:set_globals");
+    expect(html).toContain("refreshPreviewToken(true)");
+  });
+
+  it("registers versioned ui://arti/viewer/v2 and legacy ui://arti/viewer alias serving identical v2 viewer HTML", async () => {
+    const app = createMcpApp({
+      config: createTestConfig(),
+      fetchFn: createMockFetch(),
+    });
+    const sessionId = await initializeSession(app);
+
+    const listRes = await postMcpRpc(
+      app,
+      { jsonrpc: "2.0", id: 901, method: "resources/list", params: {} },
+      sessionId,
+    );
+    const resources = (listRes.body.result as { resources: Array<{ uri: string }> }).resources;
+    expect(resources.some((r) => r.uri === "ui://arti/viewer/v2")).toBe(true);
+    expect(resources.some((r) => r.uri === "ui://arti/viewer")).toBe(true);
+
+    const v2Res = await postMcpRpc(
+      app,
+      { jsonrpc: "2.0", id: 902, method: "resources/read", params: { uri: "ui://arti/viewer/v2" } },
+      sessionId,
+    );
+    const legacyRes = await postMcpRpc(
+      app,
+      { jsonrpc: "2.0", id: 903, method: "resources/read", params: { uri: "ui://arti/viewer" } },
+      sessionId,
+    );
+
+    const v2Html = (v2Res.body.result as { contents: Array<{ text: string }> }).contents[0]?.text;
+    const legacyHtml = (legacyRes.body.result as { contents: Array<{ text: string }> }).contents[0]
+      ?.text;
+    expect(v2Html).toBeDefined();
+    expect(legacyHtml).toBe(v2Html);
   });
 });

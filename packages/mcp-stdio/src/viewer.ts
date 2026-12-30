@@ -564,6 +564,35 @@ iframe#preview-frame.frame-loading {
     return null;
   }
 
+  function readOpenAiPreviewMeta(expectedArtifactId, expectedVersionNumber) {
+    try {
+      const oai = window.openai;
+      if (!oai || typeof oai !== "object") return null;
+      const meta = oai.toolResponseMetadata;
+      if (!meta || typeof meta !== "object") return null;
+      const preview = meta.artiPreview;
+      if (!preview || typeof preview !== "object") return null;
+      if (
+        typeof expectedArtifactId === "string" &&
+        expectedArtifactId.length > 0 &&
+        typeof preview.artifactId === "string" &&
+        preview.artifactId !== expectedArtifactId
+      ) {
+        return null;
+      }
+      if (
+        typeof expectedVersionNumber === "number" &&
+        typeof preview.versionNumber === "number" &&
+        preview.versionNumber !== expectedVersionNumber
+      ) {
+        return null;
+      }
+      return preview;
+    } catch (_err) {
+      return null;
+    }
+  }
+
   function handleToolResult(params) {
     clearReadyTimer();
     clearExpiryTimer();
@@ -629,8 +658,15 @@ iframe#preview-frame.frame-loading {
     codeEl.textContent = sc && typeof sc === "object" ? JSON.stringify(sc, null, 2) : "";
     updateToolbarButtons();
 
-    if (artiPreview && typeof artiPreview.previewUrl === "string" && artiPreview.previewUrl.length > 0) {
-      mountPreview(artiPreview);
+    const resolvedArtiPreview =
+      artiPreview || readOpenAiPreviewMeta(artifactId, versionNumber);
+
+    if (
+      resolvedArtiPreview &&
+      typeof resolvedArtiPreview.previewUrl === "string" &&
+      resolvedArtiPreview.previewUrl.length > 0
+    ) {
+      mountPreview(resolvedArtiPreview);
       return;
     }
 
@@ -704,12 +740,12 @@ iframe#preview-frame.frame-loading {
     }
 
     const artiPreview =
-      result._meta &&
+      (result._meta &&
       typeof result._meta === "object" &&
       result._meta.artiPreview &&
       typeof result._meta.artiPreview === "object"
         ? result._meta.artiPreview
-        : null;
+        : null) || readOpenAiPreviewMeta(state.artifactId, state.versionNumber);
 
     if (!artiPreview || typeof artiPreview.previewUrl !== "string") {
       setRenderState(
