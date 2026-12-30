@@ -1,6 +1,8 @@
 import { z } from "zod";
 
-export const MCP_APP_RESOURCE_URI = "ui://arti/viewer" as const;
+export const MCP_APP_RESOURCE_URI = "ui://arti/viewer/v2" as const;
+
+export const MCP_APP_LEGACY_RESOURCE_URI = "ui://arti/viewer" as const;
 
 export type McpAppResourceUri = typeof MCP_APP_RESOURCE_URI;
 

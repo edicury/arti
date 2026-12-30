@@ -24,6 +24,7 @@ import {
   detectLayoutWarnings,
   folderIdSchema,
   MAX_VFS_PATH_LENGTH,
+  MCP_APP_LEGACY_RESOURCE_URI,
   MCP_APP_MIME_TYPE,
   MCP_APP_RESOURCE_URI,
   MCP_TOOL_ANNOTATIONS,
@@ -1770,7 +1771,21 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
     },
   );
 
-  // MCP App Resource: ui://arti/viewer
+  // MCP App Resource: ui://arti/viewer/v2 (canonical) + ui://arti/viewer (legacy alias)
+  const readViewerResource = async (uri: URL) => ({
+    contents: [
+      {
+        uri: uri.href,
+        mimeType: MCP_APP_MIME_TYPE,
+        text: buildStdioMcpAppViewerHtml({
+          previewOrigin,
+          apiOrigin,
+        }),
+        _meta: mcpAppResourceMeta,
+      },
+    ],
+  });
+
   server.registerResource(
     "arti-viewer",
     MCP_APP_RESOURCE_URI,
@@ -1781,21 +1796,19 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
       mimeType: MCP_APP_MIME_TYPE,
       _meta: mcpAppResourceMeta,
     },
-    async (uri) => {
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: MCP_APP_MIME_TYPE,
-            text: buildStdioMcpAppViewerHtml({
-              previewOrigin,
-              apiOrigin,
-            }),
-            _meta: mcpAppResourceMeta,
-          },
-        ],
-      };
+    readViewerResource,
+  );
+
+  server.registerResource(
+    "arti-viewer-legacy",
+    MCP_APP_LEGACY_RESOURCE_URI,
+    {
+      title: "Arti Inline Artifact Viewer (Legacy URI Alias)",
+      description: "Legacy URI alias serving the latest self-contained MCP Apps inline viewer.",
+      mimeType: MCP_APP_MIME_TYPE,
+      _meta: mcpAppResourceMeta,
     },
+    readViewerResource,
   );
 
   return server;

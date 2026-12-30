@@ -998,7 +998,42 @@ function buildViewerScript(configJson: string): string {
     return null;
   }
 
-  function handleToolResult(result, forceRemount) {
+  function readOpenAiPreviewMeta(expectedArtifactId, expectedVersionNumber) {
+    try {
+      var oai = window.openai;
+      if (!oai || typeof oai !== "object") {
+        return null;
+      }
+      var meta = oai.toolResponseMetadata;
+      if (!meta || typeof meta !== "object") {
+        return null;
+      }
+      var preview = meta.artiPreview;
+      if (!preview || typeof preview !== "object") {
+        return null;
+      }
+      if (
+        typeof expectedArtifactId === "string" &&
+        expectedArtifactId &&
+        typeof preview.artifactId === "string" &&
+        preview.artifactId !== expectedArtifactId
+      ) {
+        return null;
+      }
+      if (
+        typeof expectedVersionNumber === "number" &&
+        typeof preview.versionNumber === "number" &&
+        preview.versionNumber !== expectedVersionNumber
+      ) {
+        return null;
+      }
+      return preview;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function handleToolResult(result, forceRemount, fromMintCall) {
     state.securityError = null;
     state.isError = Boolean(result && result.isError);
     state.errorText = state.isError ? extractTextError(result) : null;
@@ -1070,19 +1105,37 @@ function buildViewerScript(configJson: string): string {
     }
 
     var meta = result && typeof result._meta === "object" && result._meta ? result._meta : null;
-    var previewMeta = meta && typeof meta.artiPreview === "object" && meta.artiPreview ? meta.artiPreview : null;
+    var previewMeta =
+      meta && typeof meta.artiPreview === "object" && meta.artiPreview
+        ? meta.artiPreview
+        : readOpenAiPreviewMeta(state.artifactId, state.versionNumber);
+
+    if (
+      !previewMeta &&
+      !fromMintCall &&
+      state.artifactId &&
+      typeof state.versionNumber === "number" &&
+      !state.mintUnavailable
+    ) {
+      refreshPreviewToken(true);
+      return;
+    }
+
     applyPreviewMeta(previewMeta, forceRemount);
     render();
   }
 
-  function refreshPreviewToken() {
+  function refreshPreviewToken(isAutoFallback) {
+    var autoFallback = Boolean(isAutoFallback);
     if (!canRefreshPreview()) {
       return;
     }
     state.refreshInFlight = true;
     state.renderState = "loading";
     state.securityError = null;
-    elSkeletonLabel.textContent = "Refreshing preview token...";
+    elSkeletonLabel.textContent = autoFallback
+      ? "Authorizing private artifact preview..."
+      : "Refreshing preview token...";
     render();
 
     sendRequest(
@@ -1102,13 +1155,17 @@ function buildViewerScript(configJson: string): string {
           state.previewUrl = null;
           state.previewExpiresAt = null;
           unmountPreviewIframe();
-          state.renderState = "expired";
-          state.statusTitle = "Unable to refresh preview";
-          state.statusMessage = extractTextError(result) || "Preview authorization failed. Open in Arti Studio to continue.";
+          state.renderState = autoFallback ? "unsupported" : "expired";
+          state.statusTitle = autoFallback ? "Inline preview unavailable" : "Unable to refresh preview";
+          state.statusMessage =
+            extractTextError(result) ||
+            (autoFallback
+              ? "This host could not authorize an inline preview. Open the artifact in Arti Studio."
+              : "Preview authorization failed. Open in Arti Studio to continue.");
           render();
           return;
         }
-        handleToolResult(result, true);
+        handleToolResult(result, true, true);
       },
       function (err) {
         state.refreshInFlight = false;
@@ -1118,7 +1175,7 @@ function buildViewerScript(configJson: string): string {
         state.previewExpiresAt = null;
         unmountPreviewIframe();
         var errMsg = err && typeof err.message === "string" ? err.message : "";
-        if (/not found|unsupported|method not found/i.test(errMsg)) {
+        if (autoFallback || /not found|unsupported|method not found/i.test(errMsg)) {
           state.mintUnavailable = true;
           state.renderState = "unsupported";
           state.statusTitle = "Inline preview unavailable";
@@ -1206,8 +1263,12 @@ function buildViewerScript(configJson: string): string {
 
   elBtnFullscreen.addEventListener("click", openInStudio);
   elStatusOpenStudio.addEventListener("click", openInStudio);
-  elBtnRefresh.addEventListener("click", refreshPreviewToken);
-  elStatusRetry.addEventListener("click", refreshPreviewToken);
+  elBtnRefresh.addEventListener("click", function () {
+    refreshPreviewToken(false);
+  });
+  elStatusRetry.addEventListener("click", function () {
+    refreshPreviewToken(false);
+  });
 
   window.addEventListener("message", function (event) {
     // 1. Messages from the mounted preview iframe (arti.bridge.v1 only)
@@ -1312,10 +1373,37 @@ function buildViewerScript(configJson: string): string {
     window.addEventListener("resize", scheduleSizeUpdate);
   }
 
+  function hydrateFromOpenAiGlobals() {
+    try {
+      var oai = window.openai;
+      if (!oai || typeof oai !== "object") {
+        return;
+      }
+      if (state.renderState === "idle" && oai.toolOutput && typeof oai.toolOutput === "object") {
+        handleToolResult(
+          {
+            structuredContent: oai.toolOutput,
+            _meta: oai.toolResponseMetadata && typeof oai.toolResponseMetadata === "object"
+              ? oai.toolResponseMetadata
+              : undefined
+          },
+          false,
+          false
+        );
+      }
+    } catch (_err) {
+      // Ignore host global read errors
+    }
+  }
+
+  window.addEventListener("openai:set_globals", function () {
+    hydrateFromOpenAiGlobals();
+  });
+
   sendRequest(
     "ui/initialize",
     {
-      appInfo: { name: "arti-viewer", version: "0.2.0" },
+      appInfo: { name: "arti-viewer", version: "0.3.0" },
       appCapabilities: {},
       protocolVersion: "2025-11-21"
     },
@@ -1327,11 +1415,13 @@ function buildViewerScript(configJson: string): string {
         applyTheme(hostTheme);
       }
       sendNotification("ui/notifications/initialized", {});
+      hydrateFromOpenAiGlobals();
       scheduleSizeUpdate();
     }
   );
 
   render();
+  hydrateFromOpenAiGlobals();
 })();`;
 }
 
