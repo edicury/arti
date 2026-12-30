@@ -9,15 +9,18 @@ import type {
   BackupImportResponse,
   BackupManifest,
   BoardCard,
+  BoardCardAttachment,
   BoardCardDetailResponse,
   BoardDetailResponse,
   BoardSummary,
   Folder,
   FolderSummary,
+  ListBoardCardAttachmentsResponse,
   ListBoardsResponse,
   ListDeletedLanesResponse,
   ListVersionsResponse,
 } from "@arti/shared";
+import { createAttachmentId, MAX_BOARD_ATTACHMENT_BYTES, sha256Hex } from "@arti/shared";
 import { LocalFsStorageAdapter } from "@arti/storage";
 import { unzipSync, zipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -114,6 +117,37 @@ async function createArtifact(
   );
   expect(res.status).toBe(201);
   return (await res.json()) as ArtifactDetailResponse;
+}
+
+// Minimal valid 1x1 PNG image
+const VALID_PNG_BYTES = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+  0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+  0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+  0x44, 0xae, 0x42, 0x60, 0x82,
+]);
+
+async function uploadCardAttachment(
+  app: ReturnType<typeof createApp>,
+  boardId: string,
+  cardId: string,
+  filename: string,
+  bytes: Uint8Array,
+  mimeType: string,
+): Promise<BoardCardAttachment> {
+  const formData = new FormData();
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  formData.append("file", new Blob([copy], { type: mimeType }), filename);
+  const res = await app.request(
+    new Request(`http://localhost/v1/boards/${boardId}/cards/${cardId}/attachments`, {
+      method: "POST",
+      body: formData,
+    }),
+  );
+  expect(res.status).toBe(201);
+  return (await res.json()) as BoardCardAttachment;
 }
 
 async function exportBackupZip(
@@ -363,6 +397,7 @@ describe("Backup Export & Import REST API integration", () => {
       cardsCreated: 3,
       cardsMerged: 0,
       eventsCreated: allManifest.stats.eventCount,
+      attachmentsRestored: 0,
     });
 
     // Verify all IDs were remapped to new IDs
@@ -863,5 +898,440 @@ describe("Backup Export & Import REST API integration", () => {
       await authed.dbClient.close();
       await rm(authed.storageDir, { recursive: true, force: true });
     }
+  });
+
+  it("exports and imports board card attachments with blob deduplication, event ID remapping, and idempotent merge", async () => {
+    const boardRes = await source.app.request(
+      jsonRequest("/v1/boards", {
+        method: "POST",
+        body: { title: "Evidence Board" },
+      }),
+    );
+    expect(boardRes.status).toBe(201);
+    const board = (await boardRes.json()) as BoardSummary;
+
+    const card1 = (await (
+      await source.app.request(
+        jsonRequest(`/v1/boards/${board.id}/cards`, {
+          method: "POST",
+          body: { title: "Verify UI screenshot", column: "in_review" },
+        }),
+      )
+    ).json()) as BoardCard;
+
+    const card2 = (await (
+      await source.app.request(
+        jsonRequest(`/v1/boards/${board.id}/cards`, {
+          method: "POST",
+          body: { title: "Verify API trace", column: "in_review" },
+        }),
+      )
+    ).json()) as BoardCard;
+
+    // Upload identical PNG to both cards (shared blob), plus distinct text, markdown, and JSON attachments
+    const png1 = await uploadCardAttachment(
+      source.app,
+      board.id,
+      card1.id,
+      "before.png",
+      VALID_PNG_BYTES,
+      "image/png",
+    );
+    const png2 = await uploadCardAttachment(
+      source.app,
+      board.id,
+      card2.id,
+      "after.png",
+      VALID_PNG_BYTES,
+      "image/png",
+    );
+    expect(png1.sha256).toBe(png2.sha256);
+
+    const mdBytes = new TextEncoder().encode("# Runbook\nAll checks passed.\n");
+    const mdAtt = await uploadCardAttachment(
+      source.app,
+      board.id,
+      card1.id,
+      "notes.md",
+      mdBytes,
+      "text/markdown",
+    );
+
+    const jsonBytes = new TextEncoder().encode(JSON.stringify({ status: "ok", latencyMs: 42 }));
+    const jsonAtt = await uploadCardAttachment(
+      source.app,
+      board.id,
+      card2.id,
+      "metrics.json",
+      jsonBytes,
+      "application/json",
+    );
+
+    const txtBytes = new TextEncoder().encode("temporary log line\n");
+    const deletedAtt = await uploadCardAttachment(
+      source.app,
+      board.id,
+      card1.id,
+      "temp.txt",
+      txtBytes,
+      "text/plain",
+    );
+    const delRes = await source.app.request(
+      new Request(
+        `http://localhost/v1/boards/${board.id}/cards/${card1.id}/attachments/${deletedAtt.id}`,
+        { method: "DELETE" },
+      ),
+    );
+    expect(delRes.status).toBe(204);
+
+    // Export source workspace (active attachments only by default)
+    const { zipBytes, manifest } = await exportBackupZip(source.app, "?versions=latest");
+    expect(manifest.stats.attachmentCount).toBe(4);
+
+    // Verify ZIP blobs/ directory deduplicates the shared PNG blob
+    const zipEntries = unzipSync(zipBytes);
+    const blobEntryKeys = Object.keys(zipEntries).filter((k) => k.startsWith("blobs/"));
+    expect(blobEntryKeys).toHaveLength(3); // 1 shared PNG + 1 markdown + 1 JSON
+    expect(zipEntries[`blobs/${png1.sha256}`]).toEqual(VALID_PNG_BYTES);
+    expect(zipEntries[`blobs/${mdAtt.sha256}`]).toEqual(mdBytes);
+    expect(zipEntries[`blobs/${jsonAtt.sha256}`]).toEqual(jsonBytes);
+
+    // Import into fresh target workspace
+    const importRes = await importBackupZipRaw(target.app, zipBytes, "skip");
+    expect(importRes.status).toBe(200);
+    const importBody = (await importRes.json()) as BackupImportResponse;
+
+    expect(importBody.summary.attachmentsRestored).toBe(4);
+    const newBoardId = importBody.idMaps.boards[board.id] ?? "";
+    const newCard1Id = importBody.idMaps.cards[card1.id] ?? "";
+    const newCard2Id = importBody.idMaps.cards[card2.id] ?? "";
+    const attachmentMap = importBody.idMaps.attachments ?? {};
+    const newPng1Id = attachmentMap[png1.id] ?? "";
+    const newPng2Id = attachmentMap[png2.id] ?? "";
+    const newMdId = attachmentMap[mdAtt.id] ?? "";
+    const newJsonId = attachmentMap[jsonAtt.id] ?? "";
+
+    expect(newPng1Id).toMatch(/^att_/);
+    expect(newPng1Id).not.toBe(png1.id);
+    expect(newPng2Id).toMatch(/^att_/);
+    expect(newPng2Id).not.toBe(newPng1Id);
+
+    // Verify card attachmentCount & attachment metadata + downloadable bytes
+    const card1Detail = (await (
+      await target.app.request(jsonRequest(`/v1/boards/${newBoardId}/cards/${newCard1Id}`))
+    ).json()) as BoardCardDetailResponse;
+    expect(card1Detail.card.attachmentCount).toBe(2);
+
+    // Verify attachment_added events have remapped IDs and attachment_removed event is preserved
+    const addedEvents = card1Detail.events.filter((e) => e.kind === "attachment_added");
+    const removedEvents = card1Detail.events.filter((e) => e.kind === "attachment_removed");
+    expect(addedEvents.some((e) => e.body?.includes(`id=${newPng1Id}`))).toBe(true);
+    expect(addedEvents.some((e) => e.body?.includes(`id=${newMdId}`))).toBe(true);
+    expect(removedEvents).toHaveLength(1);
+
+    const card1Attachments = (await (
+      await target.app.request(
+        jsonRequest(`/v1/boards/${newBoardId}/cards/${newCard1Id}/attachments`),
+      )
+    ).json()) as ListBoardCardAttachmentsResponse;
+    expect(card1Attachments.total).toBe(2);
+    expect(card1Attachments.attachments.map((a) => a.filename)).toEqual(["before.png", "notes.md"]);
+    expect(card1Attachments.attachments[0]?.detectedMimeType).toBe("image/png");
+    expect(card1Attachments.attachments[0]?.sha256).toBe(png1.sha256);
+
+    const card2Attachments = (await (
+      await target.app.request(
+        jsonRequest(`/v1/boards/${newBoardId}/cards/${newCard2Id}/attachments`),
+      )
+    ).json()) as ListBoardCardAttachmentsResponse;
+    expect(card2Attachments.total).toBe(2);
+    expect(card2Attachments.attachments.map((a) => a.filename)).toEqual([
+      "after.png",
+      "metrics.json",
+    ]);
+
+    // Download bytes and verify exact match
+    const dlPng1 = await target.app.request(
+      new Request(
+        `http://localhost/v1/boards/${newBoardId}/cards/${newCard1Id}/attachments/${newPng1Id}/download`,
+      ),
+    );
+    expect(dlPng1.status).toBe(200);
+    expect(new Uint8Array(await dlPng1.arrayBuffer())).toEqual(VALID_PNG_BYTES);
+
+    const dlJson = await target.app.request(
+      new Request(
+        `http://localhost/v1/boards/${newBoardId}/cards/${newCard2Id}/attachments/${newJsonId}/download`,
+      ),
+    );
+    expect(dlJson.status).toBe(200);
+    expect(new Uint8Array(await dlJson.arrayBuffer())).toEqual(jsonBytes);
+
+    // Re-import / merge idempotently into target workspace
+    const remergeRes = await importBackupZipRaw(target.app, zipBytes, "merge");
+    expect(remergeRes.status).toBe(200);
+    const remergeBody = (await remergeRes.json()) as BackupImportResponse;
+    expect(remergeBody.summary.attachmentsRestored).toBe(0);
+    expect(remergeBody.summary.eventsCreated).toBe(0);
+    expect(remergeBody.summary.cardsCreated).toBe(0);
+
+    const afterMergeAtts = (await (
+      await target.app.request(
+        jsonRequest(`/v1/boards/${newBoardId}/cards/${newCard1Id}/attachments`),
+      )
+    ).json()) as ListBoardCardAttachmentsResponse;
+    expect(afterMergeAtts.total).toBe(2);
+  });
+
+  it("imports legacy ZIP backups without card attachments field unchanged", async () => {
+    await seedRichSourceWorkspace();
+    const { zipBytes, manifest } = await exportBackupZip(source.app, "?versions=latest");
+
+    // Simulate legacy manifest: strip `attachments` from every card and `attachmentCount` from stats
+    const legacyManifest = JSON.parse(JSON.stringify(manifest)) as Record<string, unknown>;
+    const legacyStats = legacyManifest.stats as Record<string, unknown>;
+    delete legacyStats.attachmentCount;
+    for (const b of legacyManifest.boards as Array<{ cards: Array<Record<string, unknown>> }>) {
+      for (const c of b.cards) {
+        delete c.attachments;
+      }
+    }
+
+    const entries = unzipSync(zipBytes);
+    entries["manifest.json"] = new TextEncoder().encode(JSON.stringify(legacyManifest, null, 2));
+    const legacyZip = zipSync(entries, { level: 6 });
+
+    const importRes = await importBackupZipRaw(target.app, legacyZip, "skip");
+    expect(importRes.status).toBe(200);
+    const importBody = (await importRes.json()) as BackupImportResponse;
+    expect(importBody.summary.boardsCreated).toBe(1);
+    expect(importBody.summary.cardsCreated).toBe(3);
+    expect(importBody.summary.attachmentsRestored).toBe(0);
+  });
+
+  it("atomically rejects corrupt or malicious attachment archives without modifying existing target workspace data", async () => {
+    // Pre-seed target workspace with an existing board so we can assert it stays untouched
+    const existingTargetBoardRes = await target.app.request(
+      jsonRequest("/v1/boards", {
+        method: "POST",
+        body: { title: "Existing Target Board" },
+      }),
+    );
+    expect(existingTargetBoardRes.status).toBe(201);
+
+    // Seed source workspace with a valid card + PNG attachment
+    const sourceBoard = (await (
+      await source.app.request(
+        jsonRequest("/v1/boards", {
+          method: "POST",
+          body: { title: "Incoming Malicious Test Board" },
+        }),
+      )
+    ).json()) as BoardSummary;
+    const sourceCard = (await (
+      await source.app.request(
+        jsonRequest(`/v1/boards/${sourceBoard.id}/cards`, {
+          method: "POST",
+          body: { title: "Evidence card" },
+        }),
+      )
+    ).json()) as BoardCard;
+    const sourceAtt = await uploadCardAttachment(
+      source.app,
+      sourceBoard.id,
+      sourceCard.id,
+      "shot.png",
+      VALID_PNG_BYTES,
+      "image/png",
+    );
+
+    const { zipBytes, manifest } = await exportBackupZip(source.app, "?versions=latest");
+
+    // 1. Mismatched blob SHA-256 (flip a byte in blobs/<sha256> while preserving byte length)
+    const tamperedEntries = unzipSync(zipBytes);
+    const tamperedPng = new Uint8Array(VALID_PNG_BYTES);
+    tamperedPng[tamperedPng.length - 1] = (tamperedPng[tamperedPng.length - 1] ?? 0) ^ 0xff;
+    tamperedEntries[`blobs/${sourceAtt.sha256}`] = tamperedPng;
+    const tamperedRes = await importBackupZipRaw(target.app, zipSync(tamperedEntries), "skip");
+    expect(tamperedRes.status).toBe(400);
+    expect(((await tamperedRes.json()) as ApiError).error.code).toBe("VALIDATION_ERROR");
+
+    // 2. Missing blob entry
+    const missingBlobEntries = unzipSync(zipBytes);
+    delete missingBlobEntries[`blobs/${sourceAtt.sha256}`];
+    const missingBlobRes = await importBackupZipRaw(
+      target.app,
+      zipSync(missingBlobEntries),
+      "skip",
+    );
+    expect(missingBlobRes.status).toBe(400);
+    expect(((await missingBlobRes.json()) as ApiError).error.code).toBe("VALIDATION_ERROR");
+
+    // 3. Spoofed MIME / HTML payload claiming to be text/plain with matching sha256
+    const htmlBytes = new TextEncoder().encode(
+      "<!doctype html><html><script>alert(1)</script></html>",
+    );
+    const htmlSha = sha256Hex(htmlBytes);
+    const spoofedManifest = structuredClone(manifest);
+    const spoofedCard = spoofedManifest.boards[0]?.cards[0];
+    if (spoofedCard === undefined) {
+      throw new Error("Expected card in manifest");
+    }
+    spoofedCard.attachments = [
+      {
+        id: createAttachmentId(),
+        filename: "notes.txt",
+        detectedMimeType: "text/plain",
+        sizeBytes: htmlBytes.byteLength,
+        blobSha256: htmlSha,
+        createdBy: "attacker",
+        createdAt: "2026-12-30T04:00:00.000Z",
+        deletedAt: null,
+      },
+    ];
+    const spoofedEntries = unzipSync(zipBytes);
+    spoofedEntries["manifest.json"] = new TextEncoder().encode(JSON.stringify(spoofedManifest));
+    spoofedEntries[`blobs/${htmlSha}`] = htmlBytes;
+    const spoofedRes = await importBackupZipRaw(target.app, zipSync(spoofedEntries), "skip");
+    expect(spoofedRes.status).toBe(415);
+
+    // 4. Bad filename with path traversal ("../escape.png")
+    const badNameManifest = structuredClone(manifest);
+    const badNameAtt = badNameManifest.boards[0]?.cards[0]?.attachments[0];
+    if (badNameAtt === undefined) {
+      throw new Error("Expected attachment in manifest");
+    }
+    badNameAtt.filename = "../escape.png";
+    const badNameEntries = unzipSync(zipBytes);
+    badNameEntries["manifest.json"] = new TextEncoder().encode(JSON.stringify(badNameManifest));
+    const badNameRes = await importBackupZipRaw(target.app, zipSync(badNameEntries), "skip");
+    expect(badNameRes.status).toBe(400);
+    expect(((await badNameRes.json()) as ApiError).error.code).toBe("VALIDATION_ERROR");
+
+    // 5. Oversized payload (sizeBytes > MAX_BOARD_ATTACHMENT_BYTES)
+    const oversizedManifest = structuredClone(manifest);
+    const oversizedAtt = oversizedManifest.boards[0]?.cards[0]?.attachments[0];
+    if (oversizedAtt === undefined) {
+      throw new Error("Expected attachment in manifest");
+    }
+    oversizedAtt.sizeBytes = MAX_BOARD_ATTACHMENT_BYTES + 1;
+    const oversizedEntries = unzipSync(zipBytes);
+    oversizedEntries["manifest.json"] = new TextEncoder().encode(JSON.stringify(oversizedManifest));
+    const oversizedRes = await importBackupZipRaw(target.app, zipSync(oversizedEntries), "skip");
+    expect(oversizedRes.status).toBe(400);
+    expect(((await oversizedRes.json()) as ApiError).error.code).toBe("VALIDATION_ERROR");
+
+    // Verify target workspace was completely untouched by all 5 failed imports
+    const targetBoards = (await (
+      await target.app.request(jsonRequest("/v1/boards"))
+    ).json()) as ListBoardsResponse;
+    expect(targetBoards.items).toHaveLength(1);
+    expect(targetBoards.items[0]?.title).toBe("Existing Target Board");
+  });
+
+  it("preserves shared blobs across artifacts and attachments when one attachment is deleted", async () => {
+    const sharedMarkdown =
+      "# Shared Verification Artifact\nIdentical bytes in artifact and cards.\n";
+    const sharedBytes = new TextEncoder().encode(sharedMarkdown);
+
+    // Create artifact with the shared content
+    const artifact = await createArtifact(source.app, {
+      title: "Shared Spec",
+      mimeType: "text/markdown",
+      content: sharedMarkdown,
+    });
+
+    // Create board with two cards, both attaching the exact same bytes
+    const board = (await (
+      await source.app.request(
+        jsonRequest("/v1/boards", {
+          method: "POST",
+          body: { title: "Shared Blob Board" },
+        }),
+      )
+    ).json()) as BoardSummary;
+
+    const card1 = (await (
+      await source.app.request(
+        jsonRequest(`/v1/boards/${board.id}/cards`, {
+          method: "POST",
+          body: { title: "Card A" },
+        }),
+      )
+    ).json()) as BoardCard;
+
+    const card2 = (await (
+      await source.app.request(
+        jsonRequest(`/v1/boards/${board.id}/cards`, {
+          method: "POST",
+          body: { title: "Card B" },
+        }),
+      )
+    ).json()) as BoardCard;
+
+    const att1 = await uploadCardAttachment(
+      source.app,
+      board.id,
+      card1.id,
+      "spec-copy-a.md",
+      sharedBytes,
+      "text/markdown",
+    );
+    const att2 = await uploadCardAttachment(
+      source.app,
+      board.id,
+      card2.id,
+      "spec-copy-b.md",
+      sharedBytes,
+      "text/markdown",
+    );
+    expect(att1.sha256).toBe(att2.sha256);
+
+    // Export and import into target workspace
+    const { zipBytes } = await exportBackupZip(source.app, "?versions=latest");
+    const importRes = await importBackupZipRaw(target.app, zipBytes, "skip");
+    expect(importRes.status).toBe(200);
+    const importBody = (await importRes.json()) as BackupImportResponse;
+
+    const targetArtifactId = importBody.idMaps.artifacts[artifact.artifact.id] ?? "";
+    const targetBoardId = importBody.idMaps.boards[board.id] ?? "";
+    const targetCard1Id = importBody.idMaps.cards[card1.id] ?? "";
+    const targetCard2Id = importBody.idMaps.cards[card2.id] ?? "";
+    const targetAttMap = importBody.idMaps.attachments ?? {};
+    const targetAtt1Id = targetAttMap[att1.id] ?? "";
+    const targetAtt2Id = targetAttMap[att2.id] ?? "";
+
+    // Delete Card A's attachment in target workspace
+    const delRes = await target.app.request(
+      new Request(
+        `http://localhost/v1/boards/${targetBoardId}/cards/${targetCard1Id}/attachments/${targetAtt1Id}`,
+        { method: "DELETE" },
+      ),
+    );
+    expect(delRes.status).toBe(204);
+
+    // Card A's deleted attachment is 404
+    const dlDeleted = await target.app.request(
+      new Request(
+        `http://localhost/v1/boards/${targetBoardId}/cards/${targetCard1Id}/attachments/${targetAtt1Id}/download`,
+      ),
+    );
+    expect(dlDeleted.status).toBe(404);
+
+    // Card B's attachment sharing the same blob still downloads intact
+    const dlSurvivingAtt = await target.app.request(
+      new Request(
+        `http://localhost/v1/boards/${targetBoardId}/cards/${targetCard2Id}/attachments/${targetAtt2Id}/download`,
+      ),
+    );
+    expect(dlSurvivingAtt.status).toBe(200);
+    expect(await dlSurvivingAtt.text()).toBe(sharedMarkdown);
+
+    // Artifact sharing the same blob still serves intact
+    const dlArtifact = await target.app.request(
+      new Request(`http://localhost/v1/artifacts/${targetArtifactId}/versions/1/files/README.md`),
+    );
+    expect(dlArtifact.status).toBe(200);
+    expect(await dlArtifact.text()).toBe(sharedMarkdown);
   });
 });
