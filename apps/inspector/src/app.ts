@@ -49,6 +49,7 @@ export function createInspectorApp(options: CreateInspectorAppOptions): Hono {
     options.runner ??
     new PlaywrightInspectionRunner({
       previewOrigin: config.previewOrigin,
+      allowedCdnOrigins: config.allowedCdnOrigins,
       maxConsoleEntries: config.maxConsoleEntries,
       maxScreenshotBytes: config.maxScreenshotBytes,
       idleCloseMs: config.idleCloseMs,

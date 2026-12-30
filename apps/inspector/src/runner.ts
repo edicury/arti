@@ -25,6 +25,7 @@ export interface InspectionRunner {
 
 export interface PlaywrightInspectionRunnerOptions {
   previewOrigin: string;
+  allowedCdnOrigins?: readonly string[];
   maxConsoleEntries?: number;
   maxScreenshotBytes?: number;
   /** Close idle Chromium after this many ms (0 disables auto-close). Default: 300_000 (5 min). */
@@ -90,6 +91,7 @@ async function closeContextSafely(context: BrowserContext | null): Promise<void>
 
 export class PlaywrightInspectionRunner implements InspectionRunner {
   private readonly previewOrigin: string;
+  private readonly allowedCdnOrigins: readonly string[];
   private readonly maxConsoleEntries: number;
   private readonly maxScreenshotBytes: number;
   private readonly idleCloseMs: number;
@@ -101,6 +103,7 @@ export class PlaywrightInspectionRunner implements InspectionRunner {
 
   constructor(options: PlaywrightInspectionRunnerOptions) {
     this.previewOrigin = options.previewOrigin;
+    this.allowedCdnOrigins = options.allowedCdnOrigins ?? [];
     this.maxConsoleEntries = options.maxConsoleEntries ?? 100;
     this.maxScreenshotBytes = options.maxScreenshotBytes ?? 2_097_152;
     this.idleCloseMs = options.idleCloseMs ?? 300_000;
@@ -216,7 +219,11 @@ export class PlaywrightInspectionRunner implements InspectionRunner {
       await page.route("**/*", async (route) => {
         const request = route.request();
         const url = request.url();
-        const decision = isAllowedInspectorRequestUrl(url, this.previewOrigin);
+        const decision = isAllowedInspectorRequestUrl(
+          url,
+          this.previewOrigin,
+          this.allowedCdnOrigins,
+        );
         if (!decision.allowed) {
           blockedRequests.add(request);
           const reason = decision.reason ?? "Blocked by SSRF policy";
@@ -288,6 +295,12 @@ export class PlaywrightInspectionRunner implements InspectionRunner {
         waitUntil: "load",
         timeout: remainingMs(),
       });
+
+      if (typeof page.waitForLoadState === "function") {
+        await page
+          .waitForLoadState("networkidle", { timeout: Math.min(3_000, remainingMs()) })
+          .catch(() => undefined);
+      }
 
       if (input.waitMs > 0) {
         const waitDuration = Math.min(input.waitMs, remainingMs());
@@ -426,7 +439,11 @@ export class PlaywrightInspectionRunner implements InspectionRunner {
 
       await page.route("**/*", async (route) => {
         const url = route.request().url();
-        const decision = isAllowedInspectorRequestUrl(url, this.previewOrigin);
+        const decision = isAllowedInspectorRequestUrl(
+          url,
+          this.previewOrigin,
+          this.allowedCdnOrigins,
+        );
         if (!decision.allowed) {
           console.warn(
             JSON.stringify({

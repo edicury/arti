@@ -1279,6 +1279,24 @@ export function registerArtiToolsAndResources(
         if (result.report?.layout.blankRender === true) {
           summaryLines.push("Warning: Blank render detected (root element has zero visible area).");
         }
+        if (consoleErrors.length > 0) {
+          summaryLines.push(
+            "Console errors (top 5):",
+            ...consoleErrors.slice(0, 5).map((entry) => `  - ${entry}`),
+          );
+        }
+        if (uncaughtExceptions.length > 0) {
+          summaryLines.push(
+            "Uncaught exceptions (top 5):",
+            ...uncaughtExceptions.slice(0, 5).map((entry) => `  - ${entry}`),
+          );
+        }
+        if (networkErrors.length > 0) {
+          summaryLines.push(
+            "Network errors (top 5):",
+            ...networkErrors.slice(0, 5).map((entry) => `  - ${entry}`),
+          );
+        }
         if (result.screenshotUrl !== undefined && result.screenshotUrl !== null) {
           summaryLines.push(`Screenshot URL: ${result.screenshotUrl}`);
         }

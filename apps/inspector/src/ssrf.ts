@@ -22,11 +22,34 @@ function parseOrigin(rawOrigin: string): string | null {
   }
 }
 
+function parseHttpsCdnOrigin(rawOrigin: string): string | null {
+  try {
+    const parsed = new URL(rawOrigin);
+    if (parsed.protocol !== "https:") {
+      return null;
+    }
+    const host = parsed.hostname.toLowerCase();
+    // Never allow IP literals or localhost/loopback in CDN allowlist
+    if (
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ||
+      host.includes(":")
+    ) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Strict SSRF & egress allowlist for Playwright network interception.
  *
  * Allows ONLY:
  * - Requests whose exact origin matches `allowedPreviewOrigin`
+ * - Requests whose exact HTTPS origin is in `allowedCdnOrigins` (e.g. esm.sh, cdn.jsdelivr.net)
  * - `data:` URLs
  * - `blob:` URLs
  *
@@ -36,6 +59,7 @@ function parseOrigin(rawOrigin: string): string | null {
 export function isAllowedInspectorRequestUrl(
   rawUrl: string,
   allowedPreviewOrigin: string,
+  allowedCdnOrigins: readonly string[] = [],
 ): SsrfCheckResult {
   const expectedOrigin = parseOrigin(allowedPreviewOrigin);
   if (expectedOrigin === null) {
@@ -68,6 +92,15 @@ export function isAllowedInspectorRequestUrl(
 
   if (parsed.origin === expectedOrigin) {
     return { allowed: true };
+  }
+
+  if (parsed.protocol === "https:" && allowedCdnOrigins.length > 0) {
+    for (const rawCdn of allowedCdnOrigins) {
+      const cdnOrigin = parseHttpsCdnOrigin(rawCdn);
+      if (cdnOrigin !== null && parsed.origin === cdnOrigin) {
+        return { allowed: true };
+      }
+    }
   }
 
   return {

@@ -29,9 +29,26 @@ const envString = (defaultValue: string) =>
 const envUrl = (defaultValue: string) =>
   z.preprocess(emptyToUndefined, z.string().url().default(defaultValue));
 
+export const DEFAULT_ALLOWED_CDN_ORIGINS = ["https://esm.sh", "https://cdn.jsdelivr.net"] as const;
+
+function parseAllowedCdnOrigins(raw: unknown): string[] {
+  if (typeof raw !== "string" || raw.trim().length === 0) {
+    return [...DEFAULT_ALLOWED_CDN_ORIGINS];
+  }
+  const trimmed = raw.trim();
+  if (trimmed.toLowerCase() === "none") {
+    return [];
+  }
+  return trimmed
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
 export const inspectorConfigSchema = z.object({
   inspectorPort: envInt(4003, 65535),
   previewOrigin: envUrl("http://localhost:4001"),
+  allowedCdnOrigins: z.preprocess(parseAllowedCdnOrigins, z.array(z.string().min(1))),
   concurrency: envInt(2, 32),
   timeoutMs: envInt(15_000, 120_000),
   idleCloseMs: envNonNegativeInt(300_000, 3_600_000),
@@ -66,6 +83,7 @@ export function parseInspectorConfig(env: NodeJS.ProcessEnv = process.env): Insp
   return inspectorConfigSchema.parse({
     inspectorPort: env.INSPECTOR_PORT,
     previewOrigin: originFromPort(env.PREVIEW_ORIGIN, env.PREVIEW_PORT),
+    allowedCdnOrigins: env.INSPECTOR_ALLOWED_CDN_ORIGINS,
     concurrency: env.INSPECTOR_CONCURRENCY,
     timeoutMs: env.INSPECTOR_TIMEOUT_MS,
     idleCloseMs: env.INSPECTOR_IDLE_CLOSE_MS,
