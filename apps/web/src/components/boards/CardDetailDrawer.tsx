@@ -34,7 +34,14 @@ import {
   User,
   X,
 } from "lucide-react";
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import {
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { ApiClientError, apiClient } from "../../lib/api-client";
 import { useAuth } from "../../lib/auth";
 import { Badge, Button, cn, Input, Select, Textarea } from "../ui";
@@ -99,6 +106,8 @@ export function CardDetailDrawer({
   const [extLabel, setExtLabel] = useState("");
   const [extUrl, setExtUrl] = useState("");
   const [commentBody, setCommentBody] = useState("");
+  const commentsScrollRef = useRef<HTMLDivElement | null>(null);
+  const prevEventCountRef = useRef(0);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [attachmentPreviewOpen, setAttachmentPreviewOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -415,12 +424,32 @@ export function CardDetailDrawer({
     updateCardMutation.mutate({ externalLinks: nextLinks });
   };
 
-  const handlePostComment = (event: FormEvent<HTMLFormElement>): void => {
-    event.preventDefault();
+  const submitComment = (): void => {
     const trimmed = commentBody.trim();
-    if (trimmed.length === 0) return;
+    if (trimmed.length === 0 || addCommentMutation.isPending) return;
     addCommentMutation.mutate(trimmed);
   };
+
+  const handlePostComment = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    submitComment();
+  };
+
+  const handleCommentKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      submitComment();
+    }
+  };
+
+  useEffect(() => {
+    const container = commentsScrollRef.current;
+    if (container === null) return;
+    if (events.length > prevEventCountRef.current) {
+      container.scrollTop = container.scrollHeight;
+    }
+    prevEventCountRef.current = events.length;
+  }, [events.length]);
 
   const leaseStatus = card !== null ? formatLeaseRemaining(card.leaseExpiresAt) : null;
 
@@ -631,73 +660,93 @@ export function CardDetailDrawer({
 
               {/* Activity & Comments timeline */}
               <section className="space-y-3 border-t border-zinc-200 pt-5 dark:border-zinc-800">
-                <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
-                  <MessageSquare className="h-3.5 w-3.5" />
-                  <span>Activity & Comments ({events.length})</span>
-                </h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
+                    <MessageSquare className="h-3.5 w-3.5" />
+                    <span>Activity & Comments ({events.length})</span>
+                  </h3>
+                </div>
 
-                {cardQuery.isLoading ? (
-                  <p className="text-xs text-zinc-500">Loading activity…</p>
-                ) : events.length === 0 ? (
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">No activity yet.</p>
-                ) : (
-                  <ol className="space-y-2.5">
-                    {events.map((ev) => (
-                      <li
-                        key={ev.id}
-                        className="rounded-lg border border-zinc-200/80 bg-zinc-50/70 px-3.5 py-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-900/50"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            {ev.actorType === "agent" ? (
-                              <Bot className="h-3.5 w-3.5 text-indigo-500" />
-                            ) : (
-                              <User className="h-3.5 w-3.5 text-zinc-500" />
-                            )}
-                            <span className="font-medium text-zinc-900 dark:text-zinc-100">
-                              {ev.actorName}
-                            </span>
-                            <span className="text-zinc-500 dark:text-zinc-400">
-                              {formatEventKindLabel(ev.kind)}
-                            </span>
-                          </div>
-                          <span className="font-mono text-[10px] text-zinc-400">
-                            {formatRelativeTime(ev.createdAt)}
-                          </span>
-                        </div>
-                        {ev.body !== null && ev.body.length > 0 && (
-                          <p className="mt-1.5 whitespace-pre-wrap text-zinc-700 dark:text-zinc-300">
-                            {ev.body}
-                          </p>
-                        )}
-                      </li>
-                    ))}
-                  </ol>
-                )}
-
-                <form onSubmit={handlePostComment} className="flex items-start gap-2 pt-1">
-                  <Textarea
-                    rows={2}
-                    value={commentBody}
-                    onChange={(e) => setCommentBody(e.target.value)}
-                    placeholder="Add a comment or guidance for agents…"
-                    aria-label="Add comment"
-                    className="min-h-[64px] flex-1 text-xs"
-                  />
-                  <Button
-                    type="submit"
-                    size="sm"
-                    variant="primary"
-                    disabled={commentBody.trim().length === 0 || addCommentMutation.isPending}
-                  >
-                    {addCommentMutation.isPending ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <div className="overflow-hidden rounded-xl border border-zinc-200 bg-zinc-50/40 dark:border-zinc-800 dark:bg-zinc-900/30">
+                  <div ref={commentsScrollRef} className="max-h-[360px] overflow-y-auto p-3">
+                    {cardQuery.isLoading ? (
+                      <p className="py-4 text-center text-xs text-zinc-500">Loading activity…</p>
+                    ) : events.length === 0 ? (
+                      <p className="py-4 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                        No activity yet.
+                      </p>
                     ) : (
-                      <Send className="h-3.5 w-3.5" />
+                      <ol className="space-y-2.5">
+                        {events.map((ev) => (
+                          <li
+                            key={ev.id}
+                            className="rounded-lg border border-zinc-200/80 bg-white px-3.5 py-2.5 text-xs shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/70"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                {ev.actorType === "agent" ? (
+                                  <Bot className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+                                ) : (
+                                  <User className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                                )}
+                                <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                                  {ev.actorName}
+                                </span>
+                                <span className="text-zinc-500 dark:text-zinc-400">
+                                  {formatEventKindLabel(ev.kind)}
+                                </span>
+                              </div>
+                              <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                                {formatRelativeTime(ev.createdAt)}
+                              </span>
+                            </div>
+                            {ev.body !== null && ev.body.length > 0 && (
+                              <p className="mt-1.5 whitespace-pre-wrap break-words leading-relaxed text-zinc-700 dark:text-zinc-300">
+                                {ev.body}
+                              </p>
+                            )}
+                          </li>
+                        ))}
+                      </ol>
                     )}
-                    <span>Post</span>
-                  </Button>
-                </form>
+                  </div>
+
+                  <form
+                    onSubmit={handlePostComment}
+                    className="border-t border-zinc-200 bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-950/90"
+                  >
+                    <div className="overflow-hidden rounded-lg border border-zinc-200 bg-zinc-50/50 transition-colors focus-within:border-zinc-400 focus-within:bg-white focus-within:ring-2 focus-within:ring-zinc-900/10 dark:border-zinc-800 dark:bg-zinc-900/60 dark:focus-within:border-zinc-600 dark:focus-within:bg-zinc-900 dark:focus-within:ring-zinc-100/10">
+                      <textarea
+                        rows={2}
+                        value={commentBody}
+                        onChange={(e) => setCommentBody(e.target.value)}
+                        onKeyDown={handleCommentKeyDown}
+                        placeholder="Add a comment or guidance for agents…"
+                        aria-label="Add comment"
+                        className="block min-h-[60px] w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-xs leading-relaxed text-zinc-900 placeholder:text-zinc-400 focus:outline-none dark:text-zinc-100 dark:placeholder:text-zinc-500"
+                      />
+                      <div className="flex items-center justify-between gap-2 border-t border-zinc-200/70 px-2.5 py-1.5 dark:border-zinc-800/80">
+                        <span className="hidden text-[11px] text-zinc-400 sm:inline dark:text-zinc-500">
+                          ⌘↵ to post
+                        </span>
+                        <Button
+                          type="submit"
+                          size="sm"
+                          variant="primary"
+                          disabled={commentBody.trim().length === 0 || addCommentMutation.isPending}
+                          className="ml-auto h-7 rounded-md px-3 text-xs font-medium"
+                        >
+                          {addCommentMutation.isPending ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Send className="h-3.5 w-3.5" />
+                          )}
+                          <span>Post</span>
+                        </Button>
+                      </div>
+                    </div>
+                  </form>
+                </div>
               </section>
             </div>
 
