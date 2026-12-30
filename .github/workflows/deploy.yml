@@ -39,8 +39,22 @@ jobs:
             -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile=~/.ssh/known_hosts \
-            "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            "cd /opt/arti && git fetch origin main && git reset --hard origin/main && docker compose --profile proxy up -d --build"
+            "${DEPLOY_USER}@${DEPLOY_HOST}" '
+              set -euo pipefail
+              cd /opt/arti
+              git fetch origin main
+              git reset --hard origin/main
+              touch .env
+              if ! grep -Eq "^INSPECTOR_URL=.+" .env; then
+                sed -i "/^INSPECTOR_URL=/d" .env
+                printf "\nINSPECTOR_URL=http://inspector:4003\n" >> .env
+              fi
+              if ! grep -Eq "^INSPECTOR_INTERNAL_TOKEN=.+" .env || grep -q "^INSPECTOR_INTERNAL_TOKEN=change-me" .env; then
+                sed -i "/^INSPECTOR_INTERNAL_TOKEN=/d" .env
+                printf "INSPECTOR_INTERNAL_TOKEN=%s\n" "$(openssl rand -hex 32)" >> .env
+              fi
+              docker compose --profile proxy --profile inspector up -d --build
+            '
 
       - name: Smoke check
         run: |

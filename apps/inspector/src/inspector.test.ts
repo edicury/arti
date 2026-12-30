@@ -3,10 +3,16 @@ import type {
   InternalInspectRequest,
   InternalThumbnailRequest,
 } from "@arti/shared";
-import { describe, expect, it } from "vitest";
+import type { Browser } from "playwright-core";
+import { describe, expect, it, vi } from "vitest";
 import { createInspectorApp } from "./app.js";
 import { type InspectorConfig, parseInspectorConfig } from "./config.js";
-import { type InspectionRunner, type InspectorRunResult, InspectorTimeoutError } from "./runner.js";
+import {
+  type InspectionRunner,
+  type InspectorRunResult,
+  InspectorTimeoutError,
+  PlaywrightInspectionRunner,
+} from "./runner.js";
 import { ConcurrencySemaphore } from "./semaphore.js";
 import {
   assertAllowedPreviewTarget,
@@ -440,5 +446,129 @@ describe("Inspector HTTP endpoints", () => {
     expect(res.headers.get("Content-Type")).toContain("image/png");
     const bytes = new Uint8Array(await res.arrayBuffer());
     expect(bytes).toEqual(SAMPLE_PNG_BYTES);
+  });
+});
+
+describe("PlaywrightInspectionRunner idle auto-close", () => {
+  function createFakeBrowser(onClose?: () => void): Browser {
+    let connected = true;
+    const listeners = new Map<string, Array<() => void>>();
+
+    const fakePage = {
+      setDefaultTimeout: vi.fn(),
+      setDefaultNavigationTimeout: vi.fn(),
+      route: vi.fn(async () => undefined),
+      on: vi.fn(),
+      goto: vi.fn(async () => undefined),
+      waitForTimeout: vi.fn(async () => undefined),
+      evaluate: vi.fn(async () => ({
+        layout: {
+          rootWidth: 1280,
+          rootHeight: 720,
+          hasHorizontalOverflow: false,
+          elementCount: 4,
+          blankRender: false,
+        },
+        a11ySummary: "headings=1; interactive=0",
+      })),
+      screenshot: vi.fn(async () => Buffer.from(SAMPLE_PNG_BYTES)),
+    };
+
+    const fakeContext = {
+      newPage: vi.fn(async () => fakePage),
+      close: vi.fn(async () => undefined),
+    };
+
+    return {
+      isConnected: () => connected,
+      newContext: vi.fn(async () => fakeContext),
+      on: vi.fn((event: string, cb: () => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(cb);
+        listeners.set(event, list);
+      }),
+      close: vi.fn(async () => {
+        connected = false;
+        onClose?.();
+        for (const cb of listeners.get("disconnected") ?? []) {
+          cb();
+        }
+      }),
+    } as unknown as Browser;
+  }
+
+  it("parses INSPECTOR_IDLE_CLOSE_MS with 5-minute default and allows 0 to disable", () => {
+    expect(parseInspectorConfig({}).idleCloseMs).toBe(300_000);
+    expect(parseInspectorConfig({ INSPECTOR_IDLE_CLOSE_MS: "0" }).idleCloseMs).toBe(0);
+    expect(parseInspectorConfig({ INSPECTOR_IDLE_CLOSE_MS: "60000" }).idleCloseMs).toBe(60_000);
+  });
+
+  it("closes Chromium after idleCloseMs and re-launches lazily on the next job", async () => {
+    let launches = 0;
+    let closes = 0;
+    const runner = new PlaywrightInspectionRunner({
+      previewOrigin: TEST_PREVIEW_ORIGIN,
+      idleCloseMs: 40,
+      launchBrowser: async () => {
+        launches += 1;
+        return createFakeBrowser(() => {
+          closes += 1;
+        });
+      },
+    });
+
+    const input: InternalInspectRequest = {
+      previewUrl: "http://localhost:4001/p/art_1/1",
+      viewport: "desktop",
+      waitMs: 0,
+      captureScreenshot: false,
+    };
+
+    await runner.inspect(input, { timeoutMs: 2_000 });
+    expect(launches).toBe(1);
+    expect(closes).toBe(0);
+    expect(runner.isReady()).toBe(true);
+
+    // Wait past idleCloseMs so Chromium closes automatically
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    expect(closes).toBe(1);
+    expect(runner.isReady()).toBe(false);
+
+    // Next inspection lazily re-launches Chromium
+    await runner.inspect(input, { timeoutMs: 2_000 });
+    expect(launches).toBe(2);
+    expect(runner.isReady()).toBe(true);
+
+    await runner.close();
+    expect(closes).toBe(2);
+    expect(runner.isReady()).toBe(false);
+  });
+
+  it("keeps Chromium open when idleCloseMs is 0", async () => {
+    let closes = 0;
+    const runner = new PlaywrightInspectionRunner({
+      previewOrigin: TEST_PREVIEW_ORIGIN,
+      idleCloseMs: 0,
+      launchBrowser: async () =>
+        createFakeBrowser(() => {
+          closes += 1;
+        }),
+    });
+
+    await runner.thumbnail(
+      {
+        previewUrl: "http://localhost:4001/p/art_1/1",
+        width: 800,
+        height: 450,
+      },
+      { timeoutMs: 2_000 },
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(closes).toBe(0);
+    expect(runner.isReady()).toBe(true);
+
+    await runner.close();
+    expect(closes).toBe(1);
   });
 });

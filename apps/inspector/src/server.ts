@@ -9,6 +9,7 @@ function main(): void {
     previewOrigin: config.previewOrigin,
     maxConsoleEntries: config.maxConsoleEntries,
     maxScreenshotBytes: config.maxScreenshotBytes,
+    idleCloseMs: config.idleCloseMs,
   });
   const app = createInspectorApp({ config, runner });
 
@@ -26,6 +27,7 @@ function main(): void {
           previewOrigin: config.previewOrigin,
           concurrency: config.concurrency,
           timeoutMs: config.timeoutMs,
+          idleCloseMs: config.idleCloseMs,
           msg: "Arti inspector server listening",
         }),
       );

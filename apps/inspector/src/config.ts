@@ -15,6 +15,14 @@ const envInt = (defaultValue: number, max?: number) => {
   return z.preprocess(emptyToUndefined, numSchema.default(defaultValue));
 };
 
+const envNonNegativeInt = (defaultValue: number, max?: number) => {
+  let numSchema = z.coerce.number().int().nonnegative();
+  if (max !== undefined) {
+    numSchema = numSchema.max(max);
+  }
+  return z.preprocess(emptyToUndefined, numSchema.default(defaultValue));
+};
+
 const envString = (defaultValue: string) =>
   z.preprocess(emptyToUndefined, z.string().min(1).default(defaultValue));
 
@@ -26,6 +34,7 @@ export const inspectorConfigSchema = z.object({
   previewOrigin: envUrl("http://localhost:4001"),
   concurrency: envInt(2, 32),
   timeoutMs: envInt(15_000, 120_000),
+  idleCloseMs: envNonNegativeInt(300_000, 3_600_000),
   internalToken: envString("arti-dev-inspector-token"),
   maxConsoleEntries: envInt(100, 1_000),
   maxScreenshotBytes: envInt(2_097_152, 10_485_760),
@@ -59,6 +68,7 @@ export function parseInspectorConfig(env: NodeJS.ProcessEnv = process.env): Insp
     previewOrigin: originFromPort(env.PREVIEW_ORIGIN, env.PREVIEW_PORT),
     concurrency: env.INSPECTOR_CONCURRENCY,
     timeoutMs: env.INSPECTOR_TIMEOUT_MS,
+    idleCloseMs: env.INSPECTOR_IDLE_CLOSE_MS,
     internalToken: env.INSPECTOR_INTERNAL_TOKEN,
     maxConsoleEntries: env.INSPECTOR_MAX_CONSOLE_ENTRIES,
     maxScreenshotBytes: env.INSPECTOR_MAX_SCREENSHOT_BYTES,
