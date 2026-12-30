@@ -58,6 +58,7 @@ export interface ValidateDiagnostic {
   readonly line?: number | undefined;
   readonly column?: number | undefined;
   readonly hint?: string | undefined;
+  readonly snippet?: string | undefined;
 }
 
 export interface ValidateArtifactInput {
@@ -380,7 +381,17 @@ export class McpApiClient {
       requestInit.body = serializedBody;
     }
 
-    const response = await this.fetchFn(`${baseUrl}${path}`, requestInit);
+    let response: Response;
+    try {
+      response = await this.fetchFn(`${baseUrl}${path}`, requestInit);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new McpApiError({
+        status: 503,
+        code: "TRANSPORT_ERROR",
+        message: `Failed to reach upstream API (${init.method} ${path}): ${reason}`,
+      });
+    }
 
     if (response.status === 204 || init.expectNoContent === true) {
       if (response.ok) {
@@ -940,10 +951,75 @@ export class McpApiClient {
   }
 
   async validateArtifact(input: ValidateArtifactInput): Promise<ValidateArtifactResponse> {
-    return this.requestJson<ValidateArtifactResponse>(this.apiOrigin, "/v1/artifacts/validate", {
+    const raw = await this.requestJson<unknown>(this.apiOrigin, "/v1/artifacts/validate", {
       method: "POST",
       body: input,
     });
+
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new McpApiError({
+        status: 502,
+        code: "INVALID_UPSTREAM_RESPONSE",
+        message: "Upstream /v1/artifacts/validate returned a non-object response payload.",
+      });
+    }
+
+    const record = raw as Record<string, unknown>;
+    const valid =
+      typeof record.ok === "boolean"
+        ? record.ok
+        : typeof record.valid === "boolean"
+          ? record.valid
+          : undefined;
+
+    if (valid === undefined || !Array.isArray(record.diagnostics)) {
+      throw new McpApiError({
+        status: 502,
+        code: "INVALID_UPSTREAM_RESPONSE",
+        message:
+          "Upstream /v1/artifacts/validate returned an unexpected response shape (expected boolean ok/valid and diagnostics array).",
+      });
+    }
+
+    const diagnostics: ValidateDiagnostic[] = record.diagnostics.map(
+      (entry): ValidateDiagnostic => {
+        if (entry === null || typeof entry !== "object") {
+          return { severity: "error", message: String(entry) };
+        }
+        const item = entry as Record<string, unknown>;
+        const severity =
+          item.severity === "warning" || item.severity === "info" ? item.severity : "error";
+        const message =
+          typeof item.message === "string" ? item.message : String(item.message ?? "");
+        return {
+          severity,
+          message,
+          ...(typeof item.file === "string" ? { file: item.file } : {}),
+          ...(typeof item.line === "number" ? { line: item.line } : {}),
+          ...(typeof item.column === "number" ? { column: item.column } : {}),
+          ...(typeof item.hint === "string" ? { hint: item.hint } : {}),
+          ...(typeof item.snippet === "string" ? { snippet: item.snippet } : {}),
+        };
+      },
+    );
+
+    const compileMs =
+      typeof record.compileMs === "number"
+        ? record.compileMs
+        : typeof record.durationMs === "number"
+          ? record.durationMs
+          : undefined;
+
+    const resolvedImports = Array.isArray(record.resolvedImports)
+      ? record.resolvedImports.filter((item): item is string => typeof item === "string")
+      : undefined;
+
+    return {
+      valid,
+      ...(compileMs !== undefined ? { compileMs } : {}),
+      diagnostics,
+      ...(resolvedImports !== undefined ? { resolvedImports } : {}),
+    };
   }
 
   async getRuntimeCapabilities(): Promise<RuntimeCapabilitiesResponse> {
@@ -1074,7 +1150,7 @@ export class McpApiClient {
           message:
             error.status === 503
               ? error.message
-              : "Headless browser inspector is not configured yet. Set INSPECTOR_URL to enable live Playwright inspection.",
+              : "Headless browser inspector is not configured. To verify manually, open the artifact workbench/preview URL in a browser or run validate_artifact for static compilation checks. Operators can enable headless inspection with docker compose --profile inspector and INSPECTOR_URL.",
         };
       }
       throw error;

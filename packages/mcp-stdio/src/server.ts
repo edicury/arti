@@ -24,7 +24,6 @@ import {
   cardInputKindSchema,
   cardPrioritySchema,
   customSlugSchema,
-  DEFAULT_ENTRYPOINTS,
   detectLayoutWarnings,
   folderIdSchema,
   MAX_ATTACHMENT_UPLOAD_TICKET_TTL_SECONDS,
@@ -39,8 +38,6 @@ import {
   RENDERER_FAMILIES,
   MCP_TOOL_NAMES as SHARED_MCP_TOOL_NAMES,
   sortOrderSchema,
-  VfsPathError,
-  validateVfsFileMap,
   versionRefSchema,
   vfsPathSchema,
   visibilitySchema,
@@ -315,157 +312,6 @@ function buildShareUrl(
 function buildBoardUrl(webUrl: string, boardId: string): string {
   const base = webUrl.replace(/\/+$/, "");
   return `${base}/b/${encodeURIComponent(boardId)}`;
-}
-
-interface ValidationDiagnostic {
-  readonly severity: "error" | "warning";
-  readonly code: string;
-  readonly message: string;
-  readonly path?: string;
-}
-
-function validateArtifactPayload(args: {
-  readonly mimeType: ArtifactMimeType;
-  readonly entrypoint?: string;
-  readonly content?: string;
-  readonly files?: Record<string, string>;
-}): {
-  readonly valid: boolean;
-  readonly mimeType: ArtifactMimeType;
-  readonly entrypoint: string;
-  readonly fileCount: number;
-  readonly totalBytes: number;
-  readonly errors: readonly ValidationDiagnostic[];
-  readonly warnings: readonly ValidationDiagnostic[];
-} {
-  const meta = MIME_REGISTRY[args.mimeType];
-  const entrypoint = args.entrypoint ?? DEFAULT_ENTRYPOINTS[args.mimeType];
-  const errors: ValidationDiagnostic[] = [];
-  const warnings: ValidationDiagnostic[] = [];
-
-  const hasContent = args.content !== undefined;
-  const hasFiles = args.files !== undefined;
-
-  if (hasContent && hasFiles) {
-    errors.push({
-      severity: "error",
-      code: "CONFLICTING_INPUT",
-      message: "Provide either 'content' or 'files', not both.",
-    });
-  } else if (!hasContent && !hasFiles) {
-    errors.push({
-      severity: "error",
-      code: "MISSING_CONTENT",
-      message: "Either 'content' or 'files' must be provided.",
-    });
-  }
-
-  const fileMap: Record<string, string> = hasFiles
-    ? { ...(args.files ?? {}) }
-    : hasContent
-      ? { [entrypoint]: args.content ?? "" }
-      : {};
-
-  let normalizedFiles: ReadonlyMap<string, string> = new Map();
-  if (Object.keys(fileMap).length > 0) {
-    try {
-      normalizedFiles = new Map(Object.entries(validateVfsFileMap(fileMap)));
-    } catch (err) {
-      errors.push({
-        severity: "error",
-        code: err instanceof VfsPathError ? "INVALID_VFS_PATH" : "INVALID_FILES",
-        message: err instanceof Error ? err.message : String(err),
-      });
-    }
-  } else if (hasFiles) {
-    errors.push({
-      severity: "error",
-      code: "EMPTY_FILES",
-      message: "'files' must contain at least one file.",
-    });
-  }
-
-  let totalBytes = 0;
-  for (const [filePath, fileContent] of normalizedFiles.entries()) {
-    totalBytes += Buffer.byteLength(fileContent, "utf8");
-    const lowerPath = filePath.toLowerCase();
-    const extensionAllowed = meta.allowedExtensions.some((ext) => lowerPath.endsWith(ext));
-    if (!extensionAllowed) {
-      warnings.push({
-        severity: "warning",
-        code: "UNUSUAL_EXTENSION",
-        path: filePath,
-        message: `File "${filePath}" does not match typical extensions for ${args.mimeType} (${meta.allowedExtensions.join(", ")}).`,
-      });
-    }
-  }
-
-  if (totalBytes > meta.maxPayloadBytes) {
-    errors.push({
-      severity: "error",
-      code: "PAYLOAD_TOO_LARGE",
-      message: `Total payload size (${totalBytes} bytes) exceeds limit for ${args.mimeType} (${meta.maxPayloadBytes} bytes).`,
-    });
-  }
-
-  if (normalizedFiles.size > 0 && !normalizedFiles.has(entrypoint)) {
-    errors.push({
-      severity: "error",
-      code: "MISSING_ENTRYPOINT",
-      path: entrypoint,
-      message: `Entrypoint "${entrypoint}" was not found in the provided files.`,
-    });
-  }
-
-  const entrySource = normalizedFiles.get(entrypoint);
-  if (entrySource !== undefined) {
-    if (
-      args.mimeType === "application/json" ||
-      args.mimeType === "application/vnd.arti.vega-lite"
-    ) {
-      try {
-        JSON.parse(entrySource);
-      } catch (err) {
-        errors.push({
-          severity: "error",
-          code: "INVALID_JSON",
-          path: entrypoint,
-          message: err instanceof Error ? err.message : "Invalid JSON syntax.",
-        });
-      }
-    } else if (args.mimeType === "image/svg+xml") {
-      if (!/<svg[\s>]/i.test(entrySource)) {
-        errors.push({
-          severity: "error",
-          code: "INVALID_SVG",
-          path: entrypoint,
-          message: "SVG artifact must contain a root <svg> element.",
-        });
-      }
-    }
-  }
-
-  if (normalizedFiles.size > 0) {
-    const fileRecord = Object.fromEntries(normalizedFiles.entries());
-    for (const warning of detectLayoutWarnings(fileRecord, args.mimeType)) {
-      warnings.push({
-        severity: "warning",
-        code: warning.code,
-        path: warning.file,
-        message: `${warning.file}:${warning.line}:${warning.column} — ${warning.message}`,
-      });
-    }
-  }
-
-  return {
-    valid: errors.length === 0,
-    mimeType: args.mimeType,
-    entrypoint,
-    fileCount: normalizedFiles.size,
-    totalBytes,
-    errors,
-    warnings,
-  };
 }
 
 export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpServer {
@@ -974,7 +820,7 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
   // 8. validate_artifact
   server.tool(
     "validate_artifact",
-    "Dry-run validate artifact structure, VFS paths, entrypoint, size limits, and syntax without persisting.",
+    "Dry-run compile and validate artifact source code without persisting, returning structured diagnostics and resolved imports.",
     {
       mimeType: artifactMimeTypeSchema,
       entrypoint: vfsPathSchema.optional(),
@@ -989,13 +835,33 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
       openWorldHint: false,
     },
     async (args) => {
-      const report = validateArtifactPayload({
-        mimeType: args.mimeType,
-        ...(args.entrypoint !== undefined ? { entrypoint: args.entrypoint } : {}),
-        ...(args.content !== undefined ? { content: args.content } : {}),
-        ...(args.files !== undefined ? { files: args.files } : {}),
-      });
-      return report.valid ? okResult(report) : errorResult(report);
+      if (args.content === undefined && args.files === undefined) {
+        return errorResult({
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "Provide either 'content' or 'files' when validating an artifact.",
+          },
+        });
+      }
+      if (args.content !== undefined && args.files !== undefined) {
+        return errorResult({
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "Provide either 'content' or 'files', not both.",
+          },
+        });
+      }
+      try {
+        const validation = await client.validateArtifact({
+          mimeType: args.mimeType,
+          ...(args.entrypoint !== undefined ? { entrypoint: args.entrypoint } : {}),
+          ...(args.content !== undefined ? { content: args.content } : {}),
+          ...(args.files !== undefined ? { files: args.files } : {}),
+        });
+        return validation.valid ? okResult(validation) : errorResult(validation);
+      } catch (err) {
+        return formatToolError(err);
+      }
     },
   );
 
@@ -1022,12 +888,19 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
     },
     async (args) => {
       if (options.inspectorUrl === undefined || options.inspectorUrl.trim().length === 0) {
+        const versionNum = typeof args.version === "number" ? args.version : undefined;
+        const workbenchUrl =
+          versionNum !== undefined
+            ? buildWorkbenchUrl(webUrl, args.artifactId, versionNum)
+            : `${webUrl}/a/${encodeURIComponent(args.artifactId)}`;
         return okResult({
           status: "inspector_unavailable",
           artifactId: args.artifactId,
           version: args.version ?? "latest",
+          workbenchUrl,
           message:
-            "Headless browser inspector is not configured. Set INSPECTOR_URL to enable live inspection.",
+            "Headless browser inspector is not configured. Set INSPECTOR_URL (and run docker compose --profile inspector) to enable live Playwright inspection.",
+          manualAlternative: `Manual verification: open ${workbenchUrl} in a browser to inspect rendering and console output, or call validate_artifact for static compile checks.`,
         });
       }
 

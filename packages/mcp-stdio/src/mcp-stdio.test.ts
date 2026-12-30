@@ -2919,3 +2919,173 @@ describe("createStdioMcpServer card attachment tools & get_board attachmentCount
     }
   });
 });
+
+describe("validate_artifact and inspect_artifact contracts (stdio)", () => {
+  it("delegates validate_artifact to /v1/artifacts/validate, normalizes { ok, durationMs, resolvedImports }, surfaces diagnostics/transport/malformed errors, and provides manualAlternative for inspect_artifact", async () => {
+    let mode: "ok" | "invalid_code" | "transport_error" | "malformed_body" = "ok";
+    let lastBody: unknown = null;
+
+    const fetchFn: FetchFn = async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input.toString());
+      if (url.pathname === "/v1/artifacts/validate") {
+        lastBody = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+        if (mode === "transport_error") {
+          throw new TypeError("fetch failed: ECONNREFUSED");
+        }
+        if (mode === "malformed_body") {
+          return new Response(JSON.stringify({ unexpected: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (mode === "invalid_code") {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              durationMs: 7,
+              diagnostics: [
+                {
+                  file: "App.tsx",
+                  line: 2,
+                  column: 5,
+                  severity: "error",
+                  message: "Unexpected token",
+                  snippet: "const x = ;",
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            durationMs: 12,
+            diagnostics: [],
+            resolvedImports: ["lucide-react", "react"],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      return new Response(JSON.stringify({ error: { code: "NOT_FOUND", message: "Not found" } }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    const server = createStdioMcpServer({
+      apiUrl: "http://localhost:4000",
+      webUrl: "http://localhost:5173",
+      fetchFn,
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test-stdio-validate", version: "1.0.0" });
+
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+
+    try {
+      const specFiles = {
+        "App.tsx": 'import { FileText } from "lucide-react"; export default () => <FileText />;',
+        "spec-meta.json": '{"title":"Spec"}',
+        "spec/overview.md": "# Overview",
+        "components/SpecTemplate.tsx": "export const SpecTemplate = () => null;",
+      };
+
+      // 1. Valid canonical multi-file VFS
+      const okRes = await client.callTool({
+        name: "validate_artifact",
+        arguments: {
+          mimeType: "application/vnd.arti.react",
+          entrypoint: "App.tsx",
+          files: specFiles,
+        },
+      });
+      expect(okRes.isError).toBeUndefined();
+      expect(okRes.structuredContent).toEqual({
+        valid: true,
+        ok: true,
+        compileMs: 12,
+        diagnostics: [],
+        resolvedImports: ["lucide-react", "react"],
+      });
+      expect(lastBody).toEqual({
+        mimeType: "application/vnd.arti.react",
+        entrypoint: "App.tsx",
+        files: specFiles,
+      });
+
+      // 2. Invalid code returns isError: true with actionable diagnostics
+      mode = "invalid_code";
+      const invalidRes = await client.callTool({
+        name: "validate_artifact",
+        arguments: {
+          mimeType: "application/vnd.arti.react",
+          content: "const x = ;",
+        },
+      });
+      expect(invalidRes.isError).toBe(true);
+      const invalidText = (invalidRes.content as Array<{ text?: string }>)[0]?.text ?? "";
+      const invalidJson = JSON.parse(invalidText) as {
+        valid: boolean;
+        diagnostics: Array<{ file: string; message: string }>;
+      };
+      expect(invalidJson.valid).toBe(false);
+      expect(invalidJson.diagnostics[0]).toMatchObject({
+        file: "App.tsx",
+        message: "Unexpected token",
+      });
+
+      // 3. Transport failure returns TRANSPORT_ERROR
+      mode = "transport_error";
+      const transportRes = await client.callTool({
+        name: "validate_artifact",
+        arguments: {
+          mimeType: "application/vnd.arti.react",
+          content: "export default () => <div />;",
+        },
+      });
+      expect(transportRes.isError).toBe(true);
+      const transportText = (transportRes.content as Array<{ text?: string }>)[0]?.text ?? "";
+      const transportJson = JSON.parse(transportText) as { error: { code: string } };
+      expect(transportJson.error.code).toBe("TRANSPORT_ERROR");
+
+      // 4. Malformed upstream response returns INVALID_UPSTREAM_RESPONSE
+      mode = "malformed_body";
+      const malformedRes = await client.callTool({
+        name: "validate_artifact",
+        arguments: {
+          mimeType: "application/vnd.arti.react",
+          content: "export default () => <div />;",
+        },
+      });
+      expect(malformedRes.isError).toBe(true);
+      const malformedText = (malformedRes.content as Array<{ text?: string }>)[0]?.text ?? "";
+      const malformedJson = JSON.parse(malformedText) as { error: { code: string } };
+      expect(malformedJson.error.code).toBe("INVALID_UPSTREAM_RESPONSE");
+
+      // 5. inspect_artifact without inspectorUrl returns inspector_unavailable + workbenchUrl + manualAlternative
+      const inspectRes = await client.callTool({
+        name: "inspect_artifact",
+        arguments: {
+          artifactId: "art_01HZX8K3J5M7N9P2Q4R6S8T0A1",
+          version: 1,
+        },
+      });
+      expect(inspectRes.isError).toBeUndefined();
+      expect(inspectRes.structuredContent).toMatchObject({
+        status: "inspector_unavailable",
+        artifactId: "art_01HZX8K3J5M7N9P2Q4R6S8T0A1",
+        version: 1,
+        workbenchUrl: "http://localhost:5173/a/art_01HZX8K3J5M7N9P2Q4R6S8T0A1?v=1",
+      });
+      expect(
+        (inspectRes.structuredContent as { manualAlternative?: string })?.manualAlternative,
+      ).toContain("validate_artifact");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+});

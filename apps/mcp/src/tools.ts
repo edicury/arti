@@ -369,7 +369,11 @@ function formatDiagnostics(diagnostics: readonly ValidateDiagnostic[]): string {
           ? `[${diag.severity.toUpperCase()}] ${location}: `
           : `[${diag.severity.toUpperCase()}] `;
       const hint = diag.hint !== undefined ? ` (Hint: ${diag.hint})` : "";
-      return `${prefix}${diag.message}${hint}`;
+      const snippet =
+        diag.snippet !== undefined && diag.snippet.trim().length > 0
+          ? `\n  > ${diag.snippet.trim()}`
+          : "";
+      return `${prefix}${diag.message}${hint}${snippet}`;
     })
     .join("\n");
 }
@@ -390,6 +394,14 @@ function formatToolError(error: unknown): ToolResult {
       );
     } else if (error.status === 429 && error.retryAfterSeconds !== undefined) {
       lines.push(`Action: Retry after ${error.retryAfterSeconds} seconds.`);
+    } else if (error.code === "TRANSPORT_ERROR") {
+      lines.push(
+        "Action: Check API server connectivity and try again. This is a transport/network failure, not an artifact validation error.",
+      );
+    } else if (error.code === "INVALID_UPSTREAM_RESPONSE") {
+      lines.push(
+        "Action: Upstream API returned an unexpected response schema. Verify API/MCP versions and proxy routing.",
+      );
     } else if (error.status === 504) {
       lines.push("Action: Simplify the artifact render or increase waitMs and retry.");
     }
@@ -1156,17 +1168,27 @@ export function registerArtiToolsAndResources(
 
         const header = validation.valid
           ? `Validation passed${validation.compileMs !== undefined ? ` in ${validation.compileMs}ms` : ""}.`
-          : `Validation failed with ${validation.diagnostics.length} diagnostic(s):`;
-        const body =
-          validation.diagnostics.length > 0
-            ? `${header}\n${formatDiagnostics(validation.diagnostics)}`
-            : header;
+          : validation.diagnostics.length > 0
+            ? `Validation failed with ${validation.diagnostics.length} diagnostic(s):`
+            : "Validation failed without diagnostics from upstream validator.";
+        const textLines: string[] = [header];
+        if (
+          validation.valid &&
+          validation.resolvedImports !== undefined &&
+          validation.resolvedImports.length > 0
+        ) {
+          textLines.push(`Resolved imports: ${validation.resolvedImports.join(", ")}`);
+        }
+        if (validation.diagnostics.length > 0) {
+          textLines.push(formatDiagnostics(validation.diagnostics));
+        }
 
         return {
           ...(validation.valid ? {} : { isError: true }),
-          content: [{ type: "text", text: body }],
+          content: [{ type: "text", text: textLines.join("\n") }],
           structuredContent: {
             valid: validation.valid,
+            ok: validation.valid,
             ...(validation.compileMs !== undefined ? { compileMs: validation.compileMs } : {}),
             diagnostics: validation.diagnostics,
             ...(validation.resolvedImports !== undefined
@@ -1221,16 +1243,26 @@ export function registerArtiToolsAndResources(
         });
 
         if (result.status === "inspector_unavailable") {
+          const versionNumber = typeof args.version === "number" ? args.version : undefined;
+          const workbenchUrl = buildWorkbenchUrl(config, args.artifactId, versionNumber);
           const message =
             result.message ??
             "Headless browser inspector is not configured (set INSPECTOR_URL to enable).";
+          const manualAlternative = `Manual verification: open ${workbenchUrl} in a browser to inspect rendering and console output, or call validate_artifact for static compile checks.`;
           return {
-            content: [{ type: "text", text: `Inspector unavailable: ${message}` }],
+            content: [
+              {
+                type: "text",
+                text: `Inspector unavailable: ${message}\n${manualAlternative}`,
+              },
+            ],
             structuredContent: {
               status: "inspector_unavailable",
               artifactId: args.artifactId,
               ...(args.version !== undefined ? { version: args.version } : {}),
+              workbenchUrl,
               message,
+              manualAlternative,
             },
           };
         }

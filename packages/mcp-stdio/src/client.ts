@@ -2,6 +2,7 @@ import {
   type Artifact,
   type ArtifactDetailResponse,
   type ArtifactListResponse,
+  type ArtifactMimeType,
   apiErrorSchema,
   type BackupConflictPolicy,
   type BackupImportResponse,
@@ -43,6 +44,31 @@ import {
   type UpdateFolderRequest,
   type VersionDetailResponse,
 } from "@arti/shared";
+
+export interface StdioValidateDiagnostic {
+  readonly severity: "error" | "warning" | "info";
+  readonly message: string;
+  readonly file?: string | undefined;
+  readonly line?: number | undefined;
+  readonly column?: number | undefined;
+  readonly hint?: string | undefined;
+  readonly snippet?: string | undefined;
+}
+
+export interface StdioValidateArtifactInput {
+  readonly mimeType: ArtifactMimeType;
+  readonly entrypoint?: string | undefined;
+  readonly content?: string | undefined;
+  readonly files?: Readonly<Record<string, string>> | undefined;
+}
+
+export interface StdioValidateArtifactResponse {
+  readonly valid: boolean;
+  readonly ok: boolean;
+  readonly compileMs?: number | undefined;
+  readonly diagnostics: readonly StdioValidateDiagnostic[];
+  readonly resolvedImports?: readonly string[] | undefined;
+}
 
 export type FetchFn = typeof globalThis.fetch;
 
@@ -198,7 +224,17 @@ export class StdioApiClient {
       ...(hasBody ? { body: JSON.stringify(body) } : {}),
     };
 
-    const response = await this.#fetchFn(url, init);
+    let response: Response;
+    try {
+      response = await this.#fetchFn(url, init);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new StdioApiError({
+        message: `Failed to reach Arti API (${method} ${path}): ${reason}`,
+        status: 503,
+        code: "TRANSPORT_ERROR",
+      });
+    }
     if (!response.ok) {
       throw await this.#parseErrorResponse(response);
     }
@@ -307,6 +343,78 @@ export class StdioApiClient {
 
   async deleteArtifact(artifactId: string): Promise<void> {
     await this.#requestJson<void>("DELETE", `/v1/artifacts/${encodeURIComponent(artifactId)}`);
+  }
+
+  async validateArtifact(
+    input: StdioValidateArtifactInput,
+  ): Promise<StdioValidateArtifactResponse> {
+    const raw = await this.#requestJson<unknown>("POST", "/v1/artifacts/validate", input);
+
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new StdioApiError({
+        message: "Upstream /v1/artifacts/validate returned a non-object response payload.",
+        status: 502,
+        code: "INVALID_UPSTREAM_RESPONSE",
+      });
+    }
+
+    const record = raw as Record<string, unknown>;
+    const valid =
+      typeof record.ok === "boolean"
+        ? record.ok
+        : typeof record.valid === "boolean"
+          ? record.valid
+          : undefined;
+
+    if (valid === undefined || !Array.isArray(record.diagnostics)) {
+      throw new StdioApiError({
+        message:
+          "Upstream /v1/artifacts/validate returned an unexpected response shape (expected boolean ok/valid and diagnostics array).",
+        status: 502,
+        code: "INVALID_UPSTREAM_RESPONSE",
+      });
+    }
+
+    const diagnostics: StdioValidateDiagnostic[] = record.diagnostics.map(
+      (entry): StdioValidateDiagnostic => {
+        if (entry === null || typeof entry !== "object") {
+          return { severity: "error", message: String(entry) };
+        }
+        const item = entry as Record<string, unknown>;
+        const severity =
+          item.severity === "warning" || item.severity === "info" ? item.severity : "error";
+        const message =
+          typeof item.message === "string" ? item.message : String(item.message ?? "");
+        return {
+          severity,
+          message,
+          ...(typeof item.file === "string" ? { file: item.file } : {}),
+          ...(typeof item.line === "number" ? { line: item.line } : {}),
+          ...(typeof item.column === "number" ? { column: item.column } : {}),
+          ...(typeof item.hint === "string" ? { hint: item.hint } : {}),
+          ...(typeof item.snippet === "string" ? { snippet: item.snippet } : {}),
+        };
+      },
+    );
+
+    const compileMs =
+      typeof record.compileMs === "number"
+        ? record.compileMs
+        : typeof record.durationMs === "number"
+          ? record.durationMs
+          : undefined;
+
+    const resolvedImports = Array.isArray(record.resolvedImports)
+      ? record.resolvedImports.filter((item): item is string => typeof item === "string")
+      : undefined;
+
+    return {
+      valid,
+      ok: valid,
+      ...(compileMs !== undefined ? { compileMs } : {}),
+      diagnostics,
+      ...(resolvedImports !== undefined ? { resolvedImports } : {}),
+    };
   }
 
   async mintPreviewToken(
