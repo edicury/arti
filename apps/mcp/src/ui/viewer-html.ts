@@ -998,39 +998,75 @@ function buildViewerScript(configJson: string): string {
     return null;
   }
 
+  function matchesArtifactVersion(preview, expectedArtifactId, expectedVersionNumber) {
+    if (!preview || typeof preview !== "object") {
+      return false;
+    }
+    if (
+      typeof expectedArtifactId === "string" &&
+      expectedArtifactId &&
+      typeof preview.artifactId === "string" &&
+      preview.artifactId !== expectedArtifactId
+    ) {
+      return false;
+    }
+    if (
+      typeof expectedVersionNumber === "number" &&
+      typeof preview.versionNumber === "number" &&
+      preview.versionNumber !== expectedVersionNumber
+    ) {
+      return false;
+    }
+    return typeof preview.previewUrl === "string" && preview.previewUrl.length > 0;
+  }
+
+  function extractArtiPreviewFromContainer(container, expectedArtifactId, expectedVersionNumber) {
+    if (!container || typeof container !== "object") {
+      return null;
+    }
+    var candidates = [
+      container.artiPreview,
+      container._meta && typeof container._meta === "object" ? container._meta.artiPreview : null,
+      container.meta && typeof container.meta === "object" ? container.meta.artiPreview : null,
+      container.mcp_tool_result &&
+      typeof container.mcp_tool_result === "object" &&
+      container.mcp_tool_result._meta &&
+      typeof container.mcp_tool_result._meta === "object"
+        ? container.mcp_tool_result._meta.artiPreview
+        : null,
+      container.call_tool_result &&
+      typeof container.call_tool_result === "object" &&
+      container.call_tool_result._meta &&
+      typeof container.call_tool_result._meta === "object"
+        ? container.call_tool_result._meta.artiPreview
+        : null
+    ];
+    for (var i = 0; i < candidates.length; i++) {
+      if (matchesArtifactVersion(candidates[i], expectedArtifactId, expectedVersionNumber)) {
+        return candidates[i];
+      }
+    }
+    return null;
+  }
+
   function readOpenAiPreviewMeta(expectedArtifactId, expectedVersionNumber) {
     try {
       var oai = window.openai;
       if (!oai || typeof oai !== "object") {
         return null;
       }
-      var meta = oai.toolResponseMetadata;
-      if (!meta || typeof meta !== "object") {
-        return null;
-      }
-      var preview = meta.artiPreview;
-      if (!preview || typeof preview !== "object") {
-        return null;
-      }
-      if (
-        typeof expectedArtifactId === "string" &&
-        expectedArtifactId &&
-        typeof preview.artifactId === "string" &&
-        preview.artifactId !== expectedArtifactId
-      ) {
-        return null;
-      }
-      if (
-        typeof expectedVersionNumber === "number" &&
-        typeof preview.versionNumber === "number" &&
-        preview.versionNumber !== expectedVersionNumber
-      ) {
-        return null;
-      }
-      return preview;
+      return extractArtiPreviewFromContainer(
+        oai.toolResponseMetadata,
+        expectedArtifactId,
+        expectedVersionNumber
+      );
     } catch (_err) {
       return null;
     }
+  }
+
+  function isUnknownToolMessage(errMsg) {
+    return /unknown tool|not found|unsupported|method not found|does not exist/i.test(errMsg || "");
   }
 
   function handleToolResult(result, forceRemount, fromMintCall) {
@@ -1104,11 +1140,9 @@ function buildViewerScript(configJson: string): string {
       return;
     }
 
-    var meta = result && typeof result._meta === "object" && result._meta ? result._meta : null;
     var previewMeta =
-      meta && typeof meta.artiPreview === "object" && meta.artiPreview
-        ? meta.artiPreview
-        : readOpenAiPreviewMeta(state.artifactId, state.versionNumber);
+      extractArtiPreviewFromContainer(result, state.artifactId, state.versionNumber) ||
+      readOpenAiPreviewMeta(state.artifactId, state.versionNumber);
 
     if (
       !previewMeta &&
@@ -1117,7 +1151,7 @@ function buildViewerScript(configJson: string): string {
       typeof state.versionNumber === "number" &&
       !state.mintUnavailable
     ) {
-      refreshPreviewToken(true);
+      refreshPreviewToken(true, "mint_preview_token");
       return;
     }
 
@@ -1125,8 +1159,46 @@ function buildViewerScript(configJson: string): string {
     render();
   }
 
-  function refreshPreviewToken(isAutoFallback) {
+  function invokeRefreshTool(toolName, args, onSuccess, onFailure) {
+    sendRequest(
+      "tools/call",
+      {
+        name: toolName,
+        arguments: args
+      },
+      onSuccess,
+      function (err) {
+        var errMsg = err && typeof err.message === "string" ? err.message : "";
+        // Additive compatibility fallback for hosts exposing window.openai.callTool
+        try {
+          var oai = window.openai;
+          if (oai && typeof oai.callTool === "function") {
+            Promise.resolve(oai.callTool(toolName, args)).then(
+              function (oaiResult) {
+                if (oaiResult && typeof oaiResult === "object") {
+                  onSuccess(oaiResult);
+                } else {
+                  onFailure(errMsg || "Unknown tool");
+                }
+              },
+              function (oaiErr) {
+                var oaiMsg = oaiErr && typeof oaiErr.message === "string" ? oaiErr.message : errMsg;
+                onFailure(oaiMsg || "Unknown tool");
+              }
+            );
+            return;
+          }
+        } catch (_err) {
+          // Ignore host fallback errors
+        }
+        onFailure(errMsg);
+      }
+    );
+  }
+
+  function refreshPreviewToken(isAutoFallback, requestedToolName) {
     var autoFallback = Boolean(isAutoFallback);
+    var toolName = requestedToolName || "mint_preview_token";
     if (!canRefreshPreview()) {
       return;
     }
@@ -1138,57 +1210,53 @@ function buildViewerScript(configJson: string): string {
       : "Refreshing preview token...";
     render();
 
-    sendRequest(
-      "tools/call",
-      {
-        name: "mint_preview_token",
-        arguments: {
-          artifactId: state.artifactId,
-          version: state.versionNumber
-        }
-      },
-      function (result) {
+    var toolArgs = {
+      artifactId: state.artifactId,
+      version: state.versionNumber
+    };
+
+    function handleFailure(errMsg) {
+      // Host-agnostic fallback: if app-only mint_preview_token is unknown (e.g. cached tool list),
+      // retry once with read-only get_artifact which also mints _meta.artiPreview.
+      if (toolName === "mint_preview_token" && isUnknownToolMessage(errMsg)) {
         state.refreshInFlight = false;
+        refreshPreviewToken(autoFallback, "get_artifact");
+        return;
+      }
+      state.refreshInFlight = false;
+      clearReadinessTimer();
+      clearExpiryTimer();
+      state.previewUrl = null;
+      state.previewExpiresAt = null;
+      unmountPreviewIframe();
+      if (autoFallback || isUnknownToolMessage(errMsg)) {
+        state.mintUnavailable = true;
+        state.renderState = "unsupported";
+        state.statusTitle = "Inline preview unavailable";
+        state.statusMessage =
+          "This host did not expose a widget-callable preview tool or UI preview metadata. Open the artifact in Arti Studio.";
+      } else {
+        state.renderState = "expired";
+        state.statusTitle = "Preview refresh failed";
+        state.statusMessage =
+          errMsg || "Could not mint a fresh preview token. Try again or open in Arti Studio.";
+      }
+      render();
+    }
+
+    invokeRefreshTool(
+      toolName,
+      toolArgs,
+      function (result) {
         if (result && result.isError) {
-          clearReadinessTimer();
-          clearExpiryTimer();
-          state.previewUrl = null;
-          state.previewExpiresAt = null;
-          unmountPreviewIframe();
-          state.renderState = autoFallback ? "unsupported" : "expired";
-          state.statusTitle = autoFallback ? "Inline preview unavailable" : "Unable to refresh preview";
-          state.statusMessage =
-            extractTextError(result) ||
-            (autoFallback
-              ? "This host could not authorize an inline preview. Open the artifact in Arti Studio."
-              : "Preview authorization failed. Open in Arti Studio to continue.");
-          render();
+          var textErr = extractTextError(result) || "";
+          handleFailure(textErr || "Preview authorization failed.");
           return;
         }
+        state.refreshInFlight = false;
         handleToolResult(result, true, true);
       },
-      function (err) {
-        state.refreshInFlight = false;
-        clearReadinessTimer();
-        clearExpiryTimer();
-        state.previewUrl = null;
-        state.previewExpiresAt = null;
-        unmountPreviewIframe();
-        var errMsg = err && typeof err.message === "string" ? err.message : "";
-        if (autoFallback || /not found|unsupported|method not found/i.test(errMsg)) {
-          state.mintUnavailable = true;
-          state.renderState = "unsupported";
-          state.statusTitle = "Inline preview unavailable";
-          state.statusMessage =
-            "This host does not support refreshing scoped preview tokens. Open the artifact in Arti Studio.";
-        } else {
-          state.renderState = "expired";
-          state.statusTitle = "Preview refresh failed";
-          state.statusMessage =
-            errMsg || "Could not mint a fresh preview token. Try again or open in Arti Studio.";
-        }
-        render();
-      }
+      handleFailure
     );
   }
 

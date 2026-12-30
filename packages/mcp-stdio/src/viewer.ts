@@ -564,30 +564,58 @@ iframe#preview-frame.frame-loading {
     return null;
   }
 
-  function readOpenAiPreviewMeta(expectedArtifactId, expectedVersionNumber) {
-    try {
-      const oai = window.openai;
-      if (!oai || typeof oai !== "object") return null;
-      const meta = oai.toolResponseMetadata;
-      if (!meta || typeof meta !== "object") return null;
-      const preview = meta.artiPreview;
-      if (!preview || typeof preview !== "object") return null;
+  function extractArtiPreviewFromContainer(container, expectedArtifactId, expectedVersionNumber) {
+    if (!container || typeof container !== "object") return null;
+    const candidates = [
+      container.artiPreview,
+      container._meta && typeof container._meta === "object" ? container._meta.artiPreview : null,
+      container.meta && typeof container.meta === "object" ? container.meta.artiPreview : null,
+      container.mcp_tool_result &&
+      typeof container.mcp_tool_result === "object" &&
+      container.mcp_tool_result._meta &&
+      typeof container.mcp_tool_result._meta === "object"
+        ? container.mcp_tool_result._meta.artiPreview
+        : null,
+      container.call_tool_result &&
+      typeof container.call_tool_result === "object" &&
+      container.call_tool_result._meta &&
+      typeof container.call_tool_result._meta === "object"
+        ? container.call_tool_result._meta.artiPreview
+        : null
+    ];
+    for (const preview of candidates) {
+      if (!preview || typeof preview !== "object") continue;
       if (
         typeof expectedArtifactId === "string" &&
         expectedArtifactId.length > 0 &&
         typeof preview.artifactId === "string" &&
         preview.artifactId !== expectedArtifactId
       ) {
-        return null;
+        continue;
       }
       if (
         typeof expectedVersionNumber === "number" &&
         typeof preview.versionNumber === "number" &&
         preview.versionNumber !== expectedVersionNumber
       ) {
-        return null;
+        continue;
       }
-      return preview;
+      if (typeof preview.previewUrl === "string" && preview.previewUrl.length > 0) {
+        return preview;
+      }
+    }
+    return null;
+  }
+
+  function readOpenAiPreviewMeta(expectedArtifactId, expectedVersionNumber) {
+    try {
+      const oai = window.openai;
+      if (!oai || typeof oai !== "object") return null;
+      return extractArtiPreviewFromContainer(
+        oai.toolResponseMetadata,
+        expectedArtifactId,
+        expectedVersionNumber
+      );
     } catch (_err) {
       return null;
     }

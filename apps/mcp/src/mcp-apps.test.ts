@@ -790,24 +790,26 @@ describe("Phase 11 — MCP Apps inline UI", () => {
     expect(html).toContain('state.renderState = "unsupported"');
     expect(html).toContain('state.renderState = "ready"');
 
-    // Refresh calls tools/call for mint_preview_token with exact artifactId & version
+    // Refresh calls tools/call for mint_preview_token (with get_artifact fallback) with exact artifactId & version
     expect(html).toContain('"tools/call"');
-    expect(html).toContain('name: "mint_preview_token"');
+    expect(html).toContain('requestedToolName || "mint_preview_token"');
     expect(html).toContain("version: state.versionNumber");
 
     // Copy Link & Open Fullscreen use getStableUrl() (never previewUrl)
     expect(html).toContain("return state.workbenchUrl || state.shareUrl || null;");
     expect(html).not.toContain("console.");
 
-    // UI-only metadata delivery fallbacks: window.openai.toolResponseMetadata + auto mint_preview_token
+    // UI-only metadata delivery fallbacks: nested metadata + window.openai.toolResponseMetadata + auto mint_preview_token -> get_artifact fallback
+    expect(html).toContain("extractArtiPreviewFromContainer");
     expect(html).toContain("readOpenAiPreviewMeta");
     expect(html).toContain("oai.toolResponseMetadata");
     expect(html).toContain("hydrateFromOpenAiGlobals");
     expect(html).toContain("openai:set_globals");
-    expect(html).toContain("refreshPreviewToken(true)");
+    expect(html).toContain('refreshPreviewToken(true, "mint_preview_token")');
+    expect(html).toContain('refreshPreviewToken(autoFallback, "get_artifact")');
   });
 
-  it("registers versioned ui://arti/viewer/v2 and legacy ui://arti/viewer alias serving identical v2 viewer HTML", async () => {
+  it("registers versioned ui://arti/viewer/v3 and legacy aliases serving identical v3 viewer HTML", async () => {
     const app = createMcpApp({
       config: createTestConfig(),
       fetchFn: createMockFetch(),
@@ -820,24 +822,32 @@ describe("Phase 11 — MCP Apps inline UI", () => {
       sessionId,
     );
     const resources = (listRes.body.result as { resources: Array<{ uri: string }> }).resources;
+    expect(resources.some((r) => r.uri === "ui://arti/viewer/v3")).toBe(true);
     expect(resources.some((r) => r.uri === "ui://arti/viewer/v2")).toBe(true);
     expect(resources.some((r) => r.uri === "ui://arti/viewer")).toBe(true);
 
+    const v3Res = await postMcpRpc(
+      app,
+      { jsonrpc: "2.0", id: 902, method: "resources/read", params: { uri: "ui://arti/viewer/v3" } },
+      sessionId,
+    );
     const v2Res = await postMcpRpc(
       app,
-      { jsonrpc: "2.0", id: 902, method: "resources/read", params: { uri: "ui://arti/viewer/v2" } },
+      { jsonrpc: "2.0", id: 903, method: "resources/read", params: { uri: "ui://arti/viewer/v2" } },
       sessionId,
     );
     const legacyRes = await postMcpRpc(
       app,
-      { jsonrpc: "2.0", id: 903, method: "resources/read", params: { uri: "ui://arti/viewer" } },
+      { jsonrpc: "2.0", id: 904, method: "resources/read", params: { uri: "ui://arti/viewer" } },
       sessionId,
     );
 
+    const v3Html = (v3Res.body.result as { contents: Array<{ text: string }> }).contents[0]?.text;
     const v2Html = (v2Res.body.result as { contents: Array<{ text: string }> }).contents[0]?.text;
     const legacyHtml = (legacyRes.body.result as { contents: Array<{ text: string }> }).contents[0]
       ?.text;
-    expect(v2Html).toBeDefined();
-    expect(legacyHtml).toBe(v2Html);
+    expect(v3Html).toBeDefined();
+    expect(v2Html).toBe(v3Html);
+    expect(legacyHtml).toBe(v3Html);
   });
 });
