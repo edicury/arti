@@ -14,6 +14,7 @@ import {
   boardColumnSchema,
   boardIdSchema,
   buildFolderTree,
+  buildMcpAppOnlyToolMeta,
   buildMcpAppResourceMeta,
   buildMcpAppToolMeta,
   cardAgentStatusSchema,
@@ -25,7 +26,7 @@ import {
   type FolderTreeNode,
   folderIdSchema,
   type LayoutWarning,
-  MCP_APP_LEGACY_RESOURCE_URI,
+  MCP_APP_LEGACY_RESOURCE_URIS,
   MCP_APP_MIME_TYPE,
   MCP_APP_RESOURCE_URI,
   MCP_TOOL_ANNOTATIONS,
@@ -558,7 +559,7 @@ export function registerArtiToolsAndResources(
         idempotentHint: true,
         openWorldHint: false,
       },
-      _meta: mcpAppToolMeta,
+      _meta: buildMcpAppToolMeta({ widgetAccessible: true }),
     },
     async (args) =>
       runTool(async () => {
@@ -2034,11 +2035,7 @@ export function registerArtiToolsAndResources(
         idempotentHint: true,
         openWorldHint: false,
       },
-      _meta: {
-        ui: {
-          visibility: ["app"],
-        },
-      },
+      _meta: buildMcpAppOnlyToolMeta(),
     },
     async (args) =>
       runTool(async () => {
@@ -2126,15 +2123,18 @@ export function registerArtiToolsAndResources(
     readViewerResource,
   );
 
-  server.registerResource(
-    "arti_viewer_legacy",
-    MCP_APP_LEGACY_RESOURCE_URI,
-    {
-      title: "Arti Inline Artifact Viewer (Legacy URI Alias)",
-      description: "Legacy URI alias serving the latest self-contained MCP Apps inline viewer.",
-      mimeType: MCP_APP_MIME_TYPE,
-      _meta: mcpAppResourceMeta,
-    },
-    readViewerResource,
-  );
+  for (const legacyUri of MCP_APP_LEGACY_RESOURCE_URIS) {
+    const suffix = legacyUri.replace(/[^a-z0-9]+/gi, "_").replace(/^_|_$/g, "");
+    server.registerResource(
+      `arti_viewer_legacy_${suffix}`,
+      legacyUri,
+      {
+        title: "Arti Inline Artifact Viewer (Legacy URI Alias)",
+        description: "Legacy URI alias serving the latest self-contained MCP Apps inline viewer.",
+        mimeType: MCP_APP_MIME_TYPE,
+        _meta: mcpAppResourceMeta,
+      },
+      readViewerResource,
+    );
+  }
 }

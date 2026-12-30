@@ -1,8 +1,10 @@
 import { z } from "zod";
 
-export const MCP_APP_RESOURCE_URI = "ui://arti/viewer/v2" as const;
+export const MCP_APP_RESOURCE_URI = "ui://arti/viewer/v3" as const;
 
 export const MCP_APP_LEGACY_RESOURCE_URI = "ui://arti/viewer" as const;
+
+export const MCP_APP_LEGACY_RESOURCE_URIS = ["ui://arti/viewer/v2", "ui://arti/viewer"] as const;
 
 export type McpAppResourceUri = typeof MCP_APP_RESOURCE_URI;
 
@@ -59,6 +61,16 @@ export type McpAppToolMeta = {
   readonly ui: {
     readonly resourceUri: McpAppResourceUri;
   };
+  readonly "openai/outputTemplate": McpAppResourceUri;
+  readonly "openai/widgetAccessible"?: true;
+};
+
+export type McpAppOnlyToolMeta = {
+  readonly ui: {
+    readonly visibility: readonly ["app"];
+  };
+  readonly "openai/widgetAccessible": true;
+  readonly "openai/visibility": "private";
 };
 
 export type McpAppResourceMeta = {
@@ -99,11 +111,25 @@ function parseConcreteHttpOrigin(raw: string, fieldName: string): string {
   return parsed.origin;
 }
 
-export function buildMcpAppToolMeta(): McpAppToolMeta {
+export function buildMcpAppToolMeta(opts?: {
+  readonly widgetAccessible?: boolean;
+}): McpAppToolMeta {
   return {
     ui: {
       resourceUri: MCP_APP_RESOURCE_URI,
     },
+    "openai/outputTemplate": MCP_APP_RESOURCE_URI,
+    ...(opts?.widgetAccessible === true ? { "openai/widgetAccessible": true as const } : {}),
+  };
+}
+
+export function buildMcpAppOnlyToolMeta(): McpAppOnlyToolMeta {
+  return {
+    ui: {
+      visibility: ["app"],
+    },
+    "openai/widgetAccessible": true,
+    "openai/visibility": "private",
   };
 }
 
