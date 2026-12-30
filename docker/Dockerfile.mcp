@@ -16,16 +16,21 @@ COPY apps/mcp ./apps/mcp
 
 RUN pnpm install --frozen-lockfile \
   && pnpm --filter @arti/mcp... build \
-  && pnpm --filter @arti/mcp deploy --prod --legacy /deploy/mcp
+  && pnpm prune --prod
 
 FROM node:22-slim AS runtime
 RUN groupadd --gid 1001 arti \
   && useradd --uid 1001 --gid 1001 --create-home --shell /usr/sbin/nologin arti \
-  && mkdir -p /app \
-  && chown -R 1001:1001 /app
+  && mkdir -p /workspace \
+  && chown -R 1001:1001 /workspace
 
-WORKDIR /app
-COPY --from=builder --chown=1001:1001 /deploy/mcp /app
+WORKDIR /workspace
+COPY --from=builder --chown=1001:1001 /workspace/package.json /workspace/pnpm-workspace.yaml ./
+COPY --from=builder --chown=1001:1001 /workspace/node_modules ./node_modules
+COPY --from=builder --chown=1001:1001 /workspace/packages ./packages
+COPY --from=builder --chown=1001:1001 /workspace/apps/mcp ./apps/mcp
+
+WORKDIR /workspace/apps/mcp
 
 ENV NODE_ENV=production \
     MCP_PORT=4002

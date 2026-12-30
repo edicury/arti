@@ -16,16 +16,21 @@ COPY apps/api ./apps/api
 
 RUN pnpm install --frozen-lockfile \
   && pnpm --filter @arti/api... build \
-  && pnpm --filter @arti/api deploy --prod --legacy /deploy/api
+  && pnpm prune --prod
 
 FROM node:22-slim AS runtime
 RUN groupadd --gid 1001 arti \
   && useradd --uid 1001 --gid 1001 --create-home --shell /usr/sbin/nologin arti \
-  && mkdir -p /app /data/pgdata /data/blobs \
-  && chown -R 1001:1001 /app /data
+  && mkdir -p /workspace /data/pgdata /data/blobs \
+  && chown -R 1001:1001 /workspace /data
 
-WORKDIR /app
-COPY --from=builder --chown=1001:1001 /deploy/api /app
+WORKDIR /workspace
+COPY --from=builder --chown=1001:1001 /workspace/package.json /workspace/pnpm-workspace.yaml ./
+COPY --from=builder --chown=1001:1001 /workspace/node_modules ./node_modules
+COPY --from=builder --chown=1001:1001 /workspace/packages ./packages
+COPY --from=builder --chown=1001:1001 /workspace/apps/api ./apps/api
+
+WORKDIR /workspace/apps/api
 
 ENV NODE_ENV=production \
     API_PORT=4000 \
