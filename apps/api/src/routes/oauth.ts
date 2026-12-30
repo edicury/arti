@@ -199,6 +199,15 @@ export function registerOAuthRoutes(app: OpenAPIHono<ApiEnv>, deps: OAuthRouteDe
     };
 
     if (prefersHtml(c.req.header("accept"))) {
+      if (deps.config.authMode === "multi-user") {
+        const consentUrl = new URL("/oauth/consent", deps.config.webOrigin.replace(/\/+$/, ""));
+        const incomingParams = new URL(c.req.url).searchParams;
+        for (const [k, v] of incomingParams.entries()) {
+          consentUrl.searchParams.set(k, v);
+        }
+        consentUrl.searchParams.set("scope", scope);
+        return c.redirect(consentUrl.toString(), 302);
+      }
       const html = renderOAuthConsentHtml({
         clientId: client.clientId,
         clientName: client.clientName,

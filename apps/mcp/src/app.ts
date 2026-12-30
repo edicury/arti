@@ -203,6 +203,22 @@ export function createMcpApp(deps: CreateMcpAppDeps): Hono {
     );
   });
 
+  const ARTI_LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48"><title>arti</title><rect width="48" height="48" rx="10" fill="#000000"/><circle cx="22.5" cy="25" r="9.5" fill="none" stroke="#F5F5F5" stroke-width="4.5"/><path d="M32 15.5v19" fill="none" stroke="#F5F5F5" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+  app.get("/favicon.svg", (c) => {
+    return c.body(ARTI_LOGO_SVG, 200, {
+      "Content-Type": "image/svg+xml; charset=utf-8",
+      "Cache-Control": "public, max-age=86400",
+    });
+  });
+
+  app.get("/favicon.ico", (c) => {
+    return c.body(ARTI_LOGO_SVG, 200, {
+      "Content-Type": "image/svg+xml; charset=utf-8",
+      "Cache-Control": "public, max-age=86400",
+    });
+  });
+
   app.get("/health", (c) => {
     return c.json({ status: "ok", service: "mcp" }, 200);
   });

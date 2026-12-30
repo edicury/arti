@@ -98,6 +98,7 @@ export function renderOAuthConsentHtml(input: ConsentPageInput): string {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Authorize ${escapeHtml(input.clientName)} — arti</title>
     <style>
       :root {

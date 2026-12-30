@@ -22,8 +22,8 @@
 		-Server
 	}
 
-	# API & OAuth / OpenAPI endpoints
-	@api path /v1/* /oauth/* /.well-known/* /openapi.json
+	# API & OAuth / OpenAPI endpoints (leave /oauth/consent for the Web SPA)
+	@api path /v1/* /oauth/authorize /oauth/token /oauth/register /oauth/revoke /.well-known/* /openapi.json
 	handle @api {
 		reverse_proxy api:4000 {
 			flush_interval -1
