@@ -152,6 +152,65 @@ Publish a folder with `public` or `unlisted` visibility and return its canonical
 
 ---
 
+### 16. `list_boards`
+- **Annotations:** `readOnlyHint: true`, `idempotentHint: true`
+- **Purpose:** List workspace boards (optionally filtered by `folderId`) with per-column card counts and `needsInputCount`.
+
+### 17. `create_board`
+- **Annotations:** `readOnlyHint: false`, `destructiveHint: false`
+- **Purpose:** Create a new Kanban board (`title`, optional `description`, `folderId`, `specArtifactId`, `visibility`).
+
+### 18. `get_board`
+- **Annotations:** `readOnlyHint: true`, `idempotentHint: true`
+- **Purpose:** Fetch full board details including cards and card events.
+
+### 19. `create_card`
+- **Annotations:** `readOnlyHint: false`, `destructiveHint: false`
+- **Purpose:** Create a card on a board with `column`, `priority`, `tags`, `linkedArtifactIds`, `externalLinks`, `specPhaseId`, and optional `blocked`/`blockedReason`/`blockedByCardIds`.
+
+### 20. `update_card`
+- **Annotations:** `readOnlyHint: false`, `destructiveHint: false`
+- **Purpose:** Update a card's fields, column, position, `agentStatus`, `progressNote`, `blocked` state, or links.
+
+### 21. `claim_card`
+- **Annotations:** `readOnlyHint: false`, `destructiveHint: false`
+- **Purpose:** Claim a board card for an agent with a time-limited lease.
+
+### 22. `request_input`
+- **Annotations:** `readOnlyHint: false`, `destructiveHint: false`
+- **Purpose:** Pause a card in `needs_input` with a structured `text`, `choice`, or `approval` question for a human.
+
+### 23. `submit_for_review`
+- **Annotations:** `readOnlyHint: false`, `destructiveHint: false`
+- **Purpose:** Move a card into `in_review` with a summary and linked artifact deliverables.
+
+### 24. `sync_board_from_spec`
+- **Annotations:** `readOnlyHint: false`, `idempotentHint: true`
+- **Purpose:** Sync board cards from a linked specification artifact.
+
+---
+
+### 25. `export_workspace_backup`
+- **Annotations:** `readOnlyHint: true`, `idempotentHint: true`
+- **Input:**
+  - `outputPath` (`string`, optional) — Local file path to save the `.zip` archive (always supported in `@arti/mcp-stdio`; supported in `@arti/mcp` only in `local` auth mode).
+  - `versions` (`"latest" | "all"`, optional, default `"latest"`) — Include only latest artifact versions or full version history.
+  - `includeDeleted` (`boolean`, optional, default `false`) — Include soft-deleted artifacts/boards.
+  - `includeBase64` (`boolean`, optional) — Include base64-encoded `.zip` payload in the JSON result (defaults `false` when `outputPath` is set, `true` otherwise).
+- **Output (`structuredContent`):** `{ filename, sizeBytes, versions, downloadUrl, savedPath?, archiveBase64? }`.
+
+### 26. `import_workspace_backup`
+- **Annotations:** `readOnlyHint: false`, `destructiveHint: false`
+- **Input:**
+  - `filePath` (`string`, optional) — Local `.zip` backup path (mutually exclusive with `archiveBase64`; local mode only in `@arti/mcp`).
+  - `archiveBase64` (`string`, optional) — Base64-encoded `.zip` backup payload.
+  - `conflictPolicy` (`"skip" | "create_copy" | "merge"`, optional, default `"skip"`) — How to handle existing folders, artifacts, and boards.
+  - `targetApiUrl` (`string`, optional) — Optional remote Arti API base URL (e.g. `https://arti.oudapp.io`) to import directly into.
+  - `targetApiKey` (`string`, optional) — Bearer token / API key for `targetApiUrl`.
+- **Output (`structuredContent`):** `{ conflictPolicy, sourceWorkspace, summary, idMaps, warnings }`.
+
+---
+
 ## MCP Resources
 
 ### `arti://runtime/capabilities`

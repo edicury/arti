@@ -5,6 +5,9 @@ import {
   type ArtifactDetailResponse,
   type ArtifactListResponse,
   type ArtifactMimeType,
+  type BackupConflictPolicy,
+  type BackupImportResponse,
+  type BackupVersionMode,
   type BoardCard,
   type BoardColumn,
   type BoardDetailResponse,
@@ -224,6 +227,37 @@ function encodeVfsPath(vfsPath: string): string {
     .split("/")
     .map((segment) => encodeURIComponent(segment))
     .join("/");
+}
+
+function extractFilenameFromContentDisposition(header: string | null): string {
+  if (header === null || header.trim().length === 0) {
+    return "arti-backup.zip";
+  }
+  const utf8Match = /filename\*\s*=\s*UTF-8''([^;\r\n]+)/i.exec(header);
+  if (utf8Match?.[1] !== undefined) {
+    try {
+      const decoded = decodeURIComponent(utf8Match[1].trim());
+      if (decoded.length > 0) {
+        return decoded;
+      }
+    } catch {
+      // Fall through to standard filename parameter.
+    }
+  }
+  const quotedMatch = /filename\s*=\s*"([^"]+)"/i.exec(header);
+  if (quotedMatch?.[1] !== undefined && quotedMatch[1].trim().length > 0) {
+    return quotedMatch[1].trim();
+  }
+  const unquotedMatch = /filename\s*=\s*([^;\r\n]+)/i.exec(header);
+  if (unquotedMatch?.[1] !== undefined && unquotedMatch[1].trim().length > 0) {
+    return unquotedMatch[1].trim();
+  }
+  return "arti-backup.zip";
+}
+
+function formatBearerToken(token: string): string {
+  const trimmed = token.trim();
+  return /^Bearer\s+/i.test(trimmed) ? trimmed : `Bearer ${trimmed}`;
 }
 
 function extractApiError(status: number, body: unknown, headers: Headers): McpApiError {
@@ -863,5 +897,126 @@ export class McpApiClient {
       }
       throw error;
     }
+  }
+
+  async exportWorkspaceBackup(options?: {
+    readonly versions?: BackupVersionMode | undefined;
+    readonly includeDeleted?: boolean | undefined;
+  }): Promise<{
+    readonly zipBytes: Uint8Array;
+    readonly filename: string;
+    readonly downloadUrl: string;
+  }> {
+    const searchParams = new URLSearchParams();
+    if (options?.versions !== undefined) {
+      searchParams.set("versions", options.versions);
+    }
+    if (options?.includeDeleted !== undefined) {
+      searchParams.set("includeDeleted", options.includeDeleted ? "true" : "false");
+    }
+    const qs = searchParams.toString();
+    const downloadUrl = `${this.apiOrigin}/v1/backup/export${qs.length > 0 ? `?${qs}` : ""}`;
+
+    const headers: Record<string, string> = {
+      Accept: "application/zip",
+    };
+    const authorization = this.resolveAuthorizationHeader();
+    if (authorization !== undefined) {
+      headers.Authorization = authorization;
+    }
+
+    const response = await this.fetchFn(downloadUrl, {
+      method: "GET",
+      headers,
+    });
+
+    if (!response.ok) {
+      const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+      let parsedBody: unknown = null;
+      if (contentType.includes("application/json")) {
+        try {
+          parsedBody = await response.json();
+        } catch {
+          parsedBody = null;
+        }
+      } else {
+        const text = await response.text();
+        parsedBody = text.length > 0 ? text : null;
+      }
+      throw extractApiError(response.status, parsedBody, response.headers);
+    }
+
+    const zipBytes = new Uint8Array(await response.arrayBuffer());
+    const filename = extractFilenameFromContentDisposition(
+      response.headers.get("content-disposition"),
+    );
+
+    return {
+      zipBytes,
+      filename,
+      downloadUrl,
+    };
+  }
+
+  async importWorkspaceBackup(options: {
+    readonly zipBytes: Uint8Array;
+    readonly conflictPolicy?: BackupConflictPolicy | undefined;
+    readonly targetApiUrl?: string | undefined;
+    readonly targetApiKey?: string | undefined;
+  }): Promise<BackupImportResponse> {
+    const targetBase =
+      options.targetApiUrl !== undefined
+        ? options.targetApiUrl.replace(/\/+$/, "")
+        : this.apiOrigin;
+    const searchParams = new URLSearchParams();
+    if (options.conflictPolicy !== undefined) {
+      searchParams.set("conflictPolicy", options.conflictPolicy);
+    }
+    const qs = searchParams.toString();
+    const url = `${targetBase}/v1/backup/import${qs.length > 0 ? `?${qs}` : ""}`;
+
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      "Content-Type": "application/zip",
+    };
+
+    if (options.targetApiKey !== undefined && options.targetApiKey.trim().length > 0) {
+      headers.Authorization = formatBearerToken(options.targetApiKey);
+    } else {
+      const sameOrigin =
+        options.targetApiUrl === undefined ||
+        new URL(targetBase).origin === new URL(this.apiOrigin).origin;
+      if (sameOrigin) {
+        const authorization = this.resolveAuthorizationHeader();
+        if (authorization !== undefined) {
+          headers.Authorization = authorization;
+        }
+      }
+    }
+
+    const response = await this.fetchFn(url, {
+      method: "POST",
+      headers,
+      body: new Uint8Array(options.zipBytes),
+    });
+
+    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+    let parsedBody: unknown = null;
+    if (contentType.includes("application/json")) {
+      try {
+        parsedBody = await response.json();
+      } catch {
+        parsedBody = null;
+      }
+    } else {
+      const text = await response.text();
+      parsedBody = text.length > 0 ? text : null;
+    }
+
+    if (!response.ok) {
+      throw extractApiError(response.status, parsedBody, response.headers);
+    }
+
+    return parsedBody as BackupImportResponse;
   }
 }

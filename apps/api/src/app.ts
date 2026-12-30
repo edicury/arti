@@ -22,6 +22,7 @@ import { StreamSessionService } from "./modules/streaming/service.js";
 import { registerApiKeyRoutes } from "./routes/api-keys.js";
 import { registerArtifactRoutes } from "./routes/artifacts.js";
 import { registerAuthRoutes } from "./routes/auth.js";
+import { registerBackupRoutes } from "./routes/backup.js";
 import { registerBoardRoutes } from "./routes/boards.js";
 import { registerFolderRoutes } from "./routes/folders.js";
 import { API_VERSION, registerHealthRoutes } from "./routes/health.js";
@@ -31,6 +32,7 @@ import { registerRuntimeRoutes } from "./routes/runtime.js";
 import { registerShareRoutes } from "./routes/shares.js";
 import { registerVersionRoutes } from "./routes/versions.js";
 import { ArtifactService } from "./services/artifact-service.js";
+import { BackupService } from "./services/backup-service.js";
 import { BoardService } from "./services/board-service.js";
 import { DiffService } from "./services/diff-service.js";
 import { FolderService } from "./services/folder-service.js";
@@ -125,7 +127,14 @@ export function createApp(deps: CreateAppDeps): OpenAPIHono<ApiEnv> {
         "Last-Event-ID",
         "X-Request-Id",
       ],
-      exposeHeaders: ["X-Request-Id", "ETag", "Idempotency-Replayed", "WWW-Authenticate"],
+      exposeHeaders: [
+        "X-Request-Id",
+        "ETag",
+        "Idempotency-Replayed",
+        "WWW-Authenticate",
+        "Content-Disposition",
+        "X-Arti-Backup-Format-Version",
+      ],
     }),
   );
 
@@ -219,6 +228,7 @@ export function createApp(deps: CreateAppDeps): OpenAPIHono<ApiEnv> {
   });
 
   const artifactService = new ArtifactService({ db, storage, config });
+  const backupService = new BackupService({ db, storage });
   const folderService = new FolderService({ db });
   const versionService = new VersionService({ db, storage, config });
   const boardService = new BoardService({ db, versionService });
@@ -244,6 +254,7 @@ export function createApp(deps: CreateAppDeps): OpenAPIHono<ApiEnv> {
   registerArtifactRoutes(app, { artifactService });
   registerFolderRoutes(app, { folderService, artifactService, versionService, config });
   registerBoardRoutes(app, { boardService });
+  registerBackupRoutes(app, { backupService });
   registerVersionRoutes(app, { versionService, diffService });
   registerPreviewTokenRoutes(app, { artifactService, versionService, config });
   registerInspectorRoutes(app, {

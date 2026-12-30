@@ -76,6 +76,8 @@ function isProtectedApiPath(path: string): boolean {
     path.startsWith("/v1/folders/") ||
     path === "/v1/boards" ||
     path.startsWith("/v1/boards/") ||
+    path === "/v1/backup" ||
+    path.startsWith("/v1/backup/") ||
     path === "/v1/shares" ||
     path.startsWith("/v1/shares/") ||
     path === "/v1/api-keys" ||

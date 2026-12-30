@@ -1,3 +1,5 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import {
   ARTIFACT_MIME_TYPES,
   type ArtifactMimeType,
@@ -5,6 +7,8 @@ import {
   artifactMimeTypeSchema,
   artifactSortFieldSchema,
   type BoardCard,
+  backupConflictPolicySchema,
+  backupVersionModeSchema,
   boardCardIdSchema,
   boardColumnSchema,
   boardIdSchema,
@@ -1487,6 +1491,111 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
           ...result,
           studioUrl: buildBoardUrl(webUrl, args.boardId),
         });
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 25. export_workspace_backup
+  server.registerTool(
+    "export_workspace_backup",
+    {
+      title: MCP_TOOL_ANNOTATIONS.export_workspace_backup.title,
+      description:
+        "Export a full portable .zip backup of the active workspace (folders, artifacts, versions, files, boards, cards, and events). Optionally saves directly to a local file path.",
+      inputSchema: {
+        outputPath: z.string().min(1).optional(),
+        versions: backupVersionModeSchema.optional(),
+        includeDeleted: z.boolean().optional(),
+        includeBase64: z.boolean().optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.export_workspace_backup,
+    },
+    async (args) => {
+      try {
+        const versions = args.versions ?? "latest";
+        const exported = await client.exportWorkspaceBackup({
+          versions,
+          ...(args.includeDeleted !== undefined ? { includeDeleted: args.includeDeleted } : {}),
+        });
+        const sizeBytes = exported.zipBytes.byteLength;
+
+        if (args.outputPath !== undefined) {
+          const resolvedPath = path.resolve(args.outputPath);
+          await mkdir(path.dirname(resolvedPath), { recursive: true });
+          await writeFile(resolvedPath, exported.zipBytes);
+          const shouldIncludeBase64 = args.includeBase64 === true;
+          return okResult({
+            savedPath: resolvedPath,
+            filename: exported.filename,
+            sizeBytes,
+            versions,
+            downloadUrl: exported.downloadUrl,
+            ...(shouldIncludeBase64
+              ? { archiveBase64: Buffer.from(exported.zipBytes).toString("base64") }
+              : {}),
+          });
+        }
+
+        const shouldIncludeBase64 = args.includeBase64 !== false;
+        return okResult({
+          filename: exported.filename,
+          sizeBytes,
+          versions,
+          downloadUrl: exported.downloadUrl,
+          ...(shouldIncludeBase64
+            ? { archiveBase64: Buffer.from(exported.zipBytes).toString("base64") }
+            : {}),
+        });
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 26. import_workspace_backup
+  server.registerTool(
+    "import_workspace_backup",
+    {
+      title: MCP_TOOL_ANNOTATIONS.import_workspace_backup.title,
+      description:
+        "Import a portable .zip workspace backup from a local file path or base64 archive into the active workspace or a remote target Arti API.",
+      inputSchema: {
+        filePath: z.string().min(1).optional(),
+        archiveBase64: z.string().min(1).optional(),
+        conflictPolicy: backupConflictPolicySchema.optional(),
+        targetApiUrl: z.string().url().optional(),
+        targetApiKey: z.string().min(1).optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.import_workspace_backup,
+    },
+    async (args) => {
+      try {
+        const hasFilePath = args.filePath !== undefined;
+        const hasArchiveBase64 = args.archiveBase64 !== undefined;
+        if (hasFilePath === hasArchiveBase64) {
+          return errorResult({
+            error: {
+              code: "VALIDATION_ERROR",
+              message: "Provide exactly one of 'filePath' or 'archiveBase64'.",
+            },
+          });
+        }
+
+        const zipBytes =
+          args.filePath !== undefined
+            ? new Uint8Array(await readFile(path.resolve(args.filePath)))
+            : new Uint8Array(Buffer.from(args.archiveBase64 ?? "", "base64"));
+
+        const imported = await client.importWorkspaceBackup({
+          zipBytes,
+          ...(args.conflictPolicy !== undefined ? { conflictPolicy: args.conflictPolicy } : {}),
+          ...(args.targetApiUrl !== undefined ? { targetApiUrl: args.targetApiUrl } : {}),
+          ...(args.targetApiKey !== undefined ? { targetApiKey: args.targetApiKey } : {}),
+        });
+
+        return okResult(imported);
       } catch (err) {
         return formatToolError(err);
       }

@@ -29,7 +29,7 @@ Choose the highest-fidelity interface available in your environment:
 
 ## 2. Canonical MCP Surface
 
-All 15 canonical MCP tools exposed by Arti:
+All 26 canonical MCP tools exposed by Arti:
 
 | Tool | Purpose |
 |---|---|
@@ -48,6 +48,17 @@ All 15 canonical MCP tools exposed by Arti:
 | `update_folder` | Update a folder's `name`, `parentId`, `visibility`, or custom `slug` |
 | `delete_folder` | Delete a folder from the workspace (destructive; confirm intent first) |
 | `publish_folder` | Publish a folder with `public` or `unlisted` visibility and return its canonical share URL |
+| `list_boards` | List workspace boards with card counts and needs-input badges |
+| `create_board` | Create a new Kanban board (optionally linked to a folder or spec artifact) |
+| `get_board` | Fetch a board with all its cards and card events |
+| `create_card` | Create a card on a board with priority, tags, linked artifacts, and blocker fields |
+| `update_card` | Update a card's column, position, metadata, blocked state, or linked artifacts |
+| `claim_card` | Claim a board card with an agent lease |
+| `request_input` | Move a card to `needs_input` with a structured question for human review |
+| `submit_for_review` | Move a card to `in_review` with linked deliverables |
+| `sync_board_from_spec` | Sync cards on a board from a linked `arti:specs` artifact |
+| `export_workspace_backup` | Export all workspace folders, artifacts/VFS files, and boards/cards into a portable `.zip` backup |
+| `import_workspace_backup` | Import a `.zip` workspace backup (local file or base64, optionally to a remote `targetApiUrl`) with `skip`, `create_copy`, or `merge` conflict handling |
 
 MCP Resources:
 - `arti://runtime/capabilities` — JSON snapshot identical to `list_runtime_capabilities`.
@@ -98,7 +109,7 @@ Follow this loop for every non-trivial artifact:
 
 ## 6. Reference Index
 
-- [references/mcp-tools.md](references/mcp-tools.md) — Exact input/output schemas for all 15 MCP tools and resources.
+- [references/mcp-tools.md](references/mcp-tools.md) — Exact input/output schemas for all 26 MCP tools and resources.
 - [references/cli-reference.md](references/cli-reference.md) — `@arti/cli` (`arti`) commands, `--json`, stdin piping, and exit codes.
 - [references/runtime-libs.md](references/runtime-libs.md) — Pinned React 19 / `esm.sh` packages, Tailwind v4 tokens, all 22 `@/components/ui/*` modules, and CSP limits.
 - [assets/starter-react.tsx](assets/starter-react.tsx) — Golden React 19 + Tailwind v4 + shadcn starter template.

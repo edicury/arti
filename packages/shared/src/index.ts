@@ -1,5 +1,6 @@
 export * from "./api/index.js";
 export * from "./auth.js";
+export * from "./backup.js";
 export * from "./boards.js";
 export * from "./bridge.js";
 export {

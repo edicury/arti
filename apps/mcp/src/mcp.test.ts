@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildDefaultRuntimeCapabilities, type FetchFn } from "./api-client.js";
 import { createMcpApp } from "./app.js";
@@ -815,7 +818,7 @@ describe("@arti/mcp Streamable HTTP server", () => {
     expect(calls.some((c) => c.authorization === "Bearer arti_sk_test_token_123")).toBe(true);
   });
 
-  it("lists all 15 canonical tools with annotations and reads arti://runtime/capabilities resource", async () => {
+  it("lists all 26 canonical tools with annotations and reads arti://runtime/capabilities resource", async () => {
     const { fetchFn } = createMockFetch();
     const app = createMcpApp({ config: makeConfig(), fetchFn });
     const sessionId = await initializeSession(app);
@@ -837,12 +840,24 @@ describe("@arti/mcp Streamable HTTP server", () => {
     }>;
 
     const toolNames = tools.map((t) => t.name);
-    expect(toolNames).toHaveLength(24);
+    expect(toolNames).toHaveLength(ARTI_TOOL_NAMES.length);
     for (const expectedName of ARTI_TOOL_NAMES) {
       expect(toolNames).toContain(expectedName);
     }
 
     const byName = new Map(tools.map((t) => [t.name, t]));
+    expect(byName.get("export_workspace_backup")?.annotations).toMatchObject({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    expect(byName.get("import_workspace_backup")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    });
     expect(byName.get("delete_artifact")?.annotations).toMatchObject({
       readOnlyHint: false,
       destructiveHint: true,
@@ -1955,5 +1970,363 @@ describe("@arti/mcp Streamable HTTP server", () => {
     expect(syncResult.isError).toBeUndefined();
     expect(syncResult.structuredContent?.syncedCount).toBe(2);
     expect(calls.some((c) => c.url.endsWith(`/v1/boards/${BOARD_ID}/sync-spec`))).toBe(true);
+  });
+
+  it("executes export_workspace_backup and import_workspace_backup in local and multi-user modes", async () => {
+    const sampleZipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x01, 0x02, 0x03]);
+    const sampleImportResponse = {
+      conflictPolicy: "merge" as const,
+      sourceWorkspace: {
+        id: WORKSPACE_ID,
+        name: "Local Workspace",
+        slug: "local-workspace",
+      },
+      summary: {
+        foldersCreated: 1,
+        foldersSkipped: 0,
+        foldersMerged: 0,
+        artifactsCreated: 2,
+        artifactsSkipped: 0,
+        artifactsMerged: 1,
+        versionsCreated: 3,
+        filesRestored: 4,
+        boardsCreated: 1,
+        boardsSkipped: 0,
+        boardsMerged: 0,
+        cardsCreated: 2,
+        cardsMerged: 0,
+        eventsCreated: 5,
+      },
+      idMaps: {
+        folders: {},
+        artifacts: {},
+        versions: {},
+        boards: {},
+        cards: {},
+      },
+      warnings: [],
+    };
+
+    const recordedCalls: Array<{
+      url: string;
+      method: string;
+      authorization: string | null;
+      contentType: string | null;
+      bodyBytes: Uint8Array;
+    }> = [];
+
+    const backupFetch: FetchFn = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      const headers = new Headers(init?.headers);
+      let bodyBytes = new Uint8Array();
+      if (init?.body instanceof Uint8Array) {
+        bodyBytes = new Uint8Array(init.body);
+      } else if (init?.body instanceof ArrayBuffer) {
+        bodyBytes = new Uint8Array(init.body);
+      }
+      recordedCalls.push({
+        url,
+        method,
+        authorization: headers.get("authorization"),
+        contentType: headers.get("content-type"),
+        bodyBytes,
+      });
+
+      const parsed = new URL(url);
+      if (method === "GET" && parsed.pathname === "/v1/auth/me") {
+        return jsonResponse({
+          mode: "multi-user",
+          user: {
+            id: "usr_01HZX8K3J5M7N9P2Q4R6S8T0US",
+            email: "test@example.com",
+            name: "Test User",
+            workspaceId: WORKSPACE_ID,
+            createdAt: NOW,
+          },
+          scopes: ["artifacts:read", "artifacts:write"],
+        });
+      }
+      if (method === "GET" && parsed.pathname === "/v1/backup/export") {
+        return new Response(sampleZipBytes, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/zip",
+            "Content-Disposition": 'attachment; filename="arti-backup-local.zip"',
+          },
+        });
+      }
+      if (method === "POST" && parsed.pathname === "/v1/backup/import") {
+        const policy = parsed.searchParams.get("conflictPolicy") ?? "skip";
+        return jsonResponse({
+          ...sampleImportResponse,
+          conflictPolicy: policy,
+        });
+      }
+      return jsonResponse({ error: { code: "NOT_FOUND", message: "Not found" } }, 404);
+    };
+
+    // --- Local mode ---
+    const localApp = createMcpApp({
+      config: makeConfig({ authMode: "local", artiApiKey: "arti_local_key" }),
+      fetchFn: backupFetch,
+    });
+    const localSessionId = await initializeSession(localApp);
+    const localHeaders = { "Mcp-Session-Id": localSessionId };
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "arti-mcp-http-backup-"));
+
+    try {
+      // 1. export_workspace_backup to local outputPath
+      const outPath = path.join(tmpDir, "sub", "backup.zip");
+      const exportFileRes = await mcpPost(
+        localApp,
+        {
+          jsonrpc: "2.0",
+          id: 90,
+          method: "tools/call",
+          params: {
+            name: "export_workspace_backup",
+            arguments: { outputPath: outPath, versions: "all", includeDeleted: true },
+          },
+        },
+        localHeaders,
+      );
+      expect(exportFileRes.response.status).toBe(200);
+      const exportFileResult = exportFileRes.json?.result as {
+        readonly isError?: boolean;
+        readonly structuredContent?: {
+          readonly savedPath?: string;
+          readonly filename?: string;
+          readonly sizeBytes?: number;
+          readonly downloadUrl?: string;
+          readonly archiveBase64?: string;
+        };
+      };
+      expect(exportFileResult.isError).toBeUndefined();
+      expect(exportFileResult.structuredContent?.savedPath).toBe(path.resolve(outPath));
+      expect(exportFileResult.structuredContent?.filename).toBe("arti-backup-local.zip");
+      expect(exportFileResult.structuredContent?.sizeBytes).toBe(sampleZipBytes.byteLength);
+      expect(exportFileResult.structuredContent?.downloadUrl).toBe(
+        "http://localhost:4000/v1/backup/export?versions=all&includeDeleted=true",
+      );
+      expect(exportFileResult.structuredContent?.archiveBase64).toBeUndefined();
+      expect(new Uint8Array(fs.readFileSync(outPath))).toEqual(sampleZipBytes);
+
+      // 2. export_workspace_backup without outputPath -> downloadUrl + archiveBase64
+      const exportInlineRes = await mcpPost(
+        localApp,
+        {
+          jsonrpc: "2.0",
+          id: 91,
+          method: "tools/call",
+          params: {
+            name: "export_workspace_backup",
+            arguments: {},
+          },
+        },
+        localHeaders,
+      );
+      expect(exportInlineRes.response.status).toBe(200);
+      const exportInlineResult = exportInlineRes.json?.result as {
+        readonly isError?: boolean;
+        readonly structuredContent?: {
+          readonly filename?: string;
+          readonly downloadUrl?: string;
+          readonly archiveBase64?: string;
+        };
+      };
+      expect(exportInlineResult.isError).toBeUndefined();
+      expect(exportInlineResult.structuredContent?.filename).toBe("arti-backup-local.zip");
+      expect(exportInlineResult.structuredContent?.downloadUrl).toBe(
+        "http://localhost:4000/v1/backup/export?versions=latest",
+      );
+      expect(exportInlineResult.structuredContent?.archiveBase64).toBe(
+        Buffer.from(sampleZipBytes).toString("base64"),
+      );
+
+      // 3. import_workspace_backup from local filePath with conflictPolicy: "merge"
+      const importFileRes = await mcpPost(
+        localApp,
+        {
+          jsonrpc: "2.0",
+          id: 92,
+          method: "tools/call",
+          params: {
+            name: "import_workspace_backup",
+            arguments: { filePath: outPath, conflictPolicy: "merge" },
+          },
+        },
+        localHeaders,
+      );
+      expect(importFileRes.response.status).toBe(200);
+      const importFileResult = importFileRes.json?.result as {
+        readonly isError?: boolean;
+        readonly structuredContent?: { readonly conflictPolicy?: string };
+      };
+      expect(importFileResult.isError).toBeUndefined();
+      expect(importFileResult.structuredContent?.conflictPolicy).toBe("merge");
+      const lastLocalImportCall = recordedCalls[recordedCalls.length - 1];
+      expect(lastLocalImportCall?.url).toBe(
+        "http://localhost:4000/v1/backup/import?conflictPolicy=merge",
+      );
+      expect(lastLocalImportCall?.contentType).toBe("application/zip");
+      expect(lastLocalImportCall?.authorization).toBe("Bearer arti_local_key");
+      expect(lastLocalImportCall?.bodyBytes).toEqual(sampleZipBytes);
+
+      // 4. import_workspace_backup from archiveBase64 to remote targetApiUrl + targetApiKey
+      const importRemoteRes = await mcpPost(
+        localApp,
+        {
+          jsonrpc: "2.0",
+          id: 93,
+          method: "tools/call",
+          params: {
+            name: "import_workspace_backup",
+            arguments: {
+              archiveBase64: Buffer.from(sampleZipBytes).toString("base64"),
+              conflictPolicy: "merge",
+              targetApiUrl: "https://arti.oudapp.io/",
+              targetApiKey: "arti_prod_token",
+            },
+          },
+        },
+        localHeaders,
+      );
+      expect(importRemoteRes.response.status).toBe(200);
+      const remoteCall = recordedCalls[recordedCalls.length - 1];
+      expect(remoteCall?.url).toBe("https://arti.oudapp.io/v1/backup/import?conflictPolicy=merge");
+      expect(remoteCall?.authorization).toBe("Bearer arti_prod_token");
+
+      // 5. import_workspace_backup to different origin without targetApiKey does NOT leak auth
+      const importRemoteNoKeyRes = await mcpPost(
+        localApp,
+        {
+          jsonrpc: "2.0",
+          id: 94,
+          method: "tools/call",
+          params: {
+            name: "import_workspace_backup",
+            arguments: {
+              archiveBase64: Buffer.from(sampleZipBytes).toString("base64"),
+              targetApiUrl: "https://untrusted.example.com",
+            },
+          },
+        },
+        localHeaders,
+      );
+      expect(importRemoteNoKeyRes.response.status).toBe(200);
+      const remoteNoKeyCall = recordedCalls[recordedCalls.length - 1];
+      expect(remoteNoKeyCall?.url).toBe("https://untrusted.example.com/v1/backup/import");
+      expect(remoteNoKeyCall?.authorization).toBeNull();
+
+      // 6. Validation error when neither or both filePath and archiveBase64 are provided
+      const neitherRes = await mcpPost(
+        localApp,
+        {
+          jsonrpc: "2.0",
+          id: 95,
+          method: "tools/call",
+          params: { name: "import_workspace_backup", arguments: {} },
+        },
+        localHeaders,
+      );
+      expect((neitherRes.json?.result as { isError?: boolean })?.isError).toBe(true);
+
+      const bothRes = await mcpPost(
+        localApp,
+        {
+          jsonrpc: "2.0",
+          id: 96,
+          method: "tools/call",
+          params: {
+            name: "import_workspace_backup",
+            arguments: {
+              filePath: outPath,
+              archiveBase64: Buffer.from(sampleZipBytes).toString("base64"),
+            },
+          },
+        },
+        localHeaders,
+      );
+      expect((bothRes.json?.result as { isError?: boolean })?.isError).toBe(true);
+
+      // --- Multi-user mode ---
+      const multiApp = createMcpApp({
+        config: makeConfig({ authMode: "multi-user" }),
+        fetchFn: backupFetch,
+      });
+      const authHeaders = { Authorization: "Bearer arti_user_oauth_token" };
+      const multiSessionId = await initializeSession(multiApp, authHeaders);
+      const multiHeaders = { ...authHeaders, "Mcp-Session-Id": multiSessionId };
+
+      // 7. multi-user rejects outputPath on export_workspace_backup
+      const multiExportReject = await mcpPost(
+        multiApp,
+        {
+          jsonrpc: "2.0",
+          id: 97,
+          method: "tools/call",
+          params: {
+            name: "export_workspace_backup",
+            arguments: { outputPath: outPath },
+          },
+        },
+        multiHeaders,
+      );
+      const multiExportRejectResult = multiExportReject.json?.result as {
+        readonly isError?: boolean;
+        readonly content?: Array<{ readonly text?: string }>;
+      };
+      expect(multiExportRejectResult.isError).toBe(true);
+      expect(multiExportRejectResult.content?.[0]?.text).toContain("local mode");
+
+      // 8. multi-user rejects filePath on import_workspace_backup
+      const multiImportReject = await mcpPost(
+        multiApp,
+        {
+          jsonrpc: "2.0",
+          id: 98,
+          method: "tools/call",
+          params: {
+            name: "import_workspace_backup",
+            arguments: { filePath: outPath },
+          },
+        },
+        multiHeaders,
+      );
+      const multiImportRejectResult = multiImportReject.json?.result as {
+        readonly isError?: boolean;
+        readonly content?: Array<{ readonly text?: string }>;
+      };
+      expect(multiImportRejectResult.isError).toBe(true);
+      expect(multiImportRejectResult.content?.[0]?.text).toContain("local mode");
+
+      // 9. multi-user allows archiveBase64 import and does not leak user token to foreign targetApiUrl
+      const multiImportOk = await mcpPost(
+        multiApp,
+        {
+          jsonrpc: "2.0",
+          id: 99,
+          method: "tools/call",
+          params: {
+            name: "import_workspace_backup",
+            arguments: {
+              archiveBase64: Buffer.from(sampleZipBytes).toString("base64"),
+              conflictPolicy: "merge",
+              targetApiUrl: "https://foreign.example.com",
+            },
+          },
+        },
+        multiHeaders,
+      );
+      expect((multiImportOk.json?.result as { isError?: boolean })?.isError).toBeUndefined();
+      const foreignCall = recordedCalls[recordedCalls.length - 1];
+      expect(foreignCall?.url).toBe(
+        "https://foreign.example.com/v1/backup/import?conflictPolicy=merge",
+      );
+      expect(foreignCall?.authorization).toBeNull();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

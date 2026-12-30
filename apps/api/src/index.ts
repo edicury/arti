@@ -52,6 +52,13 @@ export {
   type UpdateArtifactParams,
 } from "./services/artifact-service.js";
 export {
+  BackupService,
+  type BackupServiceDeps,
+  type ExportWorkspaceBackupOptions,
+  type ExportWorkspaceBackupResult,
+  type ImportWorkspaceBackupOptions,
+} from "./services/backup-service.js";
+export {
   DiffService,
   type DiffServiceDeps,
   type DiffVersionsParams,

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MCP_APP_MIME_TYPE, MCP_APP_RESOURCE_URI, MCP_APP_UI_TOOL_NAMES } from "@arti/shared";
@@ -594,7 +595,7 @@ function resolveBinCommand(): { readonly command: string; readonly args: readonl
 }
 
 describe("stdio child-process JSON-RPC round-trip", () => {
-  it("emits strictly valid JSON-RPC frames on stdout and exposes all 24 tools", async () => {
+  it("emits strictly valid JSON-RPC frames on stdout and exposes all 26 tools", async () => {
     const { command, args } = resolveBinCommand();
     const child = spawn(command, [...args], {
       cwd: PACKAGE_DIR,
@@ -1057,6 +1058,252 @@ describe("createStdioMcpServer board tools", () => {
         `POST /v1/boards/${boardId}/sync-spec`,
       ]);
     } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+});
+
+describe("createStdioMcpServer backup tools", () => {
+  const sampleZipBytes = new Uint8Array([
+    0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x61, 0x72, 0x74, 0x69,
+  ]);
+  const sampleImportResponse = {
+    conflictPolicy: "merge" as const,
+    sourceWorkspace: {
+      id: "ws_01HZX8K3J5M7N9P2Q4R6S8T0WS",
+      name: "Local Workspace",
+      slug: "local-workspace",
+    },
+    summary: {
+      foldersCreated: 1,
+      foldersSkipped: 0,
+      foldersMerged: 0,
+      artifactsCreated: 2,
+      artifactsSkipped: 0,
+      artifactsMerged: 1,
+      versionsCreated: 3,
+      filesRestored: 5,
+      boardsCreated: 1,
+      boardsSkipped: 0,
+      boardsMerged: 0,
+      cardsCreated: 4,
+      cardsMerged: 0,
+      eventsCreated: 6,
+    },
+    idMaps: {
+      folders: {},
+      artifacts: {},
+      versions: {},
+      boards: {},
+      cards: {},
+    },
+    warnings: [],
+  };
+
+  it("exports backup to a local outputPath and without outputPath as base64 + downloadUrl", async () => {
+    const calls: Array<{ url: string; method: string; headers: Headers }> = [];
+    const fetchFn: FetchFn = async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const headers = new Headers(init?.headers);
+      calls.push({ url, method, headers });
+      const parsed = new URL(url);
+      if (method === "GET" && parsed.pathname === "/v1/backup/export") {
+        return new Response(sampleZipBytes, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/zip",
+            "Content-Disposition": 'attachment; filename="arti-backup-2026-01-15.zip"',
+          },
+        });
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const server = createStdioMcpServer({
+      apiUrl: "http://localhost:4000",
+      webUrl: "http://localhost:5173",
+      apiKey: "arti_local_secret",
+      fetchFn,
+    });
+    const client = new Client({ name: "backup-test-client", version: "0.0.1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "arti-mcp-stdio-backup-"));
+    try {
+      const nestedOutputPath = path.join(tmpDir, "nested", "exports", "workspace.zip");
+      const savedRes = await client.callTool({
+        name: "export_workspace_backup",
+        arguments: {
+          outputPath: nestedOutputPath,
+          versions: "all",
+          includeDeleted: true,
+        },
+      });
+      expect(savedRes.isError).toBeUndefined();
+      const savedSc = savedRes.structuredContent as {
+        savedPath?: string;
+        filename?: string;
+        sizeBytes?: number;
+        versions?: string;
+        downloadUrl?: string;
+        archiveBase64?: string;
+      };
+      expect(savedSc.savedPath).toBe(path.resolve(nestedOutputPath));
+      expect(savedSc.filename).toBe("arti-backup-2026-01-15.zip");
+      expect(savedSc.sizeBytes).toBe(sampleZipBytes.byteLength);
+      expect(savedSc.versions).toBe("all");
+      expect(savedSc.downloadUrl).toBe(
+        "http://localhost:4000/v1/backup/export?versions=all&includeDeleted=true",
+      );
+      expect(savedSc.archiveBase64).toBeUndefined();
+
+      const diskBytes = new Uint8Array(fs.readFileSync(nestedOutputPath));
+      expect(diskBytes).toEqual(sampleZipBytes);
+      expect(calls[0]?.headers.get("accept")).toBe("application/zip");
+      expect(calls[0]?.headers.get("authorization")).toBe("Bearer arti_local_secret");
+
+      const inlineRes = await client.callTool({
+        name: "export_workspace_backup",
+        arguments: {},
+      });
+      expect(inlineRes.isError).toBeUndefined();
+      const inlineSc = inlineRes.structuredContent as {
+        savedPath?: string;
+        filename?: string;
+        sizeBytes?: number;
+        versions?: string;
+        downloadUrl?: string;
+        archiveBase64?: string;
+      };
+      expect(inlineSc.savedPath).toBeUndefined();
+      expect(inlineSc.filename).toBe("arti-backup-2026-01-15.zip");
+      expect(inlineSc.sizeBytes).toBe(sampleZipBytes.byteLength);
+      expect(inlineSc.versions).toBe("latest");
+      expect(inlineSc.downloadUrl).toBe("http://localhost:4000/v1/backup/export?versions=latest");
+      expect(inlineSc.archiveBase64).toBe(Buffer.from(sampleZipBytes).toString("base64"));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("imports backup from local filePath, remote targetApiUrl with/without targetApiKey, and validates inputs", async () => {
+    const calls: Array<{
+      url: string;
+      method: string;
+      headers: Headers;
+      bodyBytes: Uint8Array;
+    }> = [];
+    const fetchFn: FetchFn = async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const headers = new Headers(init?.headers);
+      let bodyBytes = new Uint8Array();
+      if (init?.body instanceof Uint8Array) {
+        bodyBytes = new Uint8Array(init.body);
+      } else if (init?.body instanceof ArrayBuffer) {
+        bodyBytes = new Uint8Array(init.body);
+      }
+      calls.push({ url, method, headers, bodyBytes });
+
+      const parsed = new URL(url);
+      if (method === "POST" && parsed.pathname === "/v1/backup/import") {
+        const policy = parsed.searchParams.get("conflictPolicy") ?? "skip";
+        return new Response(
+          JSON.stringify({
+            ...sampleImportResponse,
+            conflictPolicy: policy,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const server = createStdioMcpServer({
+      apiUrl: "http://localhost:4000",
+      webUrl: "http://localhost:5173",
+      apiKey: "arti_local_secret",
+      fetchFn,
+    });
+    const client = new Client({ name: "backup-import-test-client", version: "0.0.1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "arti-mcp-stdio-import-"));
+    try {
+      // 1. Validation error when neither filePath nor archiveBase64 is provided
+      const neitherRes = await client.callTool({
+        name: "import_workspace_backup",
+        arguments: {},
+      });
+      expect(neitherRes.isError).toBe(true);
+
+      // 2. Validation error when both filePath and archiveBase64 are provided
+      const zipPath = path.join(tmpDir, "backup.zip");
+      fs.writeFileSync(zipPath, sampleZipBytes);
+      const bothRes = await client.callTool({
+        name: "import_workspace_backup",
+        arguments: {
+          filePath: zipPath,
+          archiveBase64: Buffer.from(sampleZipBytes).toString("base64"),
+        },
+      });
+      expect(bothRes.isError).toBe(true);
+
+      // 3. Import from local filePath with conflictPolicy: "merge"
+      const localImportRes = await client.callTool({
+        name: "import_workspace_backup",
+        arguments: {
+          filePath: zipPath,
+          conflictPolicy: "merge",
+        },
+      });
+      expect(localImportRes.isError).toBeUndefined();
+      const localSc = localImportRes.structuredContent as { conflictPolicy?: string };
+      expect(localSc.conflictPolicy).toBe("merge");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.url).toBe("http://localhost:4000/v1/backup/import?conflictPolicy=merge");
+      expect(calls[0]?.headers.get("content-type")).toBe("application/zip");
+      expect(calls[0]?.headers.get("authorization")).toBe("Bearer arti_local_secret");
+      expect(calls[0]?.bodyBytes).toEqual(sampleZipBytes);
+
+      // 4. Import from archiveBase64 targeting a remote targetApiUrl + targetApiKey
+      const remoteWithKeyRes = await client.callTool({
+        name: "import_workspace_backup",
+        arguments: {
+          archiveBase64: Buffer.from(sampleZipBytes).toString("base64"),
+          conflictPolicy: "create_copy",
+          targetApiUrl: "https://arti.oudapp.io/",
+          targetApiKey: "arti_remote_prod_key",
+        },
+      });
+      expect(remoteWithKeyRes.isError).toBeUndefined();
+      expect(calls).toHaveLength(2);
+      expect(calls[1]?.url).toBe(
+        "https://arti.oudapp.io/v1/backup/import?conflictPolicy=create_copy",
+      );
+      expect(calls[1]?.headers.get("authorization")).toBe("Bearer arti_remote_prod_key");
+      expect(calls[1]?.bodyBytes).toEqual(sampleZipBytes);
+
+      // 5. Import targeting a remote targetApiUrl WITHOUT targetApiKey must NOT leak local apiKey
+      const remoteNoKeyRes = await client.callTool({
+        name: "import_workspace_backup",
+        arguments: {
+          archiveBase64: Buffer.from(sampleZipBytes).toString("base64"),
+          targetApiUrl: "https://other.arti.example.com",
+        },
+      });
+      expect(remoteNoKeyRes.isError).toBeUndefined();
+      expect(calls).toHaveLength(3);
+      expect(calls[2]?.url).toBe("https://other.arti.example.com/v1/backup/import");
+      expect(calls[2]?.headers.get("authorization")).toBeNull();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
       await client.close();
       await server.close();
     }

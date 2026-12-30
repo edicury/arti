@@ -3,6 +3,9 @@ import {
   type ArtifactDetailResponse,
   type ArtifactListResponse,
   apiErrorSchema,
+  type BackupConflictPolicy,
+  type BackupImportResponse,
+  type BackupVersionMode,
   type BoardCard,
   type BoardColumn,
   type BoardDetailResponse,
@@ -74,6 +77,37 @@ function encodeVfsPath(vfsPath: string): string {
     .split("/")
     .map((segment) => encodeURIComponent(segment))
     .join("/");
+}
+
+function extractFilenameFromContentDisposition(header: string | null): string {
+  if (header === null || header.trim().length === 0) {
+    return "arti-backup.zip";
+  }
+  const utf8Match = /filename\*\s*=\s*UTF-8''([^;\r\n]+)/i.exec(header);
+  if (utf8Match?.[1] !== undefined) {
+    try {
+      const decoded = decodeURIComponent(utf8Match[1].trim());
+      if (decoded.length > 0) {
+        return decoded;
+      }
+    } catch {
+      // Fall through to standard filename parameter.
+    }
+  }
+  const quotedMatch = /filename\s*=\s*"([^"]+)"/i.exec(header);
+  if (quotedMatch?.[1] !== undefined && quotedMatch[1].trim().length > 0) {
+    return quotedMatch[1].trim();
+  }
+  const unquotedMatch = /filename\s*=\s*([^;\r\n]+)/i.exec(header);
+  if (unquotedMatch?.[1] !== undefined && unquotedMatch[1].trim().length > 0) {
+    return unquotedMatch[1].trim();
+  }
+  return "arti-backup.zip";
+}
+
+function formatBearerToken(token: string): string {
+  const trimmed = token.trim();
+  return /^Bearer\s+/i.test(trimmed) ? trimmed : `Bearer ${trimmed}`;
 }
 
 export class StdioApiClient {
@@ -412,5 +446,82 @@ export class StdioApiClient {
       `/v1/boards/${encodeURIComponent(boardId)}/sync-spec`,
       input,
     );
+  }
+
+  async exportWorkspaceBackup(options?: {
+    readonly versions?: BackupVersionMode;
+    readonly includeDeleted?: boolean;
+  }): Promise<{
+    readonly zipBytes: Uint8Array;
+    readonly filename: string;
+    readonly downloadUrl: string;
+  }> {
+    const params = new URLSearchParams();
+    if (options?.versions !== undefined) {
+      params.set("versions", options.versions);
+    }
+    if (options?.includeDeleted !== undefined) {
+      params.set("includeDeleted", options.includeDeleted ? "true" : "false");
+    }
+    const qs = params.toString();
+    const downloadUrl = `${this.#baseUrl}/v1/backup/export${qs.length > 0 ? `?${qs}` : ""}`;
+    const response = await this.#fetchFn(downloadUrl, {
+      method: "GET",
+      headers: this.#buildHeaders({ Accept: "application/zip" }),
+    });
+    if (!response.ok) {
+      throw await this.#parseErrorResponse(response);
+    }
+    const zipBytes = new Uint8Array(await response.arrayBuffer());
+    const filename = extractFilenameFromContentDisposition(
+      response.headers.get("content-disposition"),
+    );
+    return {
+      zipBytes,
+      filename,
+      downloadUrl,
+    };
+  }
+
+  async importWorkspaceBackup(options: {
+    readonly zipBytes: Uint8Array;
+    readonly conflictPolicy?: BackupConflictPolicy;
+    readonly targetApiUrl?: string;
+    readonly targetApiKey?: string;
+  }): Promise<BackupImportResponse> {
+    const targetBase =
+      options.targetApiUrl !== undefined ? options.targetApiUrl.replace(/\/+$/, "") : this.#baseUrl;
+    const params = new URLSearchParams();
+    if (options.conflictPolicy !== undefined) {
+      params.set("conflictPolicy", options.conflictPolicy);
+    }
+    const qs = params.toString();
+    const url = `${targetBase}/v1/backup/import${qs.length > 0 ? `?${qs}` : ""}`;
+
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      "Content-Type": "application/zip",
+    };
+
+    if (options.targetApiKey !== undefined && options.targetApiKey.trim().length > 0) {
+      headers.Authorization = formatBearerToken(options.targetApiKey);
+    } else {
+      const sameOrigin =
+        options.targetApiUrl === undefined ||
+        new URL(targetBase).origin === new URL(this.#baseUrl).origin;
+      if (sameOrigin && this.#apiKey !== undefined && this.#apiKey.length > 0) {
+        headers.Authorization = `Bearer ${this.#apiKey}`;
+      }
+    }
+
+    const response = await this.#fetchFn(url, {
+      method: "POST",
+      headers,
+      body: new Uint8Array(options.zipBytes),
+    });
+    if (!response.ok) {
+      throw await this.#parseErrorResponse(response);
+    }
+    return (await response.json()) as BackupImportResponse;
   }
 }

@@ -1,3 +1,5 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import {
   type Artifact,
   type ArtifactDetailResponse,
@@ -6,6 +8,8 @@ import {
   artifactMimeTypeSchema,
   artifactSortFieldSchema,
   type BoardCard,
+  backupConflictPolicySchema,
+  backupVersionModeSchema,
   boardCardIdSchema,
   boardColumnSchema,
   boardIdSchema,
@@ -1766,6 +1770,155 @@ export function registerArtiToolsAndResources(
           structuredContent: {
             ...result,
             studioUrl,
+          },
+        };
+      }),
+  );
+
+  // 25. export_workspace_backup
+  server.registerTool(
+    "export_workspace_backup",
+    {
+      title: MCP_TOOL_ANNOTATIONS.export_workspace_backup.title,
+      description:
+        "Export a full portable .zip backup of the active workspace (folders, artifacts, versions, files, boards, cards, and events). Optionally saves directly to a local file path in local mode.",
+      inputSchema: {
+        outputPath: z.string().min(1).optional(),
+        versions: backupVersionModeSchema.optional(),
+        includeDeleted: z.boolean().optional(),
+        includeBase64: z.boolean().optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.export_workspace_backup,
+    },
+    async (args) =>
+      runTool(async () => {
+        if (args.outputPath !== undefined && config.authMode !== "local") {
+          return validationErrorResult(
+            "The 'outputPath' option is only supported in local mode. Omit 'outputPath' to receive downloadUrl and archiveBase64.",
+          );
+        }
+
+        const versions = args.versions ?? "latest";
+        const exported = await apiClient.exportWorkspaceBackup({
+          versions,
+          ...(args.includeDeleted !== undefined ? { includeDeleted: args.includeDeleted } : {}),
+        });
+        const sizeBytes = exported.zipBytes.byteLength;
+
+        if (args.outputPath !== undefined) {
+          const resolvedPath = path.resolve(args.outputPath);
+          await mkdir(path.dirname(resolvedPath), { recursive: true });
+          await writeFile(resolvedPath, exported.zipBytes);
+          const shouldIncludeBase64 = args.includeBase64 === true;
+          const archiveBase64 = shouldIncludeBase64
+            ? Buffer.from(exported.zipBytes).toString("base64")
+            : undefined;
+
+          const text = [
+            `Exported workspace backup (${exported.filename}, ${sizeBytes} bytes, versions=${versions})`,
+            `Saved to: ${resolvedPath}`,
+            `Download URL: ${exported.downloadUrl}`,
+          ].join("\n");
+
+          return {
+            content: [{ type: "text", text }],
+            structuredContent: {
+              savedPath: resolvedPath,
+              filename: exported.filename,
+              sizeBytes,
+              versions,
+              downloadUrl: exported.downloadUrl,
+              ...(archiveBase64 !== undefined ? { archiveBase64 } : {}),
+            },
+          };
+        }
+
+        const shouldIncludeBase64 = args.includeBase64 !== false;
+        const archiveBase64 = shouldIncludeBase64
+          ? Buffer.from(exported.zipBytes).toString("base64")
+          : undefined;
+
+        const text = [
+          `Exported workspace backup (${exported.filename}, ${sizeBytes} bytes, versions=${versions})`,
+          `Download URL: ${exported.downloadUrl}`,
+          ...(archiveBase64 !== undefined
+            ? ["Archive included as base64 in structuredContent."]
+            : []),
+        ].join("\n");
+
+        return {
+          content: [{ type: "text", text }],
+          structuredContent: {
+            filename: exported.filename,
+            sizeBytes,
+            versions,
+            downloadUrl: exported.downloadUrl,
+            ...(archiveBase64 !== undefined ? { archiveBase64 } : {}),
+          },
+        };
+      }),
+  );
+
+  // 26. import_workspace_backup
+  server.registerTool(
+    "import_workspace_backup",
+    {
+      title: MCP_TOOL_ANNOTATIONS.import_workspace_backup.title,
+      description:
+        "Import a portable .zip workspace backup from a local file path (local mode only) or base64 archive into the active workspace or a remote target Arti API.",
+      inputSchema: {
+        filePath: z.string().min(1).optional(),
+        archiveBase64: z.string().min(1).optional(),
+        conflictPolicy: backupConflictPolicySchema.optional(),
+        targetApiUrl: z.string().url().optional(),
+        targetApiKey: z.string().min(1).optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.import_workspace_backup,
+    },
+    async (args) =>
+      runTool(async () => {
+        const hasFilePath = args.filePath !== undefined;
+        const hasArchiveBase64 = args.archiveBase64 !== undefined;
+        if (hasFilePath === hasArchiveBase64) {
+          return validationErrorResult("Provide exactly one of 'filePath' or 'archiveBase64'.");
+        }
+
+        if (args.filePath !== undefined && config.authMode !== "local") {
+          return validationErrorResult(
+            "Reading a local 'filePath' is only supported in local mode. Pass 'archiveBase64' instead.",
+          );
+        }
+
+        const zipBytes =
+          args.filePath !== undefined
+            ? new Uint8Array(await readFile(path.resolve(args.filePath)))
+            : new Uint8Array(Buffer.from(args.archiveBase64 ?? "", "base64"));
+
+        const imported = await apiClient.importWorkspaceBackup({
+          zipBytes,
+          ...(args.conflictPolicy !== undefined ? { conflictPolicy: args.conflictPolicy } : {}),
+          ...(args.targetApiUrl !== undefined ? { targetApiUrl: args.targetApiUrl } : {}),
+          ...(args.targetApiKey !== undefined ? { targetApiKey: args.targetApiKey } : {}),
+        });
+
+        const s = imported.summary;
+        const textLines = [
+          `Imported workspace backup from "${imported.sourceWorkspace.name}" (${imported.sourceWorkspace.id}) with conflictPolicy=${imported.conflictPolicy}`,
+          `Folders: +${s.foldersCreated} created, ${s.foldersMerged} merged, ${s.foldersSkipped} skipped`,
+          `Artifacts: +${s.artifactsCreated} created, ${s.artifactsMerged} merged, ${s.artifactsSkipped} skipped (${s.versionsCreated} versions, ${s.filesRestored} files)`,
+          `Boards: +${s.boardsCreated} created, ${s.boardsMerged} merged, ${s.boardsSkipped} skipped (${s.cardsCreated} cards created, ${s.cardsMerged} cards merged, ${s.eventsCreated} events)`,
+        ];
+        if (imported.warnings.length > 0) {
+          textLines.push(
+            `Warnings (${imported.warnings.length}):`,
+            ...imported.warnings.map((w) => `- ${w}`),
+          );
+        }
+
+        return {
+          content: [{ type: "text", text: textLines.join("\n") }],
+          structuredContent: {
+            ...imported,
           },
         };
       }),

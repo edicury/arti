@@ -26,6 +26,8 @@ export const MCP_TOOL_NAMES = [
   "request_input",
   "submit_for_review",
   "sync_board_from_spec",
+  "export_workspace_backup",
+  "import_workspace_backup",
 ] as const;
 
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];
@@ -207,6 +209,20 @@ export const MCP_TOOL_ANNOTATIONS: Readonly<Record<McpToolName, McpToolAnnotatio
     readOnlyHint: false,
     destructiveHint: false,
     idempotentHint: true,
+    openWorldHint: false,
+  },
+  export_workspace_backup: {
+    title: "Export Workspace Backup",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  import_workspace_backup: {
+    title: "Import Workspace Backup",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
     openWorldHint: false,
   },
 };
