@@ -27,6 +27,9 @@ const VIEWER_CSS = `:root {
   --danger-bg: #ffebe9;
   --danger-border: #ff8182;
   --danger-text: #82071e;
+  --warn-bg: #fff8c5;
+  --warn-border: #d4a72c;
+  --warn-text: #633c01;
   --badge-bg: #eef1f4;
   --badge-text: #24292f;
   --skeleton-a: #eaeef2;
@@ -49,6 +52,9 @@ const VIEWER_CSS = `:root {
   --danger-bg: #3b1219;
   --danger-border: #f85149;
   --danger-text: #ffb4b1;
+  --warn-bg: #342407;
+  --warn-border: #9e6a03;
+  --warn-text: #f2cc60;
   --badge-bg: #21262d;
   --badge-text: #c9d1d9;
   --skeleton-a: #21262d;
@@ -69,6 +75,9 @@ const VIEWER_CSS = `:root {
     --danger-bg: #3b1219;
     --danger-border: #f85149;
     --danger-text: #ffb4b1;
+    --warn-bg: #342407;
+    --warn-border: #9e6a03;
+    --warn-text: #f2cc60;
     --badge-bg: #21262d;
     --badge-text: #c9d1d9;
     --skeleton-a: #21262d;
@@ -174,6 +183,17 @@ body {
   transition: background-color 120ms ease, border-color 120ms ease;
 }
 
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.btn-primary:hover:not(:disabled) {
+  opacity: 0.92;
+  background: var(--accent);
+}
+
 .segmented .btn {
   border: 0;
   border-radius: 0;
@@ -238,6 +258,7 @@ body {
 }
 
 .preview-pane {
+  position: relative;
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
@@ -250,6 +271,68 @@ body {
   border: 0;
   background: #ffffff;
   display: block;
+}
+
+.preview-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px;
+  background: var(--bg);
+  color: var(--text);
+  text-align: center;
+  z-index: 2;
+}
+
+.spinner {
+  width: 22px;
+  height: 22px;
+  border: 2.5px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.status-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px 20px;
+  text-align: center;
+  min-height: 220px;
+}
+
+.status-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.status-message {
+  margin: 0;
+  max-width: 460px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.status-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
 }
 
 .skeleton {
@@ -349,6 +432,9 @@ body {
   .btn {
     transition: none;
   }
+  .spinner {
+    animation: none;
+  }
   .skeleton-bar {
     animation: none;
     background: var(--skeleton-a);
@@ -363,16 +449,21 @@ function buildViewerScript(configJson: string): string {
   var MIN_HEIGHT = 240;
   var MAX_HEIGHT = 800;
   var RESIZE_DEBOUNCE_MS = 80;
+  var READINESS_TIMEOUT_MS = 10000;
+  var BRIDGE_PROTOCOL = "arti.bridge.v1";
 
   var state = {
     mode: "preview",
-    loading: false,
+    renderState: "idle", // idle | loading | ready | expired | timeout | error | unsupported | security-error
+    statusTitle: null,
+    statusMessage: null,
     artifactId: null,
     versionId: null,
     versionNumber: null,
     title: "Artifact",
     mimeType: null,
     previewUrl: null,
+    previewExpiresAt: null,
     workbenchUrl: null,
     embedUrl: null,
     shareUrl: null,
@@ -381,7 +472,9 @@ function buildViewerScript(configJson: string): string {
     diagnostics: [],
     isError: false,
     errorText: null,
-    securityError: null
+    securityError: null,
+    refreshInFlight: false,
+    mintUnavailable: false
   };
 
   var elApp = document.getElementById("app");
@@ -400,7 +493,15 @@ function buildViewerScript(configJson: string): string {
   var elSkeleton = document.getElementById("loading-skeleton");
   var elSkeletonLabel = document.getElementById("skeleton-label");
   var elEmptyState = document.getElementById("empty-state");
+  var elStatusCard = document.getElementById("status-card");
+  var elStatusTitle = document.getElementById("status-title");
+  var elStatusMessage = document.getElementById("status-message");
+  var elStatusRetry = document.getElementById("btn-status-retry");
+  var elStatusOpenStudio = document.getElementById("btn-status-open-studio");
   var elPreviewPane = document.getElementById("preview-pane");
+  var elPreviewOverlay = document.getElementById("preview-overlay");
+  var elPreviewOverlayLabel = document.getElementById("preview-overlay-label");
+  var elPreviewFrameHost = document.getElementById("preview-frame-host");
   var elCodePane = document.getElementById("code-pane");
   var elFileTabs = document.getElementById("file-tabs");
   var elCodeContent = document.getElementById("code-content");
@@ -410,6 +511,8 @@ function buildViewerScript(configJson: string): string {
   var mountedIframe = null;
   var mountedPreviewUrl = null;
   var resizeTimer = null;
+  var readinessTimer = null;
+  var expiryTimer = null;
   var lastReportedWidth = 0;
   var lastReportedHeight = 0;
 
@@ -447,7 +550,69 @@ function buildViewerScript(configJson: string): string {
     }
   }
 
-  function isValidPreviewOriginUrl(candidate, allowedOrigin) {
+  function clearReadinessTimer() {
+    if (readinessTimer !== null) {
+      clearTimeout(readinessTimer);
+      readinessTimer = null;
+    }
+  }
+
+  function clearExpiryTimer() {
+    if (expiryTimer !== null) {
+      clearTimeout(expiryTimer);
+      expiryTimer = null;
+    }
+  }
+
+  function scheduleReadinessTimeout() {
+    clearReadinessTimer();
+    readinessTimer = setTimeout(function () {
+      readinessTimer = null;
+      if (state.renderState === "loading" && mountedIframe) {
+        state.renderState = "timeout";
+        state.statusTitle = "Inline preview timed out";
+        state.statusMessage =
+          "The preview did not become ready within 10 seconds. Inline rendering may be blocked by host CSP or network restrictions.";
+        render();
+      }
+    }, READINESS_TIMEOUT_MS);
+  }
+
+  function scheduleExpiryTimer(expiresAt) {
+    clearExpiryTimer();
+    if (typeof expiresAt !== "string" || !expiresAt) {
+      return;
+    }
+    var expiryMs = Date.parse(expiresAt);
+    if (!isFinite(expiryMs)) {
+      return;
+    }
+    var delayMs = expiryMs - Date.now();
+    if (delayMs <= 0) {
+      expirePreviewSession("Preview capability token has expired. Refresh to load a new session.");
+      return;
+    }
+    // Cap setTimeout delay to avoid 32-bit overflow (~24.8 days)
+    var safeDelay = Math.min(delayMs, 2147483647);
+    expiryTimer = setTimeout(function () {
+      expiryTimer = null;
+      expirePreviewSession("Preview capability token has expired. Refresh to load a new session.");
+    }, safeDelay);
+  }
+
+  function expirePreviewSession(message) {
+    clearReadinessTimer();
+    clearExpiryTimer();
+    state.previewUrl = null;
+    state.previewExpiresAt = null;
+    unmountPreviewIframe();
+    state.renderState = "expired";
+    state.statusTitle = "Preview session expired";
+    state.statusMessage = message || "Your short-lived preview session expired. Refresh to mint a new token.";
+    render();
+  }
+
+  function isValidPreviewOriginUrl(candidate, allowedOrigin, expectedArtifactId, expectedVersionNumber) {
     if (typeof candidate !== "string" || !candidate || typeof allowedOrigin !== "string" || !allowedOrigin) {
       return false;
     }
@@ -469,13 +634,25 @@ function buildViewerScript(configJson: string): string {
       if (!target.origin || target.origin === "null" || !allowed.origin || allowed.origin === "null") {
         return false;
       }
-      return target.origin === allowed.origin;
+      if (target.origin !== allowed.origin) {
+        return false;
+      }
+      var pathname = target.pathname;
+      if (/^\\/s\\/[A-Za-z0-9._-]+$/.test(pathname)) {
+        return true;
+      }
+      if (typeof expectedArtifactId === "string" && expectedArtifactId && typeof expectedVersionNumber === "number") {
+        var canonicalPath = "/p/" + encodeURIComponent(expectedArtifactId) + "/" + String(expectedVersionNumber);
+        return pathname === canonicalPath;
+      }
+      return /^\\/p\\/[^/]+\\/\\d+$/.test(pathname);
     } catch (_err) {
       return false;
     }
   }
 
   function unmountPreviewIframe() {
+    clearReadinessTimer();
     if (mountedIframe && mountedIframe.parentNode) {
       mountedIframe.parentNode.removeChild(mountedIframe);
     }
@@ -483,8 +660,8 @@ function buildViewerScript(configJson: string): string {
     mountedPreviewUrl = null;
   }
 
-  function mountPreviewIframe(url, title) {
-    if (mountedIframe && mountedPreviewUrl === url) {
+  function mountPreviewIframe(url, title, forceRemount) {
+    if (!forceRemount && mountedIframe && mountedPreviewUrl === url) {
       mountedIframe.title = title || "Artifact preview";
       return;
     }
@@ -495,20 +672,33 @@ function buildViewerScript(configJson: string): string {
     iframe.setAttribute("referrerpolicy", "no-referrer");
     iframe.title = title || "Artifact preview";
     iframe.src = url;
-    elPreviewPane.appendChild(iframe);
+    elPreviewFrameHost.appendChild(iframe);
     mountedIframe = iframe;
     mountedPreviewUrl = url;
+    scheduleReadinessTimeout();
   }
 
-  function getPrimaryUrl() {
-    return state.workbenchUrl || state.shareUrl || (state.securityError ? null : state.previewUrl);
+  // Always return a stable, non-secret URL for Copy Link and Open Fullscreen / Open in Studio.
+  // NEVER return state.previewUrl (which carries a scoped capability token).
+  function getStableUrl() {
+    return state.workbenchUrl || state.shareUrl || null;
+  }
+
+  function normalizeFilesMap(sc) {
+    if (sc && sc.contents && typeof sc.contents === "object" && !Array.isArray(sc.contents)) {
+      return sc.contents;
+    }
+    if (sc && sc.files && typeof sc.files === "object" && !Array.isArray(sc.files)) {
+      return sc.files;
+    }
+    return null;
   }
 
   function renderCodeView() {
     elFileTabs.textContent = "";
     var files = state.files;
     if (!files || typeof files !== "object") {
-      elCodeContent.textContent = "Source files were not included in this tool response. Click Refresh to fetch files.";
+      elCodeContent.textContent = "Source file contents were not included in this tool response. Open in Arti Studio to inspect full source.";
       return;
     }
     var fileNames = Object.keys(files);
@@ -537,7 +727,22 @@ function buildViewerScript(configJson: string): string {
     elCodeContent.textContent = String(files[state.selectedFile] || "");
   }
 
+  function canRefreshPreview() {
+    return Boolean(
+      state.artifactId &&
+      typeof state.versionNumber === "number" &&
+      !state.refreshInFlight
+    );
+  }
+
+  function openInStudio() {
+    var url = getStableUrl();
+    if (!url) return;
+    sendRequest("ui/open-link", { url: url });
+  }
+
   function render() {
+    elApp.setAttribute("data-render-state", state.renderState);
     elTitle.textContent = state.title || state.artifactId || "Artifact";
 
     if (typeof state.versionNumber === "number") {
@@ -550,10 +755,10 @@ function buildViewerScript(configJson: string): string {
       elVersion.classList.add("hidden");
     }
 
-    var primaryUrl = getPrimaryUrl();
-    elBtnCopy.disabled = !primaryUrl;
-    elBtnFullscreen.disabled = !primaryUrl;
-    elBtnRefresh.disabled = !state.artifactId;
+    var stableUrl = getStableUrl();
+    elBtnCopy.disabled = !stableUrl;
+    elBtnFullscreen.disabled = !stableUrl;
+    elBtnRefresh.disabled = !canRefreshPreview();
 
     elBtnPreview.setAttribute("aria-pressed", state.mode === "preview" ? "true" : "false");
     elBtnCode.setAttribute("aria-pressed", state.mode === "code" ? "true" : "false");
@@ -589,20 +794,11 @@ function buildViewerScript(configJson: string): string {
       elDiagBanner.classList.add("hidden");
     }
 
-    if (state.loading) {
-      elSkeleton.classList.remove("hidden");
-      elPreviewPane.classList.add("hidden");
-      elCodePane.classList.add("hidden");
-      elEmptyState.classList.add("hidden");
-      scheduleSizeUpdate();
-      return;
-    }
-
-    elSkeleton.classList.add("hidden");
-
     if (state.mode === "code") {
-      elPreviewPane.classList.add("hidden");
+      elSkeleton.classList.add("hidden");
       elEmptyState.classList.add("hidden");
+      elStatusCard.classList.add("hidden");
+      elPreviewPane.classList.add("hidden");
       elCodePane.classList.remove("hidden");
       renderCodeView();
       scheduleSizeUpdate();
@@ -611,29 +807,163 @@ function buildViewerScript(configJson: string): string {
 
     elCodePane.classList.add("hidden");
 
-    if (state.securityError) {
-      unmountPreviewIframe();
+    if (state.renderState === "idle") {
+      elSkeleton.classList.add("hidden");
+      elStatusCard.classList.add("hidden");
+      elPreviewPane.classList.add("hidden");
+      elEmptyState.classList.remove("hidden");
+      scheduleSizeUpdate();
+      return;
+    }
+
+    if (state.renderState === "loading" && !state.previewUrl) {
+      elSkeleton.classList.remove("hidden");
+      elStatusCard.classList.add("hidden");
       elPreviewPane.classList.add("hidden");
       elEmptyState.classList.add("hidden");
       scheduleSizeUpdate();
       return;
     }
 
-    if (state.previewUrl) {
-      mountPreviewIframe(state.previewUrl, state.title);
-      elPreviewPane.classList.remove("hidden");
-      elEmptyState.classList.add("hidden");
-    } else {
+    elSkeleton.classList.add("hidden");
+    elEmptyState.classList.add("hidden");
+
+    if (state.renderState === "security-error") {
       unmountPreviewIframe();
       elPreviewPane.classList.add("hidden");
-      if (!state.isError && !hasDiagnostics) {
-        elEmptyState.classList.remove("hidden");
+      elStatusTitle.textContent = "Blocked untrusted preview URL";
+      elStatusMessage.textContent = state.securityError || "The preview URL did not match the trusted preview origin or artifact version.";
+      elStatusRetry.classList.add("hidden");
+      if (stableUrl) {
+        elStatusOpenStudio.classList.remove("hidden");
       } else {
-        elEmptyState.classList.add("hidden");
+        elStatusOpenStudio.classList.add("hidden");
       }
+      elStatusCard.setAttribute("data-state", "security-error");
+      elStatusCard.classList.remove("hidden");
+      scheduleSizeUpdate();
+      return;
+    }
+
+    if (
+      state.renderState === "expired" ||
+      state.renderState === "timeout" ||
+      state.renderState === "error" ||
+      state.renderState === "unsupported"
+    ) {
+      if (state.renderState !== "timeout" && state.renderState !== "error") {
+        unmountPreviewIframe();
+      }
+      elPreviewPane.classList.add("hidden");
+      elStatusTitle.textContent = state.statusTitle || "Inline preview unavailable";
+      elStatusMessage.textContent = state.statusMessage || "Open this artifact in Arti Studio to view the live render.";
+      var showRetry =
+        Boolean(state.artifactId && typeof state.versionNumber === "number") &&
+        !(state.renderState === "unsupported" && state.mintUnavailable);
+      if (showRetry) {
+        elStatusRetry.classList.remove("hidden");
+        elStatusRetry.disabled = state.refreshInFlight;
+        elStatusRetry.textContent = state.refreshInFlight
+          ? "Refreshing..."
+          : state.renderState === "expired"
+            ? "Refresh Preview"
+            : "Retry Preview";
+      } else {
+        elStatusRetry.classList.add("hidden");
+      }
+      if (stableUrl) {
+        elStatusOpenStudio.classList.remove("hidden");
+      } else {
+        elStatusOpenStudio.classList.add("hidden");
+      }
+      elStatusCard.setAttribute("data-state", state.renderState);
+      elStatusCard.classList.remove("hidden");
+      scheduleSizeUpdate();
+      return;
+    }
+
+    // loading (with mounted iframe) or ready
+    elStatusCard.classList.add("hidden");
+    if (state.previewUrl) {
+      elPreviewPane.classList.remove("hidden");
+      if (state.renderState === "ready") {
+        elPreviewOverlay.classList.add("hidden");
+      } else {
+        elPreviewOverlayLabel.textContent = "Loading artifact preview...";
+        elPreviewOverlay.classList.remove("hidden");
+      }
+    } else {
+      elPreviewPane.classList.add("hidden");
     }
 
     scheduleSizeUpdate();
+  }
+
+  function applyPreviewMeta(previewMeta, forceRemount) {
+    if (!previewMeta || typeof previewMeta !== "object") {
+      clearExpiryTimer();
+      state.previewUrl = null;
+      state.previewExpiresAt = null;
+      unmountPreviewIframe();
+      if (!state.isError) {
+        state.renderState = "unsupported";
+        state.statusTitle = "Inline preview unavailable";
+        state.statusMessage =
+          "This host did not deliver scoped preview metadata. Open the artifact in Arti Studio to view it.";
+      }
+      return;
+    }
+
+    if (typeof previewMeta.artifactId === "string" && previewMeta.artifactId) {
+      state.artifactId = previewMeta.artifactId;
+    }
+    if (typeof previewMeta.versionNumber === "number") {
+      state.versionNumber = previewMeta.versionNumber;
+    }
+
+    var expectedOrigin = CONFIG.previewOrigin;
+    if (typeof previewMeta.previewOrigin === "string" && previewMeta.previewOrigin && previewMeta.previewOrigin !== expectedOrigin) {
+      clearExpiryTimer();
+      state.previewUrl = null;
+      state.previewExpiresAt = null;
+      unmountPreviewIframe();
+      state.securityError =
+        "Security error: preview metadata origin (" +
+        previewMeta.previewOrigin +
+        ") does not match allowed preview origin (" +
+        expectedOrigin +
+        ").";
+      state.renderState = "security-error";
+      return;
+    }
+
+    var candidateUrl = previewMeta.previewUrl;
+    if (
+      !isValidPreviewOriginUrl(
+        candidateUrl,
+        expectedOrigin,
+        state.artifactId,
+        state.versionNumber
+      )
+    ) {
+      clearExpiryTimer();
+      state.previewUrl = null;
+      state.previewExpiresAt = null;
+      unmountPreviewIframe();
+      state.securityError =
+        "Security error: refused to load preview URL because its origin, scheme, or artifact/version path failed validation.";
+      state.renderState = "security-error";
+      return;
+    }
+
+    state.securityError = null;
+    state.previewUrl = candidateUrl;
+    state.previewExpiresAt = typeof previewMeta.expiresAt === "string" ? previewMeta.expiresAt : null;
+    state.renderState = "loading";
+    state.statusTitle = null;
+    state.statusMessage = null;
+    scheduleExpiryTimer(state.previewExpiresAt);
+    mountPreviewIframe(candidateUrl, state.title, Boolean(forceRemount));
   }
 
   function handleToolInput(params) {
@@ -641,12 +971,17 @@ function buildViewerScript(configJson: string): string {
     if (typeof args.title === "string" && args.title.trim()) {
       state.title = args.title.trim();
     }
-    state.loading = true;
+    clearReadinessTimer();
+    clearExpiryTimer();
+    unmountPreviewIframe();
+    state.previewUrl = null;
+    state.previewExpiresAt = null;
+    state.renderState = "loading";
     state.securityError = null;
     state.isError = false;
     state.errorText = null;
     state.diagnostics = [];
-    elSkeletonLabel.textContent = "Compiling artifact preview...";
+    elSkeletonLabel.textContent = "Preparing artifact preview...";
     render();
   }
 
@@ -663,8 +998,7 @@ function buildViewerScript(configJson: string): string {
     return null;
   }
 
-  function handleToolResult(result) {
-    state.loading = false;
+  function handleToolResult(result, forceRemount) {
     state.securityError = null;
     state.isError = Boolean(result && result.isError);
     state.errorText = state.isError ? extractTextError(result) : null;
@@ -674,39 +1008,131 @@ function buildViewerScript(configJson: string): string {
       : null;
 
     if (sc) {
-      if (typeof sc.artifactId === "string") state.artifactId = sc.artifactId;
-      if (typeof sc.versionId === "string") state.versionId = sc.versionId;
-      if (typeof sc.versionNumber === "number") state.versionNumber = sc.versionNumber;
-      if (typeof sc.title === "string" && sc.title.trim()) state.title = sc.title.trim();
-      if (typeof sc.mimeType === "string") state.mimeType = sc.mimeType;
+      var nestedArtifact = sc.artifact && typeof sc.artifact === "object" ? sc.artifact : null;
+      var nestedVersion = sc.version && typeof sc.version === "object" ? sc.version : null;
+
+      if (typeof sc.artifactId === "string") {
+        state.artifactId = sc.artifactId;
+      } else if (nestedArtifact && typeof nestedArtifact.id === "string") {
+        state.artifactId = nestedArtifact.id;
+      }
+
+      if (typeof sc.versionId === "string") {
+        state.versionId = sc.versionId;
+      } else if (nestedVersion && typeof nestedVersion.id === "string") {
+        state.versionId = nestedVersion.id;
+      }
+
+      if (typeof sc.versionNumber === "number") {
+        state.versionNumber = sc.versionNumber;
+      } else if (nestedVersion && typeof nestedVersion.versionNumber === "number") {
+        state.versionNumber = nestedVersion.versionNumber;
+      } else if (nestedArtifact && typeof nestedArtifact.latestVersionNumber === "number") {
+        state.versionNumber = nestedArtifact.latestVersionNumber;
+      }
+
+      if (typeof sc.title === "string" && sc.title.trim()) {
+        state.title = sc.title.trim();
+      } else if (nestedArtifact && typeof nestedArtifact.title === "string" && nestedArtifact.title.trim()) {
+        state.title = nestedArtifact.title.trim();
+      }
+
+      if (typeof sc.mimeType === "string") {
+        state.mimeType = sc.mimeType;
+      } else if (nestedArtifact && typeof nestedArtifact.mimeType === "string") {
+        state.mimeType = nestedArtifact.mimeType;
+      }
+
       if (typeof sc.workbenchUrl === "string") state.workbenchUrl = sc.workbenchUrl;
       if (typeof sc.embedUrl === "string") state.embedUrl = sc.embedUrl;
       if (typeof sc.shareUrl === "string") state.shareUrl = sc.shareUrl;
-      if (sc.files && typeof sc.files === "object") {
-        state.files = sc.files;
+
+      var normalizedFiles = normalizeFilesMap(sc);
+      if (normalizedFiles) {
+        state.files = normalizedFiles;
       }
       state.diagnostics = Array.isArray(sc.diagnostics) ? sc.diagnostics : [];
-
-      if (typeof sc.previewUrl === "string" && sc.previewUrl.length > 0) {
-        if (isValidPreviewOriginUrl(sc.previewUrl, CONFIG.previewOrigin)) {
-          state.previewUrl = sc.previewUrl;
-        } else {
-          state.previewUrl = null;
-          unmountPreviewIframe();
-          state.securityError =
-            "Security error: refused to load preview URL because its origin does not match allowed preview origin (" +
-            CONFIG.previewOrigin +
-            ").";
-        }
-      } else {
-        state.previewUrl = null;
-      }
     } else {
       state.diagnostics = [];
-      state.previewUrl = null;
     }
 
+    if (state.isError) {
+      clearReadinessTimer();
+      clearExpiryTimer();
+      state.previewUrl = null;
+      state.previewExpiresAt = null;
+      unmountPreviewIframe();
+      state.renderState = "error";
+      state.statusTitle = "Artifact tool error";
+      state.statusMessage = state.errorText || "The artifact tool returned an error.";
+      render();
+      return;
+    }
+
+    var meta = result && typeof result._meta === "object" && result._meta ? result._meta : null;
+    var previewMeta = meta && typeof meta.artiPreview === "object" && meta.artiPreview ? meta.artiPreview : null;
+    applyPreviewMeta(previewMeta, forceRemount);
     render();
+  }
+
+  function refreshPreviewToken() {
+    if (!canRefreshPreview()) {
+      return;
+    }
+    state.refreshInFlight = true;
+    state.renderState = "loading";
+    state.securityError = null;
+    elSkeletonLabel.textContent = "Refreshing preview token...";
+    render();
+
+    sendRequest(
+      "tools/call",
+      {
+        name: "mint_preview_token",
+        arguments: {
+          artifactId: state.artifactId,
+          version: state.versionNumber
+        }
+      },
+      function (result) {
+        state.refreshInFlight = false;
+        if (result && result.isError) {
+          clearReadinessTimer();
+          clearExpiryTimer();
+          state.previewUrl = null;
+          state.previewExpiresAt = null;
+          unmountPreviewIframe();
+          state.renderState = "expired";
+          state.statusTitle = "Unable to refresh preview";
+          state.statusMessage = extractTextError(result) || "Preview authorization failed. Open in Arti Studio to continue.";
+          render();
+          return;
+        }
+        handleToolResult(result, true);
+      },
+      function (err) {
+        state.refreshInFlight = false;
+        clearReadinessTimer();
+        clearExpiryTimer();
+        state.previewUrl = null;
+        state.previewExpiresAt = null;
+        unmountPreviewIframe();
+        var errMsg = err && typeof err.message === "string" ? err.message : "";
+        if (/not found|unsupported|method not found/i.test(errMsg)) {
+          state.mintUnavailable = true;
+          state.renderState = "unsupported";
+          state.statusTitle = "Inline preview unavailable";
+          state.statusMessage =
+            "This host does not support refreshing scoped preview tokens. Open the artifact in Arti Studio.";
+        } else {
+          state.renderState = "expired";
+          state.statusTitle = "Preview refresh failed";
+          state.statusMessage =
+            errMsg || "Could not mint a fresh preview token. Try again or open in Arti Studio.";
+        }
+        render();
+      }
+    );
   }
 
   function reportSizeNow() {
@@ -748,7 +1174,7 @@ function buildViewerScript(configJson: string): string {
   });
 
   elBtnCopy.addEventListener("click", function () {
-    var url = getPrimaryUrl();
+    var url = getStableUrl();
     if (!url) return;
     function markCopied() {
       elBtnCopy.textContent = "Copied";
@@ -778,35 +1204,68 @@ function buildViewerScript(configJson: string): string {
     }
   });
 
-  elBtnFullscreen.addEventListener("click", function () {
-    var url = getPrimaryUrl();
-    if (!url) return;
-    sendRequest("ui/open-link", { url: url });
-  });
-
-  elBtnRefresh.addEventListener("click", function () {
-    if (!state.artifactId) return;
-    elBtnRefresh.disabled = true;
-    sendRequest(
-      "ui/call-server-tool",
-      {
-        name: "get_artifact",
-        arguments: {
-          artifactId: state.artifactId,
-          includeFiles: true
-        }
-      },
-      function (result) {
-        elBtnRefresh.disabled = false;
-        handleToolResult(result);
-      },
-      function () {
-        elBtnRefresh.disabled = false;
-      }
-    );
-  });
+  elBtnFullscreen.addEventListener("click", openInStudio);
+  elStatusOpenStudio.addEventListener("click", openInStudio);
+  elBtnRefresh.addEventListener("click", refreshPreviewToken);
+  elStatusRetry.addEventListener("click", refreshPreviewToken);
 
   window.addEventListener("message", function (event) {
+    // 1. Messages from the mounted preview iframe (arti.bridge.v1 only)
+    if (mountedIframe && event.source === mountedIframe.contentWindow) {
+      if (event.origin !== CONFIG.previewOrigin && event.origin !== "null") {
+        return;
+      }
+      var bridgeData = event.data;
+      if (!bridgeData || typeof bridgeData !== "object" || bridgeData.protocol !== BRIDGE_PROTOCOL) {
+        return;
+      }
+      if (
+        typeof bridgeData.artifactId === "string" &&
+        state.artifactId &&
+        bridgeData.artifactId !== state.artifactId
+      ) {
+        return;
+      }
+      if (
+        typeof bridgeData.versionNumber === "number" &&
+        typeof state.versionNumber === "number" &&
+        bridgeData.versionNumber !== state.versionNumber
+      ) {
+        return;
+      }
+
+      if (bridgeData.type === "arti:ready") {
+        clearReadinessTimer();
+        state.renderState = "ready";
+        state.statusTitle = null;
+        state.statusMessage = null;
+        render();
+        return;
+      }
+
+      if (bridgeData.type === "arti:error") {
+        clearReadinessTimer();
+        state.renderState = "error";
+        state.statusTitle = "Preview runtime error";
+        state.statusMessage =
+          typeof bridgeData.message === "string" && bridgeData.message.trim()
+            ? bridgeData.message.trim()
+            : "The artifact encountered a runtime error while rendering.";
+        render();
+        return;
+      }
+
+      if (bridgeData.type === "arti:resize") {
+        scheduleSizeUpdate();
+      }
+      return;
+    }
+
+    // 2. JSON-RPC messages from the MCP Apps host parent window ONLY
+    if (!window.parent || window.parent === window || event.source !== window.parent) {
+      return;
+    }
+
     var data = event && event.data;
     if (!data || typeof data !== "object" || data.jsonrpc !== "2.0") {
       return;
@@ -840,7 +1299,7 @@ function buildViewerScript(configJson: string): string {
     }
 
     if (data.method === "ui/notifications/tool-result") {
-      handleToolResult(data.params || {});
+      handleToolResult(data.params || {}, false);
     }
   });
 
@@ -856,7 +1315,7 @@ function buildViewerScript(configJson: string): string {
   sendRequest(
     "ui/initialize",
     {
-      appInfo: { name: "arti-viewer", version: "0.1.0" },
+      appInfo: { name: "arti-viewer", version: "0.2.0" },
       appCapabilities: {},
       protocolVersion: "2025-11-21"
     },
@@ -897,7 +1356,7 @@ export function buildMcpAppViewerHtml(opts: McpAppViewerHtmlOptions): string {
   <style>${VIEWER_CSS}</style>
 </head>
 <body>
-  <div id="app" role="application" aria-label="Arti Artifact Viewer">
+  <div id="app" role="application" aria-label="Arti Artifact Viewer" data-render-state="idle">
     <header class="toolbar">
       <div class="toolbar-left">
         <h1 id="artifact-title" class="title">Artifact</h1>
@@ -926,7 +1385,7 @@ export function buildMcpAppViewerHtml(opts: McpAppViewerHtmlOptions): string {
 
     <main class="stage">
       <div id="loading-skeleton" class="skeleton hidden" role="status" aria-live="polite">
-        <div id="skeleton-label" class="skeleton-label">Compiling artifact preview...</div>
+        <div id="skeleton-label" class="skeleton-label">Preparing artifact preview...</div>
         <div class="skeleton-bar short"></div>
         <div class="skeleton-bar tall"></div>
       </div>
@@ -935,7 +1394,22 @@ export function buildMcpAppViewerHtml(opts: McpAppViewerHtmlOptions): string {
         Waiting for artifact result...
       </div>
 
-      <section id="preview-pane" class="preview-pane hidden" aria-label="Artifact Preview"></section>
+      <section id="status-card" class="status-card hidden" role="status" aria-live="polite">
+        <h2 id="status-title" class="status-title"></h2>
+        <p id="status-message" class="status-message"></p>
+        <div class="status-actions">
+          <button id="btn-status-retry" type="button" class="btn btn-primary hidden">Retry Preview</button>
+          <button id="btn-status-open-studio" type="button" class="btn hidden">Open in Arti Studio</button>
+        </div>
+      </section>
+
+      <section id="preview-pane" class="preview-pane hidden" aria-label="Artifact Preview">
+        <div id="preview-overlay" class="preview-overlay hidden" role="status" aria-live="polite">
+          <div class="spinner" aria-hidden="true"></div>
+          <div id="preview-overlay-label" class="skeleton-label">Loading artifact preview...</div>
+        </div>
+        <div id="preview-frame-host"></div>
+      </section>
 
       <section id="code-pane" class="code-pane hidden" aria-label="Artifact Source Code">
         <div id="file-tabs" class="file-tabs" role="tablist" aria-label="Artifact files"></div>

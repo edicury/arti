@@ -1,9 +1,13 @@
 import { SHADCN_THEME_CSS } from "@arti/compiler";
 import { ARTIFACT_MIME_TYPES, type ArtifactMimeType } from "@arti/shared";
 import { SignJWT } from "jose";
-import { describe, expect, it } from "vitest";
-import { createPreviewApp } from "./app.js";
-import { parsePreviewConfig } from "./config.js";
+import { describe, expect, it, vi } from "vitest";
+import { createPreviewApp, redactPreviewTokenFromText } from "./app.js";
+import {
+  buildPrivateFrameAncestors,
+  parsePreviewConfig,
+  validatePreviewFrameAncestorOrigin,
+} from "./config.js";
 import { buildCspHeader, generateNonce } from "./csp.js";
 import type { PreviewArtifactPayload, PreviewAssetPayload, PreviewFetcher } from "./fetcher.js";
 import { RENDERER_REGISTRY } from "./renderers/registry.js";
@@ -1008,8 +1012,270 @@ describe("apps/preview", () => {
         expect(res.status).toBe(200);
         const html = await res.text();
         expect(html).toContain("arti.bridge.v1");
+        expect(html).toContain("arti:ready");
+        expect(html).toContain("arti:error");
+        expect(html).not.toContain(token);
         expect(html).not.toContain("is not enabled in the core preview runtime");
+        const csp = res.headers.get("content-security-policy");
+        expect(csp).toContain("connect-src 'none'");
+        expect(res.headers.get("cache-control")).toBe("no-store");
+        expect(res.headers.get("referrer-policy")).toBe("no-referrer");
       }
+    });
+  });
+
+  describe("PREVIEW_FRAME_ANCESTORS allowlist and private preview hardening", () => {
+    const privatePayload: PreviewArtifactPayload = {
+      artifactId: "art_priv_1",
+      versionNumber: 1,
+      title: "Private MCP Artifact",
+      mimeType: "text/markdown",
+      entrypoint: "README.md",
+      content: "# Private Preview",
+    };
+
+    const sharePayload: PreviewArtifactPayload = {
+      artifactId: "art_pub_1",
+      versionNumber: 1,
+      title: "Public Share",
+      mimeType: "text/html",
+      entrypoint: "index.html",
+      content: "<p>Public</p>",
+    };
+
+    it("parses comma and whitespace-separated explicit origins and deduplicates with webOrigin", () => {
+      const cfg = parsePreviewConfig({
+        PREVIEW_PORT: "4001",
+        API_ORIGIN: "http://localhost:4000",
+        WEB_ORIGIN: "http://localhost:5173/",
+        JWT_SECRET: TEST_SECRET,
+        PREVIEW_FRAME_ANCESTORS:
+          "https://chatgpt.com, https://example.oaiusercontent.com  http://localhost:5173 https://CHATGPT.COM",
+      });
+
+      expect(cfg.previewFrameAncestors).toEqual([
+        "https://chatgpt.com",
+        "https://example.oaiusercontent.com",
+        "http://localhost:5173",
+      ]);
+
+      expect(buildPrivateFrameAncestors(cfg)).toEqual([
+        "http://localhost:5173",
+        "https://chatgpt.com",
+        "https://example.oaiusercontent.com",
+      ]);
+    });
+
+    it("rejects wildcards and invalid origins in PREVIEW_FRAME_ANCESTORS", () => {
+      const invalidInputs = [
+        "*",
+        "https://*.oaiusercontent.com",
+        "https://example.com/*",
+        "https://chatgpt.com/path",
+        "https://chatgpt.com/",
+        "https://chatgpt.com?foo=bar",
+        "https://chatgpt.com#section",
+        "https://user:pass@chatgpt.com",
+        "ftp://chatgpt.com",
+        "javascript:alert(1)",
+        "'self'",
+        "not-a-valid-url",
+        "https://chatgpt.com, *",
+        "https://chatgpt.com https://*.example.com",
+      ];
+
+      for (const invalid of invalidInputs) {
+        expect(() =>
+          parsePreviewConfig({
+            PREVIEW_PORT: "4001",
+            API_ORIGIN: "http://localhost:4000",
+            WEB_ORIGIN: TEST_WEB_ORIGIN,
+            JWT_SECRET: TEST_SECRET,
+            PREVIEW_FRAME_ANCESTORS: invalid,
+          }),
+        ).toThrow();
+      }
+
+      expect(() => validatePreviewFrameAncestorOrigin("https://*.example.com")).toThrow(
+        /wildcard/i,
+      );
+    });
+
+    it("applies exact frame-ancestors, no-store, no-referrer, and connect-src 'none' on 200 and 400/401/403/404/500 responses", async () => {
+      const cfg = parsePreviewConfig({
+        PREVIEW_PORT: "4001",
+        API_ORIGIN: "http://localhost:4000",
+        WEB_ORIGIN: TEST_WEB_ORIGIN,
+        JWT_SECRET: TEST_SECRET,
+        PREVIEW_FRAME_ANCESTORS: "https://chatgpt.com,https://example.oaiusercontent.com",
+        EMBED_FRAME_ANCESTORS: "https://embed-only.example.com",
+      });
+
+      const expectedFrameAncestors = `frame-ancestors ${TEST_WEB_ORIGIN} https://chatgpt.com https://example.oaiusercontent.com`;
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      try {
+        const baseFetcher = createMockFetcher({
+          artifacts: new Map([["art_priv_1:1", privatePayload]]),
+          shares: new Map([["pub-share", sharePayload]]),
+        });
+        const throwingFetcher: PreviewFetcher = {
+          ...baseFetcher,
+          async fetchByToken(params) {
+            if (params.artifactId === "art_boom") {
+              throw new Error(
+                `Upstream crash for https://preview.local/p/art_boom/1?token=${params.token}`,
+              );
+            }
+            return baseFetcher.fetchByToken(params);
+          },
+        };
+
+        const app = createPreviewApp({ config: cfg, fetcher: throwingFetcher });
+
+        const validToken = await mintPreviewToken({ artifactId: "art_priv_1", versionNumber: 1 });
+        const missingArtifactToken = await mintPreviewToken({
+          artifactId: "art_missing",
+          versionNumber: 1,
+        });
+        const boomToken = await mintPreviewToken({ artifactId: "art_boom", versionNumber: 1 });
+
+        const responses: Array<{ label: string; res: Response; expectedStatus: number }> = [
+          {
+            label: "200 success",
+            res: await app.request(`/p/art_priv_1/1?token=${encodeURIComponent(validToken)}`, {
+              headers: {
+                Origin: "https://evil.example.com",
+                Referer: "https://evil.example.com/page",
+              },
+            }),
+            expectedStatus: 200,
+          },
+          {
+            label: "400 invalid version",
+            res: await app.request(
+              `/p/art_priv_1/not-a-number?token=${encodeURIComponent(validToken)}`,
+            ),
+            expectedStatus: 400,
+          },
+          {
+            label: "401 missing token",
+            res: await app.request("/p/art_priv_1/1"),
+            expectedStatus: 401,
+          },
+          {
+            label: "401 invalid token",
+            res: await app.request("/p/art_priv_1/1?token=bad-token"),
+            expectedStatus: 401,
+          },
+          {
+            label: "403 mismatched version",
+            res: await app.request(`/p/art_priv_1/2?token=${encodeURIComponent(validToken)}`),
+            expectedStatus: 403,
+          },
+          {
+            label: "404 not found",
+            res: await app.request(
+              `/p/art_missing/1?token=${encodeURIComponent(missingArtifactToken)}`,
+            ),
+            expectedStatus: 404,
+          },
+          {
+            label: "500 unexpected error",
+            res: await app.request(`/p/art_boom/1?token=${encodeURIComponent(boomToken)}`),
+            expectedStatus: 500,
+          },
+        ];
+
+        for (const { label, res, expectedStatus } of responses) {
+          expect(res.status, label).toBe(expectedStatus);
+          const csp = res.headers.get("content-security-policy");
+          expect(csp, `${label} CSP`).toContain(expectedFrameAncestors);
+          expect(csp, `${label} CSP no evil reflection`).not.toContain("https://evil.example.com");
+          expect(csp, `${label} CSP isolated from EMBED_FRAME_ANCESTORS`).not.toContain(
+            "https://embed-only.example.com",
+          );
+          expect(csp, `${label} CSP connect-src`).toContain("connect-src 'none'");
+          expect(res.headers.get("cache-control"), `${label} Cache-Control`).toBe("no-store");
+          expect(res.headers.get("referrer-policy"), `${label} Referrer-Policy`).toBe(
+            "no-referrer",
+          );
+          expect(res.headers.get("x-content-type-options"), `${label} nosniff`).toBe("nosniff");
+          expect(res.headers.get("cross-origin-resource-policy"), `${label} CORP`).toBe(
+            "cross-origin",
+          );
+          expect(res.headers.get("x-robots-tag"), `${label} robots`).toBe("noindex, nofollow");
+
+          const body = await res.text();
+          expect(body, `${label} bridge`).toContain("arti.bridge.v1");
+          expect(body, `${label} no token leak`).not.toContain(validToken);
+          expect(body, `${label} no boom token leak`).not.toContain(boomToken);
+          if (expectedStatus === 200) {
+            expect(body).toContain("https://chatgpt.com");
+            expect(body).toContain("https://example.oaiusercontent.com");
+          } else {
+            expect(body).toContain("emitError");
+          }
+        }
+
+        // Verify 500 error log redacted the ?token= credential
+        expect(errorSpy).toHaveBeenCalled();
+        const logged = errorSpy.mock.calls.map((args) => args.join(" ")).join("\n");
+        expect(logged).toContain("token=[REDACTED]");
+        expect(logged).not.toContain(boomToken);
+
+        // Verify EMBED_FRAME_ANCESTORS remains isolated to /embed/:slug and /s/:slug is unchanged
+        const embedRes = await app.request("/embed/pub-share");
+        expect(embedRes.status).toBe(200);
+        const embedCsp = embedRes.headers.get("content-security-policy");
+        expect(embedCsp).toContain("frame-ancestors https://embed-only.example.com");
+        expect(embedCsp).not.toContain("https://chatgpt.com");
+
+        const shareRes = await app.request("/s/pub-share");
+        expect(shareRes.status).toBe(200);
+        const shareCsp = shareRes.headers.get("content-security-policy");
+        expect(shareCsp).toContain("frame-ancestors *");
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+
+    it("defaults private frame-ancestors to webOrigin only when PREVIEW_FRAME_ANCESTORS is unset", async () => {
+      const cfg = parsePreviewConfig({
+        PREVIEW_PORT: "4001",
+        API_ORIGIN: "http://localhost:4000",
+        WEB_ORIGIN: TEST_WEB_ORIGIN,
+        JWT_SECRET: TEST_SECRET,
+        EMBED_FRAME_ANCESTORS: "*",
+      });
+
+      const app = createPreviewApp({
+        config: cfg,
+        fetcher: createMockFetcher({
+          artifacts: new Map([["art_priv_1:1", privatePayload]]),
+        }),
+      });
+
+      const token = await mintPreviewToken({ artifactId: "art_priv_1", versionNumber: 1 });
+      const res = await app.request(`/p/art_priv_1/1?token=${encodeURIComponent(token)}`);
+      expect(res.status).toBe(200);
+      const csp = res.headers.get("content-security-policy");
+      expect(csp).toContain(`frame-ancestors ${TEST_WEB_ORIGIN};`);
+      expect(csp).not.toContain("frame-ancestors *");
+    });
+
+    it("redacts ?token= and &token= query credentials from logged URLs and text", () => {
+      expect(
+        redactPreviewTokenFromText(
+          "GET https://preview.arti.local/p/art_1/2?token=eyJhbGciOiJIUzI1NiJ9.abc.def&theme=dark",
+        ),
+      ).toBe("GET https://preview.arti.local/p/art_1/2?token=[REDACTED]&theme=dark");
+
+      expect(
+        redactPreviewTokenFromText(
+          "https://preview.arti.local/p/art_1/2?theme=dark&token=secret123",
+        ),
+      ).toBe("https://preview.arti.local/p/art_1/2?theme=dark&token=[REDACTED]");
     });
   });
 });

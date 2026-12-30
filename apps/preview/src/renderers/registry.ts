@@ -19,6 +19,7 @@ export interface PreviewRenderInput {
   readonly treeHash?: string | undefined;
   readonly nonce: string;
   readonly targetOrigin: string;
+  readonly allowedOrigins?: readonly string[] | undefined;
   readonly assetBaseUrl: string;
   readonly initialTheme?: "light" | "dark" | undefined;
   readonly cdnBaseUrl?: string | undefined;
@@ -46,6 +47,7 @@ export const RENDERER_REGISTRY: Readonly<Record<ArtifactMimeType, PreviewRendere
       treeHash: input.treeHash,
       nonce: input.nonce,
       targetOrigin: input.targetOrigin,
+      allowedOrigins: input.allowedOrigins,
       initialTheme: input.initialTheme,
       cdnBaseUrl: input.cdnBaseUrl,
       cache: input.cache,
@@ -68,6 +70,7 @@ export const RENDERER_REGISTRY: Readonly<Record<ArtifactMimeType, PreviewRendere
       treeHash: input.treeHash,
       nonce: input.nonce,
       targetOrigin: input.targetOrigin,
+      allowedOrigins: input.allowedOrigins,
       initialTheme: input.initialTheme,
       cdnBaseUrl: input.cdnBaseUrl,
       cache: input.cache,

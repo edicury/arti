@@ -41,6 +41,93 @@ const envBoolean = (defaultValue: boolean) =>
 const envString = (defaultValue: string) =>
   z.preprocess(emptyToUndefined, z.string().min(1).default(defaultValue));
 
+export function validatePreviewFrameAncestorOrigin(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    throw new Error("PREVIEW_FRAME_ANCESTORS entries must be non-empty origins");
+  }
+  if (trimmed.includes("*")) {
+    throw new Error(
+      `Invalid PREVIEW_FRAME_ANCESTORS origin "${trimmed}": wildcards are not allowed for private previews`,
+    );
+  }
+  if (trimmed.includes("?") || trimmed.includes("#")) {
+    throw new Error(
+      `Invalid PREVIEW_FRAME_ANCESTORS origin "${trimmed}": query strings and fragments are not allowed`,
+    );
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(
+      `Invalid PREVIEW_FRAME_ANCESTORS origin "${trimmed}": must be a valid http(s) origin`,
+    );
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(
+      `Invalid PREVIEW_FRAME_ANCESTORS origin "${trimmed}": only http: and https: origins are allowed`,
+    );
+  }
+
+  if (parsed.origin === "null" || parsed.hostname.length === 0) {
+    throw new Error(`Invalid PREVIEW_FRAME_ANCESTORS origin "${trimmed}": must have a valid host`);
+  }
+
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    throw new Error(
+      `Invalid PREVIEW_FRAME_ANCESTORS origin "${trimmed}": credentials are not allowed`,
+    );
+  }
+
+  const afterScheme = trimmed.slice(parsed.protocol.length + 2);
+  if (parsed.pathname !== "/" || afterScheme.includes("/")) {
+    throw new Error(`Invalid PREVIEW_FRAME_ANCESTORS origin "${trimmed}": paths are not allowed`);
+  }
+
+  return parsed.origin;
+}
+
+const previewFrameAncestorsSchema = z.preprocess(
+  (value: unknown) => {
+    if (value === undefined || value === null) {
+      return [];
+    }
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (trimmed.length === 0) {
+        return [];
+      }
+      return trimmed.split(/[\s,]+/).filter((entry) => entry.length > 0);
+    }
+    return value;
+  },
+  z
+    .array(z.string())
+    .transform((entries, ctx) => {
+      const normalized: string[] = [];
+      const seen = new Set<string>();
+      for (const entry of entries) {
+        try {
+          const origin = validatePreviewFrameAncestorOrigin(entry);
+          if (!seen.has(origin)) {
+            seen.add(origin);
+            normalized.push(origin);
+          }
+        } catch (err) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: err instanceof Error ? err.message : `Invalid origin "${entry}"`,
+          });
+        }
+      }
+      return normalized;
+    })
+    .default([]),
+);
+
 export const previewConfigSchema = z.object({
   previewPort: envInt(4001, 65535),
   apiOrigin: envString("http://localhost:4000"),
@@ -48,9 +135,34 @@ export const previewConfigSchema = z.object({
   jwtSecret: envString("arti-dev-jwt-secret-change-in-production-32bytes"),
   allowPublicEmbeds: envBoolean(true),
   embedFrameAncestors: envString("*"),
+  previewFrameAncestors: previewFrameAncestorsSchema,
 });
 
 export type PreviewConfig = z.infer<typeof previewConfigSchema>;
+
+export function buildPrivateFrameAncestors(
+  config: Pick<PreviewConfig, "webOrigin" | "previewFrameAncestors">,
+): readonly string[] {
+  let normalizedWebOrigin = config.webOrigin.trim().replace(/\/+$/, "");
+  try {
+    const parsed = new URL(normalizedWebOrigin);
+    if (parsed.origin !== "null") {
+      normalizedWebOrigin = parsed.origin;
+    }
+  } catch {
+    // Keep trimmed fallback if webOrigin is non-standard in tests.
+  }
+
+  const seen = new Set<string>([normalizedWebOrigin]);
+  const result: string[] = [normalizedWebOrigin];
+  for (const origin of config.previewFrameAncestors) {
+    if (!seen.has(origin)) {
+      seen.add(origin);
+      result.push(origin);
+    }
+  }
+  return result;
+}
 
 const nonEmpty = (value: string | undefined): string | undefined => {
   if (value === undefined) {
@@ -80,5 +192,6 @@ export function parsePreviewConfig(env: NodeJS.ProcessEnv = process.env): Previe
     jwtSecret: env.JWT_SECRET,
     allowPublicEmbeds: env.ALLOW_PUBLIC_EMBEDS,
     embedFrameAncestors: env.EMBED_FRAME_ANCESTORS,
+    previewFrameAncestors: env.PREVIEW_FRAME_ANCESTORS,
   });
 }

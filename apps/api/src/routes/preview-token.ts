@@ -158,6 +158,7 @@ export function registerPreviewTokenRoutes(
     const previewOrigin = deps.config.previewOrigin.replace(/\/+$/, "");
     const previewUrl = `${previewOrigin}/p/${id}/${version.versionNumber}?token=${token}`;
 
+    c.header("Cache-Control", "no-store");
     return c.json(
       {
         token,

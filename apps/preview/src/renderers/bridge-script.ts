@@ -1,5 +1,6 @@
 export interface BridgeScriptOptions {
   readonly targetOrigin: string;
+  readonly allowedOrigins?: readonly string[] | undefined;
   readonly artifactId: string;
   readonly versionNumber: number;
 }
@@ -22,7 +23,12 @@ function serializeForInlineScript(value: unknown): string {
  * a nonce-protected `<script nonce="...">` tag in the sandboxed preview iframe.
  */
 export function buildBridgeScript(opts: BridgeScriptOptions): string {
+  const allowedOrigins =
+    opts.allowedOrigins !== undefined && opts.allowedOrigins.length > 0
+      ? Array.from(new Set(opts.allowedOrigins))
+      : [opts.targetOrigin];
   const targetOriginLiteral = serializeForInlineScript(opts.targetOrigin);
+  const allowedOriginsLiteral = serializeForInlineScript(allowedOrigins);
   const artifactIdLiteral = serializeForInlineScript(opts.artifactId);
   const versionNumberLiteral = serializeForInlineScript(opts.versionNumber);
 
@@ -35,6 +41,9 @@ export function buildBridgeScript(opts: BridgeScriptOptions): string {
 
   var PROTOCOL = "arti.bridge.v1";
   var TARGET_ORIGIN = ${targetOriginLiteral};
+  var ALLOWED_ORIGINS = ${allowedOriginsLiteral};
+  var ALLOW_ANY_ORIGIN = TARGET_ORIGIN === "*" || ALLOWED_ORIGINS.indexOf("*") !== -1;
+  var activeParentOrigin = !ALLOW_ANY_ORIGIN && ALLOWED_ORIGINS.length === 1 ? ALLOWED_ORIGINS[0] : null;
   var ARTIFACT_ID = ${artifactIdLiteral};
   var VERSION_NUMBER = ${versionNumberLiteral};
   var MAX_ARG_LENGTH = 4096;
@@ -50,10 +59,28 @@ export function buildBridgeScript(opts: BridgeScriptOptions): string {
     if (!window.parent || window.parent === window) {
       return;
     }
-    try {
-      window.parent.postMessage(payload, TARGET_ORIGIN);
-    } catch (_err) {
-      // Ignore cross-origin postMessage errors if parent is unreachable.
+    if (ALLOW_ANY_ORIGIN) {
+      try {
+        window.parent.postMessage(payload, "*");
+      } catch (_err) {
+        // Ignore cross-origin postMessage errors if parent is unreachable.
+      }
+      return;
+    }
+    if (activeParentOrigin !== null) {
+      try {
+        window.parent.postMessage(payload, activeParentOrigin);
+      } catch (_err) {
+        // Ignore cross-origin postMessage errors if parent is unreachable.
+      }
+      return;
+    }
+    for (var idx = 0; idx < ALLOWED_ORIGINS.length; idx++) {
+      try {
+        window.parent.postMessage(payload, ALLOWED_ORIGINS[idx]);
+      } catch (_err) {
+        // Ignore cross-origin postMessage errors if parent is unreachable.
+      }
     }
   }
 
@@ -314,8 +341,11 @@ export function buildBridgeScript(opts: BridgeScriptOptions): string {
 
   // Handle host -> iframe messages
   window.addEventListener("message", function (event) {
-    if (TARGET_ORIGIN !== "*" && event.origin !== TARGET_ORIGIN) {
+    if (!ALLOW_ANY_ORIGIN && ALLOWED_ORIGINS.indexOf(event.origin) === -1) {
       return;
+    }
+    if (!ALLOW_ANY_ORIGIN && typeof event.origin === "string" && event.origin.length > 0) {
+      activeParentOrigin = event.origin;
     }
     var data = event.data;
     if (!data || typeof data !== "object" || data.protocol !== PROTOCOL) {

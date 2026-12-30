@@ -10,6 +10,7 @@ export interface RenderDataInput {
   readonly content: string;
   readonly nonce: string;
   readonly targetOrigin: string;
+  readonly allowedOrigins?: readonly string[] | undefined;
   readonly initialTheme?: "light" | "dark" | undefined;
 }
 
@@ -279,6 +280,7 @@ function renderDataErrorOverlay(params: {
   const { input, badge, heading, message, dataAttr, line, column, snippet } = params;
   const bridge = buildBridgeScript({
     targetOrigin: input.targetOrigin,
+    allowedOrigins: input.allowedOrigins,
     artifactId: input.artifactId,
     versionNumber: input.versionNumber,
   });
@@ -336,6 +338,7 @@ export function renderCsvArtifact(input: RenderDataInput): string {
   const stats = inferCsvColumnStats(parsed.rows, parsed.headers);
   const bridge = buildBridgeScript({
     targetOrigin: input.targetOrigin,
+    allowedOrigins: input.allowedOrigins,
     artifactId: input.artifactId,
     versionNumber: input.versionNumber,
   });
@@ -848,6 +851,7 @@ export function renderJsonArtifact(input: RenderDataInput): string {
 
   const bridge = buildBridgeScript({
     targetOrigin: input.targetOrigin,
+    allowedOrigins: input.allowedOrigins,
     artifactId: input.artifactId,
     versionNumber: input.versionNumber,
   });
@@ -1330,6 +1334,7 @@ export function renderVegaLiteArtifact(input: RenderDataInput): string {
 
   const bridge = buildBridgeScript({
     targetOrigin: input.targetOrigin,
+    allowedOrigins: input.allowedOrigins,
     artifactId: input.artifactId,
     versionNumber: input.versionNumber,
   });

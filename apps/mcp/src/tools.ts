@@ -44,9 +44,17 @@ import { buildMcpAppViewerHtml } from "./ui/viewer-html.js";
 
 export const RUNTIME_CAPABILITIES_URI = "arti://runtime/capabilities" as const;
 
-export const ARTI_TOOL_NAMES = MCP_TOOL_NAMES;
+export const ARTI_TOOL_NAMES = [...MCP_TOOL_NAMES, "mint_preview_token"] as const;
 
 export type ArtiToolName = (typeof ARTI_TOOL_NAMES)[number];
+
+export interface ArtiPreviewMeta {
+  readonly previewUrl: string;
+  readonly expiresAt: string;
+  readonly artifactId: string;
+  readonly versionNumber: number;
+  readonly previewOrigin: string;
+}
 
 export interface RegisterArtiToolsDeps {
   readonly apiClient: McpApiClient;
@@ -70,6 +78,7 @@ interface ToolResult {
   [key: string]: unknown;
   content: ToolContentBlock[];
   structuredContent?: Record<string, unknown>;
+  _meta?: Record<string, unknown>;
   isError?: boolean;
 }
 
@@ -78,8 +87,43 @@ function buildWorkbenchUrl(config: McpConfig, artifactId: string, versionNumber?
   return versionNumber !== undefined ? `${base}?v=${versionNumber}` : base;
 }
 
-function buildPreviewUrl(config: McpConfig, artifactId: string, versionNumber: number): string {
-  return `${config.previewOrigin}/p/${encodeURIComponent(artifactId)}/v/${versionNumber}`;
+function resolvePreviewOrigin(config: McpConfig): string {
+  return new URL(config.previewOrigin).origin;
+}
+
+async function tryBuildPreviewMeta(
+  apiClient: McpApiClient,
+  config: McpConfig,
+  artifactId: string,
+  version?: number | string,
+): Promise<{ readonly artiPreview: ArtiPreviewMeta } | undefined> {
+  try {
+    const minted = await apiClient.mintPreviewToken(artifactId, version);
+    if (typeof minted.previewUrl !== "string" || minted.previewUrl.length === 0) {
+      return undefined;
+    }
+    const resolvedVersionNumber =
+      typeof minted.versionNumber === "number"
+        ? minted.versionNumber
+        : typeof version === "number"
+          ? version
+          : undefined;
+    if (resolvedVersionNumber === undefined) {
+      return undefined;
+    }
+    return {
+      artiPreview: {
+        previewUrl: minted.previewUrl,
+        expiresAt: minted.expiresAt,
+        artifactId: minted.artifactId || artifactId,
+        versionNumber: resolvedVersionNumber,
+        previewOrigin: resolvePreviewOrigin(config),
+      },
+    };
+  } catch {
+    // Graceful degradation: never fail the tool call or leak credentials if preview token minting fails.
+    return undefined;
+  }
 }
 
 function buildBoardUrl(config: McpConfig, boardId: string): string {
@@ -283,7 +327,8 @@ export function registerArtiToolsAndResources(
           created.artifact.id,
           created.latestVersion.versionNumber,
         );
-        const previewUrl = buildPreviewUrl(
+        const previewMeta = await tryBuildPreviewMeta(
+          apiClient,
           config,
           created.artifact.id,
           created.latestVersion.versionNumber,
@@ -305,7 +350,6 @@ export function registerArtiToolsAndResources(
           `MIME type: ${created.artifact.mimeType}`,
           `Version: v${created.latestVersion.versionNumber} (${created.latestVersion.id})`,
           `Workbench: ${workbenchUrl}`,
-          `Preview: ${previewUrl}`,
         ];
         if (layoutWarnings.length > 0) {
           textLines.push(
@@ -324,14 +368,16 @@ export function registerArtiToolsAndResources(
             artifactId: created.artifact.id,
             versionId: created.latestVersion.id,
             versionNumber: created.latestVersion.versionNumber,
+            title: created.artifact.title,
+            mimeType: created.artifact.mimeType,
             artifact: created.artifact,
             version: created.latestVersion,
             files: created.files ?? [],
             workbenchUrl,
             studioUrl: workbenchUrl,
-            previewUrl,
             ...(layoutWarnings.length > 0 ? { warnings: layoutWarnings } : {}),
           },
+          ...(previewMeta !== undefined ? { _meta: previewMeta } : {}),
         };
       }),
   );
@@ -412,11 +458,15 @@ export function registerArtiToolsAndResources(
 
         const versionNumber =
           versionResult?.version.versionNumber ?? updatedArtifact?.latestVersionNumber;
-        const workbenchUrl = buildWorkbenchUrl(config, args.artifactId, versionNumber);
-        const previewUrl =
-          versionNumber !== undefined
-            ? buildPreviewUrl(config, args.artifactId, versionNumber)
-            : undefined;
+        const previewMeta = await tryBuildPreviewMeta(
+          apiClient,
+          config,
+          args.artifactId,
+          versionNumber,
+        );
+        const resolvedVersionNumber = versionNumber ?? previewMeta?.artiPreview.versionNumber;
+        const versionId = versionResult?.version.id ?? updatedArtifact?.latestVersionId;
+        const workbenchUrl = buildWorkbenchUrl(config, args.artifactId, resolvedVersionNumber);
 
         const patchedFiles: Record<string, string> =
           args.files !== undefined
@@ -448,9 +498,6 @@ export function registerArtiToolsAndResources(
           );
         }
         summaryLines.push(`Workbench: ${workbenchUrl}`);
-        if (previewUrl !== undefined) {
-          summaryLines.push(`Preview: ${previewUrl}`);
-        }
         if (layoutWarnings.length > 0) {
           summaryLines.push(
             "",
@@ -465,7 +512,17 @@ export function registerArtiToolsAndResources(
           content: [{ type: "text", text: summaryLines.join("\n") }],
           structuredContent: {
             artifactId: args.artifactId,
-            ...(updatedArtifact !== undefined ? { artifact: updatedArtifact } : {}),
+            ...(versionId !== undefined ? { versionId } : {}),
+            ...(resolvedVersionNumber !== undefined
+              ? { versionNumber: resolvedVersionNumber }
+              : {}),
+            ...(updatedArtifact !== undefined
+              ? {
+                  title: updatedArtifact.title,
+                  mimeType: updatedArtifact.mimeType,
+                  artifact: updatedArtifact,
+                }
+              : {}),
             ...(versionResult !== undefined
               ? {
                   version: versionResult.version,
@@ -474,9 +531,9 @@ export function registerArtiToolsAndResources(
               : {}),
             workbenchUrl,
             studioUrl: workbenchUrl,
-            ...(previewUrl !== undefined ? { previewUrl } : {}),
             ...(layoutWarnings.length > 0 ? { warnings: layoutWarnings } : {}),
           },
+          ...(previewMeta !== undefined ? { _meta: previewMeta } : {}),
         };
       }),
   );
@@ -581,7 +638,12 @@ export function registerArtiToolsAndResources(
           detail.artifact.id,
           resolvedVersion.versionNumber,
         );
-        const previewUrl = buildPreviewUrl(
+        const shareUrl =
+          detail.artifact.visibility !== "private" && detail.artifact.slug !== null
+            ? `${config.webOrigin}/s/${encodeURIComponent(detail.artifact.slug)}`
+            : undefined;
+        const previewMeta = await tryBuildPreviewMeta(
+          apiClient,
           config,
           detail.artifact.id,
           resolvedVersion.versionNumber,
@@ -592,7 +654,7 @@ export function registerArtiToolsAndResources(
           `MIME type: ${detail.artifact.mimeType} | Visibility: ${detail.artifact.visibility}`,
           `Version: v${resolvedVersion.versionNumber} (${resolvedVersion.id}) | Files: ${files.length}`,
           `Workbench: ${workbenchUrl}`,
-          `Preview: ${previewUrl}`,
+          ...(shareUrl !== undefined ? [`Share URL: ${shareUrl}`] : []),
         ];
 
         if (contents !== undefined) {
@@ -612,14 +674,20 @@ export function registerArtiToolsAndResources(
         return {
           content: [{ type: "text", text }],
           structuredContent: {
+            artifactId: detail.artifact.id,
+            versionId: resolvedVersion.id,
+            versionNumber: resolvedVersion.versionNumber,
+            title: detail.artifact.title,
+            mimeType: detail.artifact.mimeType,
             artifact: detail.artifact,
             version: resolvedVersion,
             files,
             ...(contents !== undefined ? { contents } : {}),
             workbenchUrl,
             studioUrl: workbenchUrl,
-            previewUrl,
+            ...(shareUrl !== undefined ? { shareUrl } : {}),
           },
+          ...(previewMeta !== undefined ? { _meta: previewMeta } : {}),
         };
       }),
   );
@@ -721,26 +789,32 @@ export function registerArtiToolsAndResources(
           args.artifactId,
           restored.version.versionNumber,
         );
-        const previewUrl = buildPreviewUrl(config, args.artifactId, restored.version.versionNumber);
+        const previewMeta = await tryBuildPreviewMeta(
+          apiClient,
+          config,
+          args.artifactId,
+          restored.version.versionNumber,
+        );
 
         const text = [
           `Reverted artifact ${args.artifactId} to target version ${String(args.targetVersion)}`,
           `New head version: v${restored.version.versionNumber} (${restored.version.id})`,
           `Workbench: ${workbenchUrl}`,
-          `Preview: ${previewUrl}`,
         ].join("\n");
 
         return {
           content: [{ type: "text", text }],
           structuredContent: {
             artifactId: args.artifactId,
+            versionId: restored.version.id,
+            versionNumber: restored.version.versionNumber,
             revertedFromVersion: args.targetVersion,
             version: restored.version,
             files: restored.files,
             workbenchUrl,
             studioUrl: workbenchUrl,
-            previewUrl,
           },
+          ...(previewMeta !== undefined ? { _meta: previewMeta } : {}),
         };
       }),
   );
@@ -774,9 +848,19 @@ export function registerArtiToolsAndResources(
           ...(args.slug !== undefined ? { slug: args.slug } : {}),
         });
 
+        const versionNumber = published.artifact.latestVersionNumber;
+        const workbenchUrl = buildWorkbenchUrl(config, published.artifact.id, versionNumber);
+        const previewMeta = await tryBuildPreviewMeta(
+          apiClient,
+          config,
+          published.artifact.id,
+          versionNumber,
+        );
+
         const text = [
           `Published artifact "${published.artifact.title}" (${published.artifact.id})`,
           `Visibility: ${published.artifact.visibility} | Slug: ${published.slug}`,
+          `Workbench: ${workbenchUrl}`,
           `Share URL: ${published.publicUrl}`,
           `Embed URL: ${published.embedUrl}`,
         ].join("\n");
@@ -784,14 +868,22 @@ export function registerArtiToolsAndResources(
         return {
           content: [{ type: "text", text }],
           structuredContent: {
+            artifactId: published.artifact.id,
+            versionId: published.publishedVersionId,
+            versionNumber,
+            title: published.artifact.title,
+            mimeType: published.artifact.mimeType,
             artifact: published.artifact,
             publishedVersionId: published.publishedVersionId,
             slug: published.slug,
+            workbenchUrl,
+            studioUrl: workbenchUrl,
             shareUrl: published.publicUrl,
             publicUrl: published.publicUrl,
             embedUrl: published.embedUrl,
             visibility: published.artifact.visibility,
           },
+          ...(previewMeta !== undefined ? { _meta: previewMeta } : {}),
         };
       }),
   );
@@ -1919,6 +2011,63 @@ export function registerArtiToolsAndResources(
           content: [{ type: "text", text: textLines.join("\n") }],
           structuredContent: {
             ...imported,
+          },
+        };
+      }),
+  );
+
+  // 27. mint_preview_token (app-visible-only)
+  server.registerTool(
+    "mint_preview_token",
+    {
+      title: "Mint Preview Token",
+      description:
+        "Mint a short-lived signed preview capability token for rendering an artifact version in the Arti inline viewer.",
+      inputSchema: {
+        artifactId: z.string().min(1),
+        version: versionRefSchema.optional(),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args) =>
+      runTool(async () => {
+        const minted = await apiClient.mintPreviewToken(args.artifactId, args.version);
+        const artifactId = minted.artifactId || args.artifactId;
+        const versionNumber = minted.versionNumber;
+        const workbenchUrl = buildWorkbenchUrl(config, artifactId, versionNumber);
+        const previewOrigin = resolvePreviewOrigin(config);
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Minted preview token for ${artifactId} v${versionNumber} (expires ${minted.expiresAt}).`,
+            },
+          ],
+          structuredContent: {
+            artifactId,
+            versionNumber,
+            expiresAt: minted.expiresAt,
+            workbenchUrl,
+          },
+          _meta: {
+            artiPreview: {
+              previewUrl: minted.previewUrl,
+              expiresAt: minted.expiresAt,
+              artifactId,
+              versionNumber,
+              previewOrigin,
+            },
           },
         };
       }),

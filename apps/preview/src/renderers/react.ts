@@ -23,6 +23,7 @@ export interface RenderReactInput {
   readonly treeHash?: string | undefined;
   readonly nonce: string;
   readonly targetOrigin: string;
+  readonly allowedOrigins?: readonly string[] | undefined;
   readonly initialTheme?: "light" | "dark" | undefined;
   readonly cdnBaseUrl?: string | undefined;
   readonly cache?: CompileCacheOption | undefined;
@@ -259,6 +260,7 @@ function renderDiagnosticOverlayHtml(
 
   const bridgeScript = buildBridgeScript({
     targetOrigin: input.targetOrigin,
+    allowedOrigins: input.allowedOrigins,
     artifactId: input.artifactId,
     versionNumber: input.versionNumber,
   });
@@ -459,6 +461,7 @@ function renderSuccessHtml(
 
   const bridgeScript = buildBridgeScript({
     targetOrigin: input.targetOrigin,
+    allowedOrigins: input.allowedOrigins,
     artifactId: input.artifactId,
     versionNumber: input.versionNumber,
   });

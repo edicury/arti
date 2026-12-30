@@ -95,8 +95,10 @@ export interface RuntimeCapabilitiesResponse {
 
 export interface PreviewTokenResponse {
   readonly token: string;
-  readonly previewUrl?: string | undefined;
   readonly expiresAt: string;
+  readonly previewUrl: string;
+  readonly artifactId: string;
+  readonly versionNumber: number;
 }
 
 export interface InspectArtifactInput {

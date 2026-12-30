@@ -11,6 +11,7 @@ export interface RenderSlidesInput {
   readonly content: string;
   readonly nonce: string;
   readonly targetOrigin: string;
+  readonly allowedOrigins?: readonly string[] | undefined;
   readonly initialTheme?: "light" | "dark" | undefined;
 }
 
@@ -38,6 +39,7 @@ export function renderSlidesArtifact(input: RenderSlidesInput): string {
   const deck = parseSlidesDeck(input.content);
   const bridge = buildBridgeScript({
     targetOrigin: input.targetOrigin,
+    allowedOrigins: input.allowedOrigins,
     artifactId: input.artifactId,
     versionNumber: input.versionNumber,
   });

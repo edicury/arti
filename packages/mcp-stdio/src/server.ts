@@ -121,14 +121,28 @@ export function getRuntimeCapabilities(): RuntimeCapabilities {
   };
 }
 
+interface ArtiPreviewMeta {
+  readonly previewUrl: string;
+  readonly expiresAt: string;
+  readonly artifactId: string;
+  readonly versionNumber: number;
+  readonly previewOrigin: string;
+}
+
+interface ToolResultMeta {
+  readonly [key: string]: unknown;
+  readonly artiPreview?: ArtiPreviewMeta;
+}
+
 interface TextToolResult {
   readonly [key: string]: unknown;
   readonly content: Array<{ readonly type: "text"; readonly text: string }>;
   readonly structuredContent?: Record<string, unknown>;
+  readonly _meta?: ToolResultMeta;
   readonly isError?: boolean;
 }
 
-function okResult(payload: unknown): TextToolResult {
+function okResult(payload: unknown, meta?: ToolResultMeta): TextToolResult {
   return {
     content: [
       {
@@ -139,6 +153,7 @@ function okResult(payload: unknown): TextToolResult {
     ...(payload !== null && typeof payload === "object" && !Array.isArray(payload)
       ? { structuredContent: payload as Record<string, unknown> }
       : {}),
+    ...(meta !== undefined ? { _meta: meta } : {}),
   };
 }
 
@@ -184,18 +199,25 @@ function formatToolError(err: unknown): TextToolResult {
   });
 }
 
-function buildArtifactUrls(
-  webUrl: string,
-  previewOrigin: string,
-  artifactId: string,
-  versionNumber: number,
-): { readonly workbenchUrl: string; readonly previewUrl: string } {
+function buildWorkbenchUrl(webUrl: string, artifactId: string, versionNumber: number): string {
   const base = webUrl.replace(/\/+$/, "");
-  const previewBase = previewOrigin.replace(/\/+$/, "");
-  return {
-    workbenchUrl: `${base}/a/${encodeURIComponent(artifactId)}?v=${versionNumber}`,
-    previewUrl: `${previewBase}/p/${encodeURIComponent(artifactId)}/v/${versionNumber}`,
-  };
+  return `${base}/a/${encodeURIComponent(artifactId)}?v=${versionNumber}`;
+}
+
+function buildShareUrl(
+  webUrl: string,
+  artifact?: { readonly visibility?: string; readonly slug?: string | null },
+): string | undefined {
+  if (
+    artifact !== undefined &&
+    (artifact.visibility === "public" || artifact.visibility === "unlisted") &&
+    typeof artifact.slug === "string" &&
+    artifact.slug.length > 0
+  ) {
+    const base = webUrl.replace(/\/+$/, "");
+    return `${base}/s/${encodeURIComponent(artifact.slug)}`;
+  }
+  return undefined;
 }
 
 function buildBoardUrl(webUrl: string, boardId: string): string {
@@ -370,6 +392,26 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
     apiOrigin,
   });
 
+  async function tryMintPreviewMeta(
+    artifactId: string,
+    version?: number | string,
+  ): Promise<ToolResultMeta | undefined> {
+    try {
+      const minted = await client.mintPreviewToken(artifactId, version);
+      return {
+        artiPreview: {
+          previewUrl: minted.previewUrl,
+          expiresAt: minted.expiresAt,
+          artifactId: minted.artifactId,
+          versionNumber: minted.versionNumber,
+          previewOrigin,
+        },
+      };
+    } catch {
+      return undefined;
+    }
+  }
+
   const server = new McpServer({
     name: "arti-mcp",
     version: "0.0.1",
@@ -425,26 +467,30 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
               : {};
         const layoutWarnings = detectLayoutWarnings(submittedFiles, result.artifact.mimeType);
 
-        const urls = buildArtifactUrls(
-          webUrl,
-          previewOrigin,
-          result.artifact.id,
-          result.latestVersion.versionNumber,
+        const versionNumber = result.latestVersion.versionNumber;
+        const workbenchUrl = buildWorkbenchUrl(webUrl, result.artifact.id, versionNumber);
+        const shareUrl = buildShareUrl(webUrl, result.artifact);
+        const previewMeta = await tryMintPreviewMeta(result.artifact.id, versionNumber);
+
+        return okResult(
+          {
+            artifactId: result.artifact.id,
+            versionId: result.latestVersion.id,
+            versionNumber,
+            title: result.artifact.title,
+            mimeType: result.artifact.mimeType,
+            entrypoint: result.artifact.entrypoint,
+            visibility: result.artifact.visibility,
+            folderId: result.artifact.folderId,
+            fileCount: result.latestVersion.fileCount,
+            totalBytes: result.latestVersion.totalBytes,
+            workbenchUrl,
+            ...(shareUrl !== undefined ? { shareUrl } : {}),
+            ...(result.files !== undefined ? { files: result.files } : {}),
+            ...(layoutWarnings.length > 0 ? { warnings: layoutWarnings } : {}),
+          },
+          previewMeta,
         );
-        return okResult({
-          artifactId: result.artifact.id,
-          versionId: result.latestVersion.id,
-          versionNumber: result.latestVersion.versionNumber,
-          title: result.artifact.title,
-          mimeType: result.artifact.mimeType,
-          entrypoint: result.artifact.entrypoint,
-          visibility: result.artifact.visibility,
-          folderId: result.artifact.folderId,
-          fileCount: result.latestVersion.fileCount,
-          totalBytes: result.latestVersion.totalBytes,
-          ...urls,
-          ...(layoutWarnings.length > 0 ? { warnings: layoutWarnings } : {}),
-        });
       } catch (err) {
         return formatToolError(err);
       }
@@ -550,22 +596,34 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
 
         const versionNumber =
           createdVersion?.version.versionNumber ?? updatedArtifact?.latestVersionNumber ?? 1;
-        const urls = buildArtifactUrls(webUrl, previewOrigin, args.artifactId, versionNumber);
+        const workbenchUrl = buildWorkbenchUrl(webUrl, args.artifactId, versionNumber);
+        const shareUrl = buildShareUrl(webUrl, updatedArtifact);
+        const previewMeta = await tryMintPreviewMeta(args.artifactId, versionNumber);
+        const title = updatedArtifact?.title ?? args.title;
+        const mimeType =
+          updatedArtifact?.mimeType ??
+          (Object.keys(patchedFiles).length > 0 ? inferredMimeType : undefined);
 
-        return okResult({
-          artifactId: args.artifactId,
-          ...(createdVersion !== undefined
-            ? {
-                versionId: createdVersion.version.id,
-                versionNumber: createdVersion.version.versionNumber,
-                version: createdVersion.version,
-                files: createdVersion.files,
-              }
-            : {}),
-          ...(updatedArtifact !== undefined ? { artifact: updatedArtifact } : {}),
-          ...urls,
-          ...(layoutWarnings.length > 0 ? { warnings: layoutWarnings } : {}),
-        });
+        return okResult(
+          {
+            artifactId: args.artifactId,
+            versionNumber,
+            ...(title !== undefined ? { title } : {}),
+            ...(mimeType !== undefined ? { mimeType } : {}),
+            workbenchUrl,
+            ...(shareUrl !== undefined ? { shareUrl } : {}),
+            ...(createdVersion !== undefined
+              ? {
+                  versionId: createdVersion.version.id,
+                  version: createdVersion.version,
+                  files: createdVersion.files,
+                }
+              : {}),
+            ...(updatedArtifact !== undefined ? { artifact: updatedArtifact } : {}),
+            ...(layoutWarnings.length > 0 ? { warnings: layoutWarnings } : {}),
+          },
+          previewMeta,
+        );
       } catch (err) {
         return formatToolError(err);
       }
@@ -620,20 +678,29 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
           }
         }
 
-        const urls = buildArtifactUrls(
-          webUrl,
-          previewOrigin,
-          detail.artifact.id,
-          targetVersionDetail.version.versionNumber,
-        );
+        const versionNumber = targetVersionDetail.version.versionNumber;
+        const workbenchUrl = buildWorkbenchUrl(webUrl, detail.artifact.id, versionNumber);
+        const shareUrl = buildShareUrl(webUrl, detail.artifact);
+        const previewMeta = await tryMintPreviewMeta(detail.artifact.id, versionNumber);
 
-        return okResult({
-          artifact: detail.artifact,
-          version: targetVersionDetail.version,
-          files: targetVersionDetail.files,
-          ...(includeContent ? { contents } : {}),
-          ...urls,
-        });
+        return okResult(
+          {
+            artifactId: detail.artifact.id,
+            versionId: targetVersionDetail.version.id,
+            versionNumber,
+            title: detail.artifact.title,
+            mimeType: detail.artifact.mimeType,
+            entrypoint: detail.artifact.entrypoint,
+            visibility: detail.artifact.visibility,
+            workbenchUrl,
+            ...(shareUrl !== undefined ? { shareUrl } : {}),
+            artifact: detail.artifact,
+            version: targetVersionDetail.version,
+            files: targetVersionDetail.files,
+            ...(includeContent ? { contents } : {}),
+          },
+          previewMeta,
+        );
       } catch (err) {
         return formatToolError(err);
       }
@@ -708,18 +775,20 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
           targetVersion: args.targetVersion,
           ...(args.changeSummary !== undefined ? { changeSummary: args.changeSummary } : {}),
         });
-        const urls = buildArtifactUrls(
-          webUrl,
-          previewOrigin,
-          args.artifactId,
-          restored.version.versionNumber,
+        const versionNumber = restored.version.versionNumber;
+        const workbenchUrl = buildWorkbenchUrl(webUrl, args.artifactId, versionNumber);
+        const previewMeta = await tryMintPreviewMeta(args.artifactId, versionNumber);
+        return okResult(
+          {
+            artifactId: args.artifactId,
+            versionId: restored.version.id,
+            versionNumber,
+            workbenchUrl,
+            version: restored.version,
+            files: restored.files,
+          },
+          previewMeta,
         );
-        return okResult({
-          artifactId: args.artifactId,
-          version: restored.version,
-          files: restored.files,
-          ...urls,
-        });
       } catch (err) {
         return formatToolError(err);
       }
@@ -755,7 +824,27 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
           ...(args.version !== undefined ? { version: args.version } : {}),
           ...(args.slug !== undefined ? { slug: args.slug } : {}),
         });
-        return okResult(published);
+        const requestedVersion = args.version ?? published.artifact.latestVersionNumber;
+        const previewMeta = await tryMintPreviewMeta(published.artifact.id, requestedVersion);
+        const versionNumber =
+          previewMeta?.artiPreview?.versionNumber ??
+          (typeof args.version === "number"
+            ? args.version
+            : published.artifact.latestVersionNumber);
+        const workbenchUrl = buildWorkbenchUrl(webUrl, published.artifact.id, versionNumber);
+        return okResult(
+          {
+            ...published,
+            artifactId: published.artifact.id,
+            versionId: published.publishedVersionId,
+            versionNumber,
+            title: published.artifact.title,
+            mimeType: published.artifact.mimeType,
+            workbenchUrl,
+            shareUrl: published.publicUrl,
+          },
+          previewMeta,
+        );
       } catch (err) {
         return formatToolError(err);
       }
@@ -1596,6 +1685,63 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
         });
 
         return okResult(imported);
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 27. mint_preview_token (app-visible only, UI capability refresh)
+  server.registerTool(
+    "mint_preview_token",
+    {
+      title: "Mint Preview Token",
+      description:
+        "Mint or refresh a short-lived scoped preview capability URL for an artifact version (UI-only).",
+      inputSchema: {
+        artifactId: artifactIdSchema,
+        version: versionRefSchema.optional(),
+      },
+      annotations: {
+        title: "Mint Preview Token",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args) => {
+      try {
+        const minted = await client.mintPreviewToken(args.artifactId, args.version);
+        const workbenchUrl = buildWorkbenchUrl(webUrl, minted.artifactId, minted.versionNumber);
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Minted preview token for ${minted.artifactId} v${minted.versionNumber} (expires ${minted.expiresAt}).`,
+            },
+          ],
+          structuredContent: {
+            artifactId: minted.artifactId,
+            versionNumber: minted.versionNumber,
+            expiresAt: minted.expiresAt,
+            workbenchUrl,
+          },
+          _meta: {
+            artiPreview: {
+              previewUrl: minted.previewUrl,
+              expiresAt: minted.expiresAt,
+              artifactId: minted.artifactId,
+              versionNumber: minted.versionNumber,
+              previewOrigin,
+            },
+          },
+        };
       } catch (err) {
         return formatToolError(err);
       }

@@ -8,7 +8,7 @@ import {
   VfsPathError,
 } from "@arti/shared";
 import { type Context, Hono } from "hono";
-import type { PreviewConfig } from "./config.js";
+import { buildPrivateFrameAncestors, type PreviewConfig } from "./config.js";
 import { applySecurityHeaders, buildCspHeader, generateNonce } from "./csp.js";
 import { PreviewFetchError, type PreviewFetcher } from "./fetcher.js";
 import { buildBridgeScript } from "./renderers/bridge-script.js";
@@ -24,6 +24,11 @@ export interface CreatePreviewAppOptions {
 
 const POSITIVE_INT_REGEX = /^[1-9]\d*$/;
 const PREVIEW_VERSION = "0.1.0";
+const TOKEN_QUERY_PARAM_RE = /([?&]token=)[^&\s#]+/gi;
+
+export function redactPreviewTokenFromText(input: string): string {
+  return input.replace(TOKEN_QUERY_PARAM_RE, "$1[REDACTED]");
+}
 
 function isAuthorizedMetricsRequest(
   authHeader: string | undefined,
@@ -79,12 +84,13 @@ function parseChromeQuery(raw: string | undefined): "none" | "minimal" {
 
 function renderHtmlError(
   c: Context,
-  status: 404 | 500 | 502,
+  status: 400 | 401 | 403 | 404 | 500 | 502,
   params: {
     readonly title: string;
     readonly message: string;
     readonly frameAncestors: string;
     readonly targetOrigin: string;
+    readonly allowedOrigins?: readonly string[] | undefined;
     readonly artifactId: string;
     readonly versionNumber: number;
   },
@@ -98,6 +104,7 @@ function renderHtmlError(
     message: params.message,
     nonce,
     targetOrigin: params.targetOrigin,
+    allowedOrigins: params.allowedOrigins,
     artifactId: params.artifactId,
     versionNumber: params.versionNumber,
   });
@@ -112,6 +119,45 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
   const metrics = new MetricsRegistry();
 
   const normalizedWebOrigin = config.webOrigin.replace(/\/+$/, "");
+  const privateFrameAncestorList = buildPrivateFrameAncestors(config);
+  const privateFrameAncestors = privateFrameAncestorList.join(" ");
+
+  app.onError((err, c) => {
+    const safeUrl = redactPreviewTokenFromText(c.req.url);
+    const safeMessage = redactPreviewTokenFromText(
+      err instanceof Error ? err.message : String(err),
+    );
+    console.error(
+      JSON.stringify({
+        level: "error",
+        service: "preview",
+        method: c.req.method,
+        url: safeUrl,
+        error: safeMessage,
+      }),
+    );
+
+    if (c.req.path.startsWith("/p/") && !c.req.path.includes("/assets/")) {
+      const segments = c.req.path.split("/").filter((s) => s.length > 0);
+      const artifactId = segments[1] ?? "";
+      const versionNumber = parseVersionParam(segments[2]) ?? 0;
+      return renderHtmlError(c, 500, {
+        title: "Preview error",
+        message: "An unexpected error occurred while rendering this preview.",
+        frameAncestors: privateFrameAncestors,
+        targetOrigin: normalizedWebOrigin,
+        allowedOrigins: privateFrameAncestorList,
+        artifactId,
+        versionNumber,
+      });
+    }
+
+    c.header("Cache-Control", "no-store");
+    return c.json(
+      { error: { code: "INTERNAL_ERROR", message: "An unexpected preview error occurred" } },
+      500,
+    );
+  });
 
   app.use("*", async (c, next) => {
     const reqOrigin = c.req.header("Origin");
@@ -198,7 +244,8 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
     const artifactId = c.req.query("artifactId") ?? "";
     const versionParam = parseVersionParam(c.req.query("version")) ?? 0;
     const script = buildBridgeScript({
-      targetOrigin: config.webOrigin,
+      targetOrigin: normalizedWebOrigin,
+      allowedOrigins: privateFrameAncestorList,
       artifactId,
       versionNumber: versionParam,
     });
@@ -296,15 +343,28 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
     const versionNumber = parseVersionParam(c.req.param("version"));
 
     if (versionNumber === null) {
-      return c.json(
-        { error: { code: "VALIDATION_ERROR", message: "Invalid version number" } },
-        400,
-      );
+      return renderHtmlError(c, 400, {
+        title: "Invalid preview request",
+        message: "Invalid version number.",
+        frameAncestors: privateFrameAncestors,
+        targetOrigin: normalizedWebOrigin,
+        allowedOrigins: privateFrameAncestorList,
+        artifactId,
+        versionNumber: 0,
+      });
     }
 
     const token = c.req.query("token");
     if (token === undefined || token.trim().length === 0) {
-      return c.json({ error: { code: "UNAUTHORIZED", message: "Missing preview token" } }, 401);
+      return renderHtmlError(c, 401, {
+        title: "Preview unauthorized",
+        message: "Missing preview token.",
+        frameAncestors: privateFrameAncestors,
+        targetOrigin: normalizedWebOrigin,
+        allowedOrigins: privateFrameAncestorList,
+        artifactId,
+        versionNumber,
+      });
     }
 
     let claims: Awaited<ReturnType<typeof verifyPreviewCapabilityToken>>;
@@ -312,19 +372,27 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
       claims = await verifyPreviewCapabilityToken(token, config.jwtSecret);
     } catch (err) {
       const message = err instanceof PreviewTokenError ? err.message : "Invalid preview token";
-      return c.json({ error: { code: "UNAUTHORIZED", message } }, 401);
+      return renderHtmlError(c, 401, {
+        title: "Preview unauthorized",
+        message,
+        frameAncestors: privateFrameAncestors,
+        targetOrigin: normalizedWebOrigin,
+        allowedOrigins: privateFrameAncestorList,
+        artifactId,
+        versionNumber,
+      });
     }
 
     if (claims.artifactId !== artifactId || claims.versionNumber !== versionNumber) {
-      return c.json(
-        {
-          error: {
-            code: "FORBIDDEN",
-            message: "Preview token does not match requested artifact version",
-          },
-        },
-        403,
-      );
+      return renderHtmlError(c, 403, {
+        title: "Preview forbidden",
+        message: "Preview token does not match requested artifact version.",
+        frameAncestors: privateFrameAncestors,
+        targetOrigin: normalizedWebOrigin,
+        allowedOrigins: privateFrameAncestorList,
+        artifactId,
+        versionNumber,
+      });
     }
 
     let payload: Awaited<ReturnType<PreviewFetcher["fetchByToken"]>>;
@@ -335,8 +403,9 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
         return renderHtmlError(c, 502, {
           title: "Preview unavailable",
           message: err.message,
-          frameAncestors: config.webOrigin,
-          targetOrigin: config.webOrigin,
+          frameAncestors: privateFrameAncestors,
+          targetOrigin: normalizedWebOrigin,
+          allowedOrigins: privateFrameAncestorList,
           artifactId,
           versionNumber,
         });
@@ -348,8 +417,9 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
       return renderHtmlError(c, 404, {
         title: "Artifact not found",
         message: "The requested artifact version could not be found.",
-        frameAncestors: config.webOrigin,
-        targetOrigin: config.webOrigin,
+        frameAncestors: privateFrameAncestors,
+        targetOrigin: normalizedWebOrigin,
+        allowedOrigins: privateFrameAncestorList,
         artifactId,
         versionNumber,
       });
@@ -358,7 +428,7 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
     const nonce = generateNonce();
     const csp = buildCspHeader(payload.mimeType, {
       nonce,
-      frameAncestors: config.webOrigin,
+      frameAncestors: privateFrameAncestors,
       cdnBaseUrl,
     });
 
@@ -372,7 +442,8 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
       files: payload.files,
       treeHash: payload.treeHash,
       nonce,
-      targetOrigin: config.webOrigin,
+      targetOrigin: normalizedWebOrigin,
+      allowedOrigins: privateFrameAncestorList,
       assetBaseUrl: `/p/${encodeURIComponent(artifactId)}/${versionNumber}/assets`,
       initialTheme: parseThemeQuery(c.req.query("theme")),
       cdnBaseUrl,

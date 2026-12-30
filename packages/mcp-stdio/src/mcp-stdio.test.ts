@@ -3,13 +3,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 import { MCP_APP_MIME_TYPE, MCP_APP_RESOURCE_URI, MCP_APP_UI_TOOL_NAMES } from "@arti/shared";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_API_URL, DEFAULT_WEB_URL, parseCliArgs } from "./args.js";
 import { type FetchFn, StdioApiClient, type StdioApiError } from "./client.js";
 import { createStdioMcpServer, MCP_TOOL_NAMES, RUNTIME_CAPABILITIES_URI } from "./server.js";
+import { buildStdioMcpAppViewerHtml } from "./viewer.js";
 
 const PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = path.resolve(PACKAGE_DIR, "../..");
@@ -595,7 +597,7 @@ function resolveBinCommand(): { readonly command: string; readonly args: readonl
 }
 
 describe("stdio child-process JSON-RPC round-trip", () => {
-  it("emits strictly valid JSON-RPC frames on stdout and exposes all 26 tools", async () => {
+  it("emits strictly valid JSON-RPC frames on stdout and exposes all 26 tools plus app-only mint_preview_token", async () => {
     const { command, args } = resolveBinCommand();
     const child = spawn(command, [...args], {
       cwd: PACKAGE_DIR,
@@ -699,13 +701,20 @@ describe("stdio child-process JSON-RPC round-trip", () => {
       const tools = (toolsResponse.result?.tools ?? []) as Array<{
         readonly name: string;
         readonly annotations?: Record<string, unknown>;
-        readonly _meta?: { readonly ui?: { readonly resourceUri?: string } };
+        readonly _meta?: {
+          readonly ui?: { readonly resourceUri?: string; readonly visibility?: string[] };
+        };
       }>;
       const toolNames = tools.map((tool) => tool.name);
       for (const expectedName of MCP_TOOL_NAMES) {
         expect(toolNames).toContain(expectedName);
       }
-      expect(toolNames).toHaveLength(MCP_TOOL_NAMES.length);
+      expect(toolNames).toContain("mint_preview_token");
+      expect(toolNames).toHaveLength(MCP_TOOL_NAMES.length + 1);
+
+      const mintTool = tools.find((entry) => entry.name === "mint_preview_token");
+      expect(mintTool?._meta?.ui?.visibility).toEqual(["app"]);
+      expect(mintTool?.annotations?.readOnlyHint).toBe(true);
 
       for (const uiToolName of MCP_APP_UI_TOOL_NAMES) {
         const tool = tools.find((entry) => entry.name === uiToolName);
@@ -1307,5 +1316,909 @@ describe("createStdioMcpServer backup tools", () => {
       await client.close();
       await server.close();
     }
+  });
+});
+
+describe("authenticated MCP inline preview & preview token minting", () => {
+  const now = "2026-01-15T12:00:00.000Z";
+  const futureExpiry = "2026-01-15T12:15:00.000Z";
+  const workspaceId = "ws_01HZX8K3J5M7N9P2Q4R6S8T0WS";
+  const artifactId = "art_01HZX8K3J5M7N9P2Q4R6S8T0VW";
+  const versionId1 = "ver_01HZX8K3J5M7N9P2Q4R6S8T0V1";
+  const versionId2 = "ver_01HZX8K3J5M7N9P2Q4R6S8T0V2";
+  const versionId3 = "ver_01HZX8K3J5M7N9P2Q4R6S8T0V3";
+  const sampleToken = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhcnRfMDEifQ.signed_secret_token";
+
+  const makeArtifact = (overrides: Record<string, unknown> = {}) => ({
+    id: artifactId,
+    workspaceId,
+    ownerId: "usr_01",
+    folderId: null,
+    title: "Sales Dashboard",
+    description: null,
+    mimeType: "application/vnd.arti.react",
+    entrypoint: "App.tsx",
+    visibility: "private",
+    tags: [],
+    slug: null,
+    forkCount: 0,
+    forkedFromArtifactId: null,
+    forkedFromVersionId: null,
+    latestVersionNumber: 1,
+    latestVersionId: versionId1,
+    publishedVersionId: null,
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+    ...overrides,
+  });
+
+  const makeVersion = (versionNumber: number, id: string) => ({
+    id,
+    artifactId,
+    versionNumber,
+    treeHash: "a".repeat(64),
+    changeSummary: null,
+    totalBytes: 42,
+    fileCount: 1,
+    parentVersionId: null,
+    createdBy: "usr_01",
+    createdAt: now,
+  });
+
+  const sampleFiles = [{ path: "App.tsx", blobSha256: "b".repeat(64), sizeBytes: 42 }];
+
+  it("StdioApiClient.mintPreviewToken calls POST /v1/artifacts/:id/preview-token", async () => {
+    const calls: Array<{ method: string; url: string; body: unknown }> = [];
+    const fetchFn: FetchFn = async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
+      calls.push({ method, url, body });
+      return new Response(
+        JSON.stringify({
+          token: sampleToken,
+          expiresAt: futureExpiry,
+          previewUrl: `http://localhost:4001/p/${artifactId}/2?token=${sampleToken}`,
+          artifactId,
+          versionNumber: 2,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const apiClient = new StdioApiClient({
+      apiUrl: "http://localhost:4000",
+      apiKey: "arti_secret_key",
+      fetchFn,
+    });
+
+    const minted = await apiClient.mintPreviewToken(artifactId, 2);
+    expect(minted).toEqual({
+      token: sampleToken,
+      expiresAt: futureExpiry,
+      previewUrl: `http://localhost:4001/p/${artifactId}/2?token=${sampleToken}`,
+      artifactId,
+      versionNumber: 2,
+    });
+    expect(calls).toEqual([
+      {
+        method: "POST",
+        url: `http://localhost:4000/v1/artifacts/${artifactId}/preview-token`,
+        body: { version: 2 },
+      },
+    ]);
+  });
+
+  it("normalizes structuredContent, delivers previewUrl only in _meta.artiPreview, and never leaks tokens across all 5 artifact tools + mint_preview_token", async () => {
+    const mintCalls: Array<{ artifactId: string; version: unknown }> = [];
+    const fetchFn: FetchFn = async (input, init) => {
+      const url = new URL(String(input));
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body =
+        typeof init?.body === "string"
+          ? (JSON.parse(init.body) as Record<string, unknown>)
+          : undefined;
+
+      if (method === "POST" && url.pathname === `/v1/artifacts/${artifactId}/preview-token`) {
+        const ver = typeof body?.version === "number" ? body.version : 1;
+        mintCalls.push({ artifactId, version: body?.version });
+        return new Response(
+          JSON.stringify({
+            token: sampleToken,
+            expiresAt: futureExpiry,
+            previewUrl: `http://localhost:4001/p/${artifactId}/${ver}?token=${sampleToken}`,
+            artifactId,
+            versionNumber: ver,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "POST" && url.pathname === "/v1/artifacts") {
+        return new Response(
+          JSON.stringify({
+            artifact: makeArtifact(),
+            latestVersion: makeVersion(1, versionId1),
+            files: sampleFiles,
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "PATCH" && url.pathname === `/v1/artifacts/${artifactId}`) {
+        return new Response(
+          JSON.stringify(makeArtifact({ title: "Updated Dashboard", latestVersionNumber: 2 })),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "POST" && url.pathname === `/v1/artifacts/${artifactId}/versions`) {
+        return new Response(
+          JSON.stringify({
+            version: makeVersion(2, versionId2),
+            files: sampleFiles,
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "GET" && url.pathname === `/v1/artifacts/${artifactId}`) {
+        return new Response(
+          JSON.stringify({
+            artifact: makeArtifact({ latestVersionNumber: 2, latestVersionId: versionId2 }),
+            latestVersion: makeVersion(2, versionId2),
+            files: sampleFiles,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (
+        method === "GET" &&
+        url.pathname.startsWith(`/v1/artifacts/${artifactId}/versions/2/files/`)
+      ) {
+        return new Response("export default () => <div>Hi</div>;", {
+          status: 200,
+          headers: { "Content-Type": "text/plain" },
+        });
+      }
+      if (method === "POST" && url.pathname === `/v1/artifacts/${artifactId}/restore`) {
+        return new Response(
+          JSON.stringify({
+            version: makeVersion(3, versionId3),
+            files: sampleFiles,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "POST" && url.pathname === `/v1/artifacts/${artifactId}/publish`) {
+        return new Response(
+          JSON.stringify({
+            artifact: makeArtifact({
+              visibility: "public",
+              slug: "sales-dash",
+              latestVersionNumber: 3,
+              latestVersionId: versionId3,
+              publishedVersionId: versionId3,
+            }),
+            publishedVersionId: versionId3,
+            slug: "sales-dash",
+            publicUrl: "http://localhost:5173/s/sales-dash",
+            embedUrl: "http://localhost:4001/s/sales-dash",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const server = createStdioMcpServer({
+      apiUrl: "http://localhost:4000",
+      webUrl: "http://localhost:5173",
+      previewUrl: "http://localhost:4001",
+      fetchFn,
+    });
+    const client = new Client({ name: "preview-test-client", version: "0.0.1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    const assertNoTokenLeak = (
+      result: {
+        readonly content?: unknown;
+        readonly structuredContent?: unknown;
+        readonly _meta?: unknown;
+      },
+      expectedVersion: number,
+    ) => {
+      const contentStr = JSON.stringify(result.content ?? "");
+      const scStr = JSON.stringify(result.structuredContent ?? "");
+      expect(contentStr).not.toContain(sampleToken);
+      expect(contentStr).not.toContain("?token=");
+      expect(contentStr).not.toContain(`/p/${artifactId}/v/`);
+      expect(scStr).not.toContain(sampleToken);
+      expect(scStr).not.toContain("?token=");
+      expect(scStr).not.toContain(`/p/${artifactId}/v/`);
+      expect((result.structuredContent as Record<string, unknown>)?.previewUrl).toBeUndefined();
+      expect((result.structuredContent as Record<string, unknown>)?.token).toBeUndefined();
+
+      const meta = result._meta as {
+        readonly artiPreview?: {
+          readonly previewUrl?: string;
+          readonly expiresAt?: string;
+          readonly artifactId?: string;
+          readonly versionNumber?: number;
+          readonly previewOrigin?: string;
+        };
+      };
+      expect(meta?.artiPreview).toEqual({
+        previewUrl: `http://localhost:4001/p/${artifactId}/${expectedVersion}?token=${sampleToken}`,
+        expiresAt: futureExpiry,
+        artifactId,
+        versionNumber: expectedVersion,
+        previewOrigin: "http://localhost:4001",
+      });
+    };
+
+    try {
+      // 1. create_artifact
+      const created = await client.callTool({
+        name: "create_artifact",
+        arguments: {
+          title: "Sales Dashboard",
+          mimeType: "application/vnd.arti.react",
+          content: "export default () => <div>Hi</div>;",
+        },
+      });
+      expect(created.isError).toBeUndefined();
+      expect(created.structuredContent).toMatchObject({
+        artifactId,
+        versionNumber: 1,
+        title: "Sales Dashboard",
+        mimeType: "application/vnd.arti.react",
+        workbenchUrl: `http://localhost:5173/a/${artifactId}?v=1`,
+      });
+      assertNoTokenLeak(created, 1);
+
+      // 2. update_artifact
+      const updated = await client.callTool({
+        name: "update_artifact",
+        arguments: {
+          artifactId,
+          title: "Updated Dashboard",
+          content: "export default () => <div>Updated</div>;",
+        },
+      });
+      expect(updated.isError).toBeUndefined();
+      expect(updated.structuredContent).toMatchObject({
+        artifactId,
+        versionNumber: 2,
+        title: "Updated Dashboard",
+        mimeType: "application/vnd.arti.react",
+        workbenchUrl: `http://localhost:5173/a/${artifactId}?v=2`,
+      });
+      assertNoTokenLeak(updated, 2);
+
+      // 3. get_artifact
+      const fetched = await client.callTool({
+        name: "get_artifact",
+        arguments: { artifactId },
+      });
+      expect(fetched.isError).toBeUndefined();
+      expect(fetched.structuredContent).toMatchObject({
+        artifactId,
+        versionNumber: 2,
+        title: "Sales Dashboard",
+        mimeType: "application/vnd.arti.react",
+        workbenchUrl: `http://localhost:5173/a/${artifactId}?v=2`,
+      });
+      expect((fetched.structuredContent as { artifact?: { id?: string } }).artifact?.id).toBe(
+        artifactId,
+      );
+      assertNoTokenLeak(fetched, 2);
+
+      // 4. revert_artifact
+      const reverted = await client.callTool({
+        name: "revert_artifact",
+        arguments: { artifactId, targetVersion: 1 },
+      });
+      expect(reverted.isError).toBeUndefined();
+      expect(reverted.structuredContent).toMatchObject({
+        artifactId,
+        versionNumber: 3,
+        workbenchUrl: `http://localhost:5173/a/${artifactId}?v=3`,
+      });
+      assertNoTokenLeak(reverted, 3);
+
+      // 5. publish_artifact
+      const published = await client.callTool({
+        name: "publish_artifact",
+        arguments: { artifactId, visibility: "public", slug: "sales-dash" },
+      });
+      expect(published.isError).toBeUndefined();
+      expect(published.structuredContent).toMatchObject({
+        artifactId,
+        versionNumber: 3,
+        title: "Sales Dashboard",
+        mimeType: "application/vnd.arti.react",
+        workbenchUrl: `http://localhost:5173/a/${artifactId}?v=3`,
+        shareUrl: "http://localhost:5173/s/sales-dash",
+        publicUrl: "http://localhost:5173/s/sales-dash",
+      });
+      assertNoTokenLeak(published, 3);
+
+      // 6. mint_preview_token (app-only tool)
+      const minted = await client.callTool({
+        name: "mint_preview_token",
+        arguments: { artifactId, version: 2 },
+      });
+      expect(minted.isError).toBeUndefined();
+      expect(minted.structuredContent).toEqual({
+        artifactId,
+        versionNumber: 2,
+        expiresAt: futureExpiry,
+        workbenchUrl: `http://localhost:5173/a/${artifactId}?v=2`,
+      });
+      assertNoTokenLeak(minted, 2);
+
+      expect(mintCalls).toHaveLength(6);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("degrades gracefully without failing tool call when preview token minting fails", async () => {
+    const fetchFn: FetchFn = async (input, init) => {
+      const url = new URL(String(input));
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "POST" && url.pathname === "/v1/artifacts") {
+        return new Response(
+          JSON.stringify({
+            artifact: makeArtifact(),
+            latestVersion: makeVersion(1, versionId1),
+            files: sampleFiles,
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "POST" && url.pathname === `/v1/artifacts/${artifactId}/preview-token`) {
+        return new Response(
+          JSON.stringify({
+            error: { code: "INTERNAL_ERROR", message: "Signing key unavailable" },
+          }),
+          { status: 500, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const server = createStdioMcpServer({
+      apiUrl: "http://localhost:4000",
+      webUrl: "http://localhost:5173",
+      apiKey: "arti_super_secret",
+      fetchFn,
+    });
+    const client = new Client({ name: "degrade-test-client", version: "0.0.1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const created = await client.callTool({
+        name: "create_artifact",
+        arguments: {
+          title: "Sales Dashboard",
+          mimeType: "application/vnd.arti.react",
+          content: "export default () => <div>Hi</div>;",
+        },
+      });
+      expect(created.isError).toBeUndefined();
+      expect(created.structuredContent).toMatchObject({
+        artifactId,
+        versionNumber: 1,
+        workbenchUrl: `http://localhost:5173/a/${artifactId}?v=1`,
+      });
+      expect(created._meta).toBeUndefined();
+      expect(JSON.stringify(created)).not.toContain("arti_super_secret");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+});
+
+describe("buildStdioMcpAppViewerHtml security and runtime behavior", () => {
+  const PREVIEW_ORIGIN = "http://localhost:4001";
+  const API_ORIGIN = "http://localhost:4000";
+  const ARTIFACT_ID = "art_01HZX8K3J5M7N9P2Q4R6S8T0VW";
+  const WORKBENCH_URL = `http://localhost:5173/a/${ARTIFACT_ID}?v=2`;
+  const VALID_PREVIEW_URL = `${PREVIEW_ORIGIN}/p/${ARTIFACT_ID}/2?token=secret_jwt_123`;
+
+  function createViewerHarness(html: string) {
+    const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(html);
+    if (!scriptMatch?.[1]) {
+      throw new Error("Expected inline <script> in viewer HTML");
+    }
+
+    interface MockElement {
+      id: string;
+      hidden: boolean;
+      disabled: boolean;
+      textContent: string;
+      style: Record<string, string>;
+      src: string;
+      contentWindow: { __isPreviewFrame: boolean } | null;
+      setAttribute(name: string, value: string): void;
+      getAttribute(name: string): string | null;
+      removeAttribute(name: string): void;
+      classList: {
+        add(c: string): void;
+        remove(c: string): void;
+        contains(c: string): boolean;
+      };
+      addEventListener(type: string, fn: () => void): void;
+      click(): void;
+    }
+
+    const listeners = new Map<string, Array<(ev: unknown) => void>>();
+    const makeEl = (id: string): MockElement => {
+      const attrs = new Map<string, string>();
+      const classes = new Set<string>();
+      const elListeners = new Map<string, Array<() => void>>();
+      const el: MockElement = {
+        id,
+        hidden: false,
+        disabled: id === "btn-refresh" || id === "btn-copy-link" || id === "btn-open-workbench",
+        textContent: "",
+        style: {},
+        src: "",
+        contentWindow: id === "preview-frame" ? { __isPreviewFrame: true } : null,
+        setAttribute(name: string, value: string) {
+          attrs.set(name, value);
+          if (name === "src") el.src = value;
+        },
+        getAttribute(name: string) {
+          return attrs.get(name) ?? null;
+        },
+        removeAttribute(name: string) {
+          attrs.delete(name);
+          if (name === "src") el.src = "";
+        },
+        classList: {
+          add(c: string) {
+            classes.add(c);
+          },
+          remove(c: string) {
+            classes.delete(c);
+          },
+          contains(c: string) {
+            return classes.has(c);
+          },
+        },
+        addEventListener(type: string, fn: () => void) {
+          const list = elListeners.get(type) ?? [];
+          list.push(fn);
+          elListeners.set(type, list);
+        },
+        click() {
+          if (el.disabled) return;
+          for (const fn of elListeners.get("click") ?? []) {
+            fn();
+          }
+        },
+      };
+      return el;
+    };
+
+    const elements = {
+      app: makeEl("app"),
+      "artifact-title": makeEl("artifact-title"),
+      "version-badge": makeEl("version-badge"),
+      "state-panel": makeEl("state-panel"),
+      "state-title": makeEl("state-title"),
+      "state-message": makeEl("state-message"),
+      "state-actions": makeEl("state-actions"),
+      "btn-panel-retry": makeEl("btn-panel-retry"),
+      "btn-panel-studio": makeEl("btn-panel-studio"),
+      "preview-frame": makeEl("preview-frame"),
+      "code-pane": makeEl("code-pane"),
+      "btn-refresh": makeEl("btn-refresh"),
+      "btn-toggle-view": makeEl("btn-toggle-view"),
+      "btn-copy-link": makeEl("btn-copy-link"),
+      "btn-open-workbench": makeEl("btn-open-workbench"),
+    };
+    const elementMap: Record<string, MockElement> = elements;
+
+    const postedToParent: Array<Record<string, unknown>> = [];
+    const copiedTexts: string[] = [];
+
+    const parentWindow = {
+      postMessage(msg: Record<string, unknown>) {
+        postedToParent.push(msg);
+      },
+    };
+
+    const docAttrs = new Map<string, string>();
+    const documentObj = {
+      documentElement: {
+        scrollHeight: 420,
+        setAttribute(k: string, v: string) {
+          docAttrs.set(k, v);
+        },
+        getAttribute(k: string) {
+          return docAttrs.get(k) ?? null;
+        },
+      },
+      getElementById(id: string) {
+        return elementMap[id] ?? null;
+      },
+    };
+
+    const windowObj: Record<string, unknown> = {
+      parent: parentWindow,
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+    };
+
+    const context = vm.createContext({
+      window: windowObj,
+      document: documentObj,
+      navigator: {
+        clipboard: {
+          writeText(text: string) {
+            copiedTexts.push(text);
+            return Promise.resolve();
+          },
+        },
+      },
+      URL,
+      Date,
+      Math,
+      Number,
+      Boolean,
+      String,
+      Array,
+      JSON,
+      isFinite,
+      setTimeout,
+      clearTimeout,
+    });
+
+    vm.runInContext(scriptMatch[1], context);
+
+    const dispatchMessage = (event: { source: unknown; origin: string; data: unknown }) => {
+      for (const fn of listeners.get("message") ?? []) {
+        fn(event);
+      }
+    };
+
+    return {
+      elements,
+      parentWindow,
+      frameWindow: elements["preview-frame"].contentWindow,
+      postedToParent,
+      copiedTexts,
+      dispatchMessage,
+    };
+  }
+
+  it("enforces sandbox='allow-scripts', referrerpolicy='no-referrer', and no allow-same-origin or console logging", () => {
+    const html = buildStdioMcpAppViewerHtml({
+      previewOrigin: PREVIEW_ORIGIN,
+      apiOrigin: API_ORIGIN,
+    });
+    expect(html).toContain('sandbox="allow-scripts"');
+    expect(html).toContain('referrerpolicy="no-referrer"');
+    expect(html).not.toContain("allow-same-origin");
+    expect(html).not.toContain("console.");
+  });
+
+  it("mounts validated _meta.artiPreview, transitions loading -> ready via arti.bridge.v1, and rejects spoofed sources/origins", () => {
+    const html = buildStdioMcpAppViewerHtml({
+      previewOrigin: PREVIEW_ORIGIN,
+      apiOrigin: API_ORIGIN,
+    });
+    const h = createViewerHarness(html);
+
+    // 1. Spoofed tool-result from preview iframe must be ignored
+    h.dispatchMessage({
+      source: h.frameWindow,
+      origin: PREVIEW_ORIGIN,
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/tool-result",
+        params: {
+          structuredContent: {
+            artifactId: ARTIFACT_ID,
+            versionNumber: 2,
+            workbenchUrl: WORKBENCH_URL,
+          },
+          _meta: { artiPreview: { previewUrl: VALID_PREVIEW_URL, previewOrigin: PREVIEW_ORIGIN } },
+        },
+      },
+    });
+    expect(h.elements["preview-frame"].src).toBe("");
+
+    // 2. Legitimate tool-result from window.parent mounts iframe in loading state
+    const futureIso = new Date(Date.now() + 60_000).toISOString();
+    h.dispatchMessage({
+      source: h.parentWindow,
+      origin: "https://host.example",
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/tool-result",
+        params: {
+          structuredContent: {
+            artifactId: ARTIFACT_ID,
+            versionNumber: 2,
+            title: "Demo",
+            workbenchUrl: WORKBENCH_URL,
+          },
+          _meta: {
+            artiPreview: {
+              previewUrl: VALID_PREVIEW_URL,
+              expiresAt: futureIso,
+              artifactId: ARTIFACT_ID,
+              versionNumber: 2,
+              previewOrigin: PREVIEW_ORIGIN,
+            },
+          },
+        },
+      },
+    });
+    expect(h.elements.app.getAttribute("data-state")).toBe("loading");
+    expect(h.elements["preview-frame"].src).toBe(VALID_PREVIEW_URL);
+    expect(h.elements["btn-refresh"].disabled).toBe(false);
+
+    // 3. Spoofed arti:ready from wrong origin or wrong source must be ignored
+    h.dispatchMessage({
+      source: h.frameWindow,
+      origin: "https://evil.example",
+      data: {
+        protocol: "arti.bridge.v1",
+        type: "arti:ready",
+        artifactId: ARTIFACT_ID,
+        versionNumber: 2,
+      },
+    });
+    expect(h.elements.app.getAttribute("data-state")).toBe("loading");
+
+    h.dispatchMessage({
+      source: h.parentWindow,
+      origin: PREVIEW_ORIGIN,
+      data: {
+        protocol: "arti.bridge.v1",
+        type: "arti:ready",
+        artifactId: ARTIFACT_ID,
+        versionNumber: 2,
+      },
+    });
+    expect(h.elements.app.getAttribute("data-state")).toBe("loading");
+
+    // 4. Legitimate arti:ready from frameEl.contentWindow with "null" origin (sandbox without allow-same-origin) transitions to ready
+    h.dispatchMessage({
+      source: h.frameWindow,
+      origin: "null",
+      data: {
+        protocol: "arti.bridge.v1",
+        type: "arti:ready",
+        artifactId: ARTIFACT_ID,
+        versionNumber: 2,
+      },
+    });
+    expect(h.elements.app.getAttribute("data-state")).toBe("ready");
+    expect(h.elements["preview-frame"].hidden).toBe(false);
+
+    // 5. Copy Link and Open Fullscreen MUST use workbenchUrl, NEVER previewUrl
+    h.elements["btn-copy-link"].click();
+    expect(h.copiedTexts).toEqual([WORKBENCH_URL]);
+
+    h.elements["btn-open-workbench"].click();
+    const openLinkReq = h.postedToParent.find((m) => m.method === "ui/open-link");
+    expect(openLinkReq?.params).toEqual({ url: WORKBENCH_URL });
+  });
+
+  it("rejects foreign origin, javascript:/data: schemes, and mismatched artifact/version paths", () => {
+    const html = buildStdioMcpAppViewerHtml({
+      previewOrigin: PREVIEW_ORIGIN,
+      apiOrigin: API_ORIGIN,
+    });
+    const h = createViewerHarness(html);
+
+    const invalidUrls = [
+      `https://evil.example/p/${ARTIFACT_ID}/2?token=abc`,
+      "javascript:alert(1)",
+      "data:text/html,<h1>hi</h1>",
+      `${PREVIEW_ORIGIN}/p/${ARTIFACT_ID}/v/2?token=abc`,
+      `${PREVIEW_ORIGIN}/p/${ARTIFACT_ID}/999?token=abc`,
+      `${PREVIEW_ORIGIN}/p/art_other/2?token=abc`,
+    ];
+
+    for (const badUrl of invalidUrls) {
+      h.dispatchMessage({
+        source: h.parentWindow,
+        origin: "https://host.example",
+        data: {
+          jsonrpc: "2.0",
+          method: "ui/notifications/tool-result",
+          params: {
+            structuredContent: {
+              artifactId: ARTIFACT_ID,
+              versionNumber: 2,
+              workbenchUrl: WORKBENCH_URL,
+            },
+            _meta: {
+              artiPreview: {
+                previewUrl: badUrl,
+                artifactId: ARTIFACT_ID,
+                versionNumber: 2,
+                previewOrigin: PREVIEW_ORIGIN,
+              },
+            },
+          },
+        },
+      });
+      expect(h.elements.app.getAttribute("data-state")).toBe("error");
+      expect(h.elements["preview-frame"].src).toBe("");
+    }
+  });
+
+  it("transitions to blocked after 10s readiness timeout and supports Refresh via mint_preview_token", () => {
+    vi.useFakeTimers();
+    try {
+      const html = buildStdioMcpAppViewerHtml({
+        previewOrigin: PREVIEW_ORIGIN,
+        apiOrigin: API_ORIGIN,
+      });
+      const h = createViewerHarness(html);
+      const futureIso = new Date(Date.now() + 300_000).toISOString();
+
+      h.dispatchMessage({
+        source: h.parentWindow,
+        origin: "https://host.example",
+        data: {
+          jsonrpc: "2.0",
+          method: "ui/notifications/tool-result",
+          params: {
+            structuredContent: {
+              artifactId: ARTIFACT_ID,
+              versionNumber: 2,
+              workbenchUrl: WORKBENCH_URL,
+            },
+            _meta: {
+              artiPreview: {
+                previewUrl: VALID_PREVIEW_URL,
+                expiresAt: futureIso,
+                artifactId: ARTIFACT_ID,
+                versionNumber: 2,
+                previewOrigin: PREVIEW_ORIGIN,
+              },
+            },
+          },
+        },
+      });
+      expect(h.elements.app.getAttribute("data-state")).toBe("loading");
+
+      // Advance 10s -> blocked state, iframe unmounted
+      vi.advanceTimersByTime(10_000);
+      expect(h.elements.app.getAttribute("data-state")).toBe("blocked");
+      expect(h.elements["preview-frame"].src).toBe("");
+
+      // Click Refresh -> sends tools/call for mint_preview_token with exact artifactId & version
+      h.elements["btn-refresh"].click();
+      const refreshReq = h.postedToParent.find(
+        (m) =>
+          m.method === "tools/call" &&
+          (m.params as { name?: string })?.name === "mint_preview_token",
+      );
+      expect(refreshReq).toBeDefined();
+      expect(refreshReq?.params).toEqual({
+        name: "mint_preview_token",
+        arguments: {
+          artifactId: ARTIFACT_ID,
+          version: 2,
+        },
+      });
+
+      // Respond with fresh preview token -> remounts iframe
+      const freshUrl = `${PREVIEW_ORIGIN}/p/${ARTIFACT_ID}/2?token=fresh_jwt_456`;
+      h.dispatchMessage({
+        source: h.parentWindow,
+        origin: "https://host.example",
+        data: {
+          jsonrpc: "2.0",
+          id: refreshReq?.id,
+          result: {
+            structuredContent: {
+              artifactId: ARTIFACT_ID,
+              versionNumber: 2,
+              expiresAt: futureIso,
+              workbenchUrl: WORKBENCH_URL,
+            },
+            _meta: {
+              artiPreview: {
+                previewUrl: freshUrl,
+                expiresAt: futureIso,
+                artifactId: ARTIFACT_ID,
+                versionNumber: 2,
+                previewOrigin: PREVIEW_ORIGIN,
+              },
+            },
+          },
+        },
+      });
+      expect(h.elements.app.getAttribute("data-state")).toBe("loading");
+      expect(h.elements["preview-frame"].src).toBe(freshUrl);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("handles expired tokens and unsupported hosts (missing _meta.artiPreview + unavailable mint_preview_token)", () => {
+    const html = buildStdioMcpAppViewerHtml({
+      previewOrigin: PREVIEW_ORIGIN,
+      apiOrigin: API_ORIGIN,
+    });
+    const h = createViewerHarness(html);
+
+    // 1. Already-expired token -> expired state immediately without mounting
+    const pastIso = new Date(Date.now() - 5_000).toISOString();
+    h.dispatchMessage({
+      source: h.parentWindow,
+      origin: "https://host.example",
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/tool-result",
+        params: {
+          structuredContent: {
+            artifactId: ARTIFACT_ID,
+            versionNumber: 2,
+            workbenchUrl: WORKBENCH_URL,
+          },
+          _meta: {
+            artiPreview: {
+              previewUrl: VALID_PREVIEW_URL,
+              expiresAt: pastIso,
+              artifactId: ARTIFACT_ID,
+              versionNumber: 2,
+              previewOrigin: PREVIEW_ORIGIN,
+            },
+          },
+        },
+      },
+    });
+    expect(h.elements.app.getAttribute("data-state")).toBe("expired");
+    expect(h.elements["preview-frame"].src).toBe("");
+
+    // 2. Host omits _meta.artiPreview -> auto-calls mint_preview_token -> host returns error -> unsupported
+    h.dispatchMessage({
+      source: h.parentWindow,
+      origin: "https://host.example",
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/tool-result",
+        params: {
+          structuredContent: {
+            artifactId: ARTIFACT_ID,
+            versionNumber: 2,
+            workbenchUrl: WORKBENCH_URL,
+          },
+        },
+      },
+    });
+    const autoReq = h.postedToParent.find(
+      (m) =>
+        m.method === "tools/call" && (m.params as { name?: string })?.name === "mint_preview_token",
+    );
+    expect(autoReq).toBeDefined();
+
+    h.dispatchMessage({
+      source: h.parentWindow,
+      origin: "https://host.example",
+      data: {
+        jsonrpc: "2.0",
+        id: autoReq?.id,
+        error: { code: -32601, message: "Tool not available" },
+      },
+    });
+    expect(h.elements.app.getAttribute("data-state")).toBe("unsupported");
   });
 });
