@@ -12,6 +12,7 @@ export interface RenderCoreInput {
   readonly content: string;
   readonly nonce: string;
   readonly targetOrigin: string;
+  readonly allowedOrigins?: readonly string[] | undefined;
   readonly assetBaseUrl: string;
   readonly initialTheme?: "light" | "dark" | undefined;
 }
@@ -26,6 +27,7 @@ export interface RenderErrorDocumentOptions {
   readonly message: string;
   readonly nonce: string;
   readonly targetOrigin: string;
+  readonly allowedOrigins?: readonly string[] | undefined;
   readonly artifactId: string;
   readonly versionNumber: number;
 }
@@ -302,6 +304,7 @@ html, body {
 export function renderErrorDocument(opts: RenderErrorDocumentOptions): string {
   const bridge = buildBridgeScript({
     targetOrigin: opts.targetOrigin,
+    allowedOrigins: opts.allowedOrigins,
     artifactId: opts.artifactId,
     versionNumber: opts.versionNumber,
   });
@@ -359,6 +362,7 @@ export function renderErrorDocument(opts: RenderErrorDocumentOptions): string {
 function renderHtmlArtifact(input: RenderCoreInput): string {
   const bridge = buildBridgeScript({
     targetOrigin: input.targetOrigin,
+    allowedOrigins: input.allowedOrigins,
     artifactId: input.artifactId,
     versionNumber: input.versionNumber,
   });
@@ -409,6 +413,7 @@ function renderSvgArtifact(input: RenderCoreInput): string {
       message: "Invalid or empty SVG document: expected a root <svg> element.",
       nonce: input.nonce,
       targetOrigin: input.targetOrigin,
+      allowedOrigins: input.allowedOrigins,
       artifactId: input.artifactId,
       versionNumber: input.versionNumber,
     });
@@ -416,6 +421,7 @@ function renderSvgArtifact(input: RenderCoreInput): string {
 
   const bridge = buildBridgeScript({
     targetOrigin: input.targetOrigin,
+    allowedOrigins: input.allowedOrigins,
     artifactId: input.artifactId,
     versionNumber: input.versionNumber,
   });
@@ -559,6 +565,7 @@ function renderSvgArtifact(input: RenderCoreInput): string {
 function renderMermaidArtifact(input: RenderCoreInput): string {
   const bridge = buildBridgeScript({
     targetOrigin: input.targetOrigin,
+    allowedOrigins: input.allowedOrigins,
     artifactId: input.artifactId,
     versionNumber: input.versionNumber,
   });
@@ -740,6 +747,7 @@ function renderMermaidArtifact(input: RenderCoreInput): string {
 function renderMarkdownArtifact(input: RenderCoreInput): string {
   const bridge = buildBridgeScript({
     targetOrigin: input.targetOrigin,
+    allowedOrigins: input.allowedOrigins,
     artifactId: input.artifactId,
     versionNumber: input.versionNumber,
   });
@@ -880,6 +888,7 @@ function renderMarkdownArtifact(input: RenderCoreInput): string {
 function renderCodeArtifact(input: RenderCoreInput): string {
   const bridge = buildBridgeScript({
     targetOrigin: input.targetOrigin,
+    allowedOrigins: input.allowedOrigins,
     artifactId: input.artifactId,
     versionNumber: input.versionNumber,
   });
@@ -1020,6 +1029,7 @@ export function renderCoreArtifact(input: RenderCoreInput): RenderCoreOutput {
           message: `Renderer for "${input.mimeType}" is not enabled in the core preview runtime.`,
           nonce: input.nonce,
           targetOrigin: input.targetOrigin,
+          allowedOrigins: input.allowedOrigins,
           artifactId: input.artifactId,
           versionNumber: input.versionNumber,
         }),

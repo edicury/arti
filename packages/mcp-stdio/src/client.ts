@@ -22,6 +22,7 @@ import {
   type ListArtifactsQueryInput,
   type ListBoardsResponse,
   type ListFoldersResponse,
+  type PreviewTokenResponse,
   type PublishArtifactRequestInput,
   type PublishArtifactResponse,
   type PublishFolderRequestInput,
@@ -297,6 +298,18 @@ export class StdioApiClient {
 
   async deleteArtifact(artifactId: string): Promise<void> {
     await this.#requestJson<void>("DELETE", `/v1/artifacts/${encodeURIComponent(artifactId)}`);
+  }
+
+  async mintPreviewToken(
+    artifactId: string,
+    version?: number | string,
+  ): Promise<PreviewTokenResponse> {
+    const body = version !== undefined ? { version } : {};
+    return this.#requestJson<PreviewTokenResponse>(
+      "POST",
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/preview-token`,
+      body,
+    );
   }
 
   async createFolder(input: CreateFolderRequest): Promise<Folder> {

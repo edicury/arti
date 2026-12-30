@@ -2,6 +2,7 @@ import { jwtVerify, SignJWT } from "jose";
 import { unauthorized } from "../errors.js";
 
 export const DEFAULT_PREVIEW_TOKEN_TTL_SECONDS = 300;
+export const MAX_PREVIEW_TOKEN_TTL_SECONDS = 300;
 
 export interface PreviewTokenPayload {
   readonly purpose: "preview";
@@ -30,6 +31,17 @@ export async function mintPreviewToken(
   secret: string,
   ttlSeconds = DEFAULT_PREVIEW_TOKEN_TTL_SECONDS,
 ): Promise<MintedPreviewToken> {
+  if (
+    !Number.isFinite(ttlSeconds) ||
+    !Number.isInteger(ttlSeconds) ||
+    ttlSeconds <= 0 ||
+    ttlSeconds > MAX_PREVIEW_TOKEN_TTL_SECONDS
+  ) {
+    throw new RangeError(
+      `Preview token TTL must be a positive integer <= ${MAX_PREVIEW_TOKEN_TTL_SECONDS} seconds`,
+    );
+  }
+
   const nowSeconds = Math.floor(Date.now() / 1000);
   const expSeconds = nowSeconds + ttlSeconds;
 

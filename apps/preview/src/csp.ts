@@ -59,11 +59,8 @@ export function buildCspHeader(mimeType: ArtifactMimeType, opts: BuildCspOptions
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "font-src 'self' data: https:",
+    "connect-src 'none'",
   ];
-
-  if (isReactOrMdx || isVegaLite || isHtml) {
-    directives.push("connect-src 'none'");
-  }
 
   return directives.join("; ");
 }

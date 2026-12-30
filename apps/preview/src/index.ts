@@ -1,5 +1,15 @@
-export { type CreatePreviewAppOptions, createPreviewApp } from "./app.js";
-export { type PreviewConfig, parsePreviewConfig, previewConfigSchema } from "./config.js";
+export {
+  type CreatePreviewAppOptions,
+  createPreviewApp,
+  redactPreviewTokenFromText,
+} from "./app.js";
+export {
+  buildPrivateFrameAncestors,
+  type PreviewConfig,
+  parsePreviewConfig,
+  previewConfigSchema,
+  validatePreviewFrameAncestorOrigin,
+} from "./config.js";
 export {
   applySecurityHeaders,
   type BuildCspOptions,

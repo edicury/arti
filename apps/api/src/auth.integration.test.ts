@@ -18,6 +18,7 @@ import type {
   ShareLink,
 } from "@arti/shared";
 import { LocalFsStorageAdapter } from "@arti/storage";
+import { decodeJwt, SignJWT } from "jose";
 import { afterEach, describe, expect, it } from "vitest";
 import { type ApiLogger, createApp } from "./app.js";
 import type {
@@ -25,6 +26,7 @@ import type {
   OAuthFetchFn,
   ProtectedResourceMetadata,
 } from "./auth/oauth-service.js";
+import { mintPreviewToken } from "./auth/preview-token.js";
 import { type ApiConfig, parseApiConfig } from "./config.js";
 
 const silentLogger: ApiLogger = {
@@ -893,7 +895,7 @@ describe("Phase 03 Auth, API Keys, and OAuth 2.1 integration", () => {
 
   describe("Signed preview capability tokens", () => {
     it("mints scoped preview tokens, serves matching artifact/version, blocks cross-version/cross-artifact (403) and mutations (401)", async () => {
-      const { app } = await createTestHarness({
+      const { app, config } = await createTestHarness({
         configOverrides: { authMode: "multi-user" },
       });
 
@@ -955,12 +957,32 @@ describe("Phase 03 Auth, API Keys, and OAuth 2.1 integration", () => {
         }),
       );
       expect(mintRes.status).toBe(200);
+      expect(mintRes.headers.get("cache-control")).toBe("no-store");
       const minted = (await mintRes.json()) as PreviewTokenResponse;
       expect(minted.artifactId).toBe(artifactA.artifact.id);
       expect(minted.versionNumber).toBe(1);
       expect(minted.token).toBeTruthy();
       expect(minted.previewUrl).toBe(
         `http://localhost:4001/p/${artifactA.artifact.id}/1?token=${minted.token}`,
+      );
+      const decodedMinted = decodeJwt(minted.token);
+      expect((decodedMinted.exp as number) - (decodedMinted.iat as number)).toBeLessThanOrEqual(
+        300,
+      );
+
+      // Minting without explicit version resolves "latest" to exact integer version 2
+      const mintLatestRes = await app.request(
+        jsonRequest(`/v1/artifacts/${artifactA.artifact.id}/preview-token`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${user.accessToken}` },
+          body: {},
+        }),
+      );
+      expect(mintLatestRes.status).toBe(200);
+      const mintedLatest = (await mintLatestRes.json()) as PreviewTokenResponse;
+      expect(mintedLatest.versionNumber).toBe(2);
+      expect(mintedLatest.previewUrl).toBe(
+        `http://localhost:4001/p/${artifactA.artifact.id}/2?token=${mintedLatest.token}`,
       );
 
       // Token works for Artifact A v1 via Authorization header
@@ -1052,6 +1074,43 @@ describe("Phase 03 Auth, API Keys, and OAuth 2.1 integration", () => {
         },
       );
       expect(accessTokenOnPreviewRes.status).toBe(401);
+
+      // Expired preview token returns 401
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const expiredPreviewToken = await new SignJWT({
+        purpose: "preview",
+        artifactId: artifactA.artifact.id,
+        versionNumber: 1,
+        workspaceId: user.user.workspaceId,
+      })
+        .setProtectedHeader({ alg: "HS256", typ: "JWT" })
+        .setIssuedAt(nowSeconds - 600)
+        .setExpirationTime(nowSeconds - 60)
+        .sign(new TextEncoder().encode(config.jwtSecret));
+      const expiredPreviewRes = await app.request(
+        `/v1/internal/preview/artifacts/${artifactA.artifact.id}/versions/1`,
+        {
+          headers: { Authorization: `Bearer ${expiredPreviewToken}` },
+        },
+      );
+      expect(expiredPreviewRes.status).toBe(401);
+
+      // Wrong-workspace preview token cannot read Artifact A (404 workspace isolation)
+      const wrongWorkspaceToken = await mintPreviewToken(
+        {
+          artifactId: artifactA.artifact.id,
+          versionNumber: 1,
+          workspaceId: "ws_other_workspace_id",
+        },
+        config.jwtSecret,
+      );
+      const wrongWorkspaceRes = await app.request(
+        `/v1/internal/preview/artifacts/${artifactA.artifact.id}/versions/1`,
+        {
+          headers: { Authorization: `Bearer ${wrongWorkspaceToken.token}` },
+        },
+      );
+      expect(wrongWorkspaceRes.status).toBe(404);
     });
   });
 });

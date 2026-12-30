@@ -19,10 +19,14 @@ const WEB_ORIGIN = "https://arti.example.com";
 const MCP_ORIGIN = "https://mcp.arti.example.com";
 
 const NOW = "2026-01-15T12:00:00.000Z";
+const EXPIRES_AT = "2026-01-15T12:15:00.000Z";
 const SHA = "b".repeat(64);
 const ARTIFACT_ID = "art_01HZX8K3J5M7N9P2Q4R6S8T0VW";
 const VERSION_1_ID = "ver_01HZX8K3J5M7N9P2Q4R6S8T0V1";
+const VERSION_2_ID = "ver_01HZX8K3J5M7N9P2Q4R6S8T0V2";
+const VERSION_3_ID = "ver_01HZX8K3J5M7N9P2Q4R6S8T0V3";
 const WORKSPACE_ID = "ws_01HZX8K3J5M7N9P2Q4R6S8T0WS";
+const PREVIEW_TOKEN_SECRET = "eyJhbGciOiJIUzI1NiJ9.c2NvcGVkX3ByZXZpZXdfdG9rZW4.sig_test_123";
 
 const SAMPLE_ARTIFACT = {
   id: ARTIFACT_ID,
@@ -59,6 +63,22 @@ const SAMPLE_VERSION_1 = {
   createdAt: NOW,
 } as const;
 
+const SAMPLE_VERSION_2 = {
+  ...SAMPLE_VERSION_1,
+  id: VERSION_2_ID,
+  versionNumber: 2,
+  parentVersionId: VERSION_1_ID,
+  changeSummary: "Updated chart",
+} as const;
+
+const SAMPLE_VERSION_3 = {
+  ...SAMPLE_VERSION_1,
+  id: VERSION_3_ID,
+  versionNumber: 3,
+  parentVersionId: VERSION_2_ID,
+  changeSummary: "Reverted to v1",
+} as const;
+
 const SAMPLE_FILE = {
   versionId: VERSION_1_ID,
   path: "App.tsx",
@@ -81,11 +101,44 @@ function createTestConfig(): McpConfig {
   };
 }
 
-function createMockFetch(): FetchFn {
+function createMockFetch(options?: {
+  readonly failPreviewToken?: boolean;
+  readonly previewTokenRequests?: Array<{ readonly pathname: string; readonly body: unknown }>;
+}): FetchFn {
   return async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const method = (init?.method ?? "GET").toUpperCase();
     const pathname = new URL(url).pathname;
+    let body: unknown;
+    if (typeof init?.body === "string" && init.body.length > 0) {
+      try {
+        body = JSON.parse(init.body);
+      } catch {
+        body = init.body;
+      }
+    }
+
+    if (method === "POST" && pathname === `/v1/artifacts/${ARTIFACT_ID}/preview-token`) {
+      options?.previewTokenRequests?.push({ pathname, body });
+      if (options?.failPreviewToken) {
+        return new Response(
+          JSON.stringify({ error: { code: "INTERNAL_ERROR", message: "Mint failed" } }),
+          { status: 500, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      const reqVersion = (body as { readonly version?: number | string } | undefined)?.version;
+      const versionNumber = typeof reqVersion === "number" ? reqVersion : 1;
+      return new Response(
+        JSON.stringify({
+          token: PREVIEW_TOKEN_SECRET,
+          expiresAt: EXPIRES_AT,
+          previewUrl: `${PREVIEW_ORIGIN}/p/${ARTIFACT_ID}/${versionNumber}?token=${PREVIEW_TOKEN_SECRET}`,
+          artifactId: ARTIFACT_ID,
+          versionNumber,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
 
     if (method === "POST" && pathname === "/v1/artifacts") {
       return new Response(
@@ -101,6 +154,68 @@ function createMockFetch(): FetchFn {
       );
     }
 
+    if (method === "GET" && pathname === `/v1/artifacts/${ARTIFACT_ID}`) {
+      return new Response(
+        JSON.stringify({
+          artifact: SAMPLE_ARTIFACT,
+          latestVersion: SAMPLE_VERSION_1,
+          files: [SAMPLE_FILE],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    if (method === "PATCH" && pathname === `/v1/artifacts/${ARTIFACT_ID}`) {
+      const patch = (body ?? {}) as { readonly title?: string };
+      return new Response(
+        JSON.stringify({
+          ...SAMPLE_ARTIFACT,
+          title: patch.title ?? SAMPLE_ARTIFACT.title,
+          latestVersionNumber: 2,
+          latestVersionId: VERSION_2_ID,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    if (method === "POST" && pathname === `/v1/artifacts/${ARTIFACT_ID}/versions`) {
+      return new Response(
+        JSON.stringify({
+          version: SAMPLE_VERSION_2,
+          files: [{ ...SAMPLE_FILE, versionId: VERSION_2_ID }],
+        }),
+        { status: 201, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    if (method === "POST" && pathname === `/v1/artifacts/${ARTIFACT_ID}/restore`) {
+      return new Response(
+        JSON.stringify({
+          version: SAMPLE_VERSION_3,
+          files: [{ ...SAMPLE_FILE, versionId: VERSION_3_ID }],
+        }),
+        { status: 201, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    if (method === "POST" && pathname === `/v1/artifacts/${ARTIFACT_ID}/publish`) {
+      return new Response(
+        JSON.stringify({
+          artifact: {
+            ...SAMPLE_ARTIFACT,
+            visibility: "public",
+            slug: "quarterly-revenue",
+            publishedVersionId: VERSION_1_ID,
+          },
+          publishedVersionId: VERSION_1_ID,
+          slug: "quarterly-revenue",
+          publicUrl: `${WEB_ORIGIN}/s/quarterly-revenue`,
+          embedUrl: `${WEB_ORIGIN}/embed/quarterly-revenue`,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
     return new Response(JSON.stringify({ error: { code: "NOT_FOUND", message: "Not found" } }), {
       status: 404,
       headers: { "Content-Type": "application/json" },
@@ -113,6 +228,21 @@ interface JsonRpcResponse {
   readonly id?: number | string | null;
   readonly result?: Record<string, unknown>;
   readonly error?: { readonly code: number; readonly message: string };
+}
+
+interface ToolCallRpcResult {
+  readonly isError?: boolean;
+  readonly content?: Array<{ readonly type: string; readonly text?: string }>;
+  readonly structuredContent?: Record<string, unknown>;
+  readonly _meta?: {
+    readonly artiPreview?: {
+      readonly previewUrl?: string;
+      readonly expiresAt?: string;
+      readonly artifactId?: string;
+      readonly versionNumber?: number;
+      readonly previewOrigin?: string;
+    };
+  };
 }
 
 async function postMcpRpc(
@@ -182,6 +312,16 @@ async function initializeSession(app: ReturnType<typeof createMcpApp>): Promise<
   return sessionId;
 }
 
+function assertNoTokenLeakInModelFields(result: ToolCallRpcResult): void {
+  const serializedContent = JSON.stringify(result.content ?? []);
+  const serializedStructured = JSON.stringify(result.structuredContent ?? {});
+  for (const serialized of [serializedContent, serializedStructured]) {
+    expect(serialized).not.toContain("?token=");
+    expect(serialized).not.toContain(PREVIEW_TOKEN_SECRET);
+    expect(serialized).not.toContain(`/p/${ARTIFACT_ID}/v/`);
+  }
+}
+
 describe("Phase 11 — MCP Apps inline UI", () => {
   it("lists ui://arti/viewer in resources/list with mcp-app MIME type and strict _meta.ui.csp", async () => {
     const app = createMcpApp({
@@ -229,7 +369,7 @@ describe("Phase 11 — MCP Apps inline UI", () => {
     expect(serializedCsp).not.toContain("unsafe-eval");
   });
 
-  it("reads self-contained ui://arti/viewer HTML under 150 KiB gzipped with SEP-1865 bridge hooks and sandbox", async () => {
+  it("reads self-contained ui://arti/viewer HTML under 150 KiB gzipped with SEP-1865 bridge hooks and hardened sandbox", async () => {
     const app = createMcpApp({
       config: createTestConfig(),
       fetchFn: createMockFetch(),
@@ -276,9 +416,11 @@ describe("Phase 11 — MCP Apps inline UI", () => {
     expect(html).toContain("ui/size-changed");
     expect(html).toContain("ui/open-link");
     expect(html).toMatch(/sandbox["']?\s*[,=]\s*["']allow-scripts["']/);
+    expect(html).not.toContain("allow-same-origin");
+    expect(html).toMatch(/referrerpolicy["']?\s*[,=]\s*["']no-referrer["']/);
   });
 
-  it("attaches _meta.ui.resourceUri to all 5 UI tools and excludes non-UI tools like delete_artifact", async () => {
+  it("attaches _meta.ui.resourceUri to all 5 UI tools, marks mint_preview_token app-visible-only, and excludes non-UI tools", async () => {
     const app = createMcpApp({
       config: createTestConfig(),
       fetchFn: createMockFetch(),
@@ -296,7 +438,13 @@ describe("Phase 11 — MCP Apps inline UI", () => {
 
     const tools = (res.body.result?.tools ?? []) as Array<{
       readonly name: string;
-      readonly _meta?: { readonly ui?: { readonly resourceUri?: string } };
+      readonly annotations?: { readonly readOnlyHint?: boolean };
+      readonly _meta?: {
+        readonly ui?: {
+          readonly resourceUri?: string;
+          readonly visibility?: readonly string[];
+        };
+      };
     }>;
 
     expect(tools).toHaveLength(ARTI_TOOL_NAMES.length);
@@ -305,6 +453,9 @@ describe("Phase 11 — MCP Apps inline UI", () => {
     for (const tool of tools) {
       if (uiToolSet.has(tool.name)) {
         expect(tool._meta?.ui?.resourceUri).toBe(MCP_APP_RESOURCE_URI);
+      } else if (tool.name === "mint_preview_token") {
+        expect(tool._meta?.ui?.visibility).toEqual(["app"]);
+        expect(tool.annotations?.readOnlyHint).toBe(true);
       } else {
         expect(tool._meta?.ui).toBeUndefined();
       }
@@ -315,44 +466,20 @@ describe("Phase 11 — MCP Apps inline UI", () => {
     expect(deleteTool?._meta?.ui).toBeUndefined();
   });
 
-  it("enforces PREVIEW_ORIGIN origin-mismatch defense in shared validator and viewer HTML", () => {
-    expect(isValidPreviewOriginUrl(`${PREVIEW_ORIGIN}/p/${ARTIFACT_ID}/v/1`, PREVIEW_ORIGIN)).toBe(
-      true,
-    );
-    expect(isValidPreviewOriginUrl("https://evil.example.com/p/art_1/v/1", PREVIEW_ORIGIN)).toBe(
-      false,
-    );
-    expect(isValidPreviewOriginUrl("javascript:alert(1)", PREVIEW_ORIGIN)).toBe(false);
-    expect(isValidPreviewOriginUrl("data:text/html,<h1>x</h1>", PREVIEW_ORIGIN)).toBe(false);
-    expect(
-      isValidPreviewOriginUrl(`${PREVIEW_ORIGIN}/p/art_1/v/1`, "https://*.arti.example.com"),
-    ).toBe(false);
-
-    const html = buildMcpAppViewerHtml({
-      previewOrigin: PREVIEW_ORIGIN,
-      apiOrigin: API_ORIGIN,
-    });
-    expect(html).toContain(PREVIEW_ORIGIN);
-    expect(html).toContain("isValidPreviewOriginUrl");
-    expect(html).toContain("securityError");
-    // Verify iframe.src is only assigned after previewUrl passes origin validation
-    expect(html).toContain("isValidPreviewOriginUrl(sc.previewUrl, CONFIG.previewOrigin)");
-    expect(html).toContain("unmountPreviewIframe()");
-    expect(html).toContain("iframe.src = url");
-  });
-
-  it("provides full human-readable text fallback alongside structuredContent for non-UI hosts", async () => {
+  it("returns normalized payload + UI-only _meta.artiPreview across create/update/get/revert/publish without leaking tokens", async () => {
+    const previewTokenRequests: Array<{ readonly pathname: string; readonly body: unknown }> = [];
     const app = createMcpApp({
       config: createTestConfig(),
-      fetchFn: createMockFetch(),
+      fetchFn: createMockFetch({ previewTokenRequests }),
     });
     const sessionId = await initializeSession(app);
 
-    const res = await postMcpRpc(
+    // 1. create_artifact
+    const createRes = await postMcpRpc(
       app,
       {
         jsonrpc: "2.0",
-        id: 5,
+        id: 10,
         method: "tools/call",
         params: {
           name: "create_artifact",
@@ -365,33 +492,311 @@ describe("Phase 11 — MCP Apps inline UI", () => {
       },
       sessionId,
     );
+    const created = createRes.body.result as ToolCallRpcResult;
+    expect(created.isError).toBeUndefined();
+    assertNoTokenLeakInModelFields(created);
+    expect(created.content?.[0]?.text).toContain(`${WEB_ORIGIN}/a/${ARTIFACT_ID}?v=1`);
+    expect(created.structuredContent).toMatchObject({
+      artifactId: ARTIFACT_ID,
+      versionId: VERSION_1_ID,
+      versionNumber: 1,
+      title: SAMPLE_ARTIFACT.title,
+      mimeType: SAMPLE_ARTIFACT.mimeType,
+      workbenchUrl: `${WEB_ORIGIN}/a/${ARTIFACT_ID}?v=1`,
+    });
+    expect(created.structuredContent?.artifact).toBeDefined();
+    expect(created.structuredContent?.version).toBeDefined();
+    expect(created._meta?.artiPreview).toEqual({
+      previewUrl: `${PREVIEW_ORIGIN}/p/${ARTIFACT_ID}/1?token=${PREVIEW_TOKEN_SECRET}`,
+      expiresAt: EXPIRES_AT,
+      artifactId: ARTIFACT_ID,
+      versionNumber: 1,
+      previewOrigin: PREVIEW_ORIGIN,
+    });
+
+    const parsedPayload = mcpAppArtifactPayloadSchema.safeParse({
+      artifactId: created.structuredContent?.artifactId,
+      versionId: created.structuredContent?.versionId,
+      versionNumber: created.structuredContent?.versionNumber,
+      title: created.structuredContent?.title,
+      mimeType: created.structuredContent?.mimeType,
+      workbenchUrl: created.structuredContent?.workbenchUrl,
+    });
+    expect(parsedPayload.success).toBe(true);
+
+    // 2. update_artifact
+    const updateRes = await postMcpRpc(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: {
+          name: "update_artifact",
+          arguments: {
+            artifactId: ARTIFACT_ID,
+            title: "Updated Revenue Chart",
+            content: "export default function App() { return <div>v2</div>; }",
+          },
+        },
+      },
+      sessionId,
+    );
+    const updated = updateRes.body.result as ToolCallRpcResult;
+    expect(updated.isError).toBeUndefined();
+    assertNoTokenLeakInModelFields(updated);
+    expect(updated.structuredContent).toMatchObject({
+      artifactId: ARTIFACT_ID,
+      versionId: VERSION_2_ID,
+      versionNumber: 2,
+      title: "Updated Revenue Chart",
+      mimeType: SAMPLE_ARTIFACT.mimeType,
+      workbenchUrl: `${WEB_ORIGIN}/a/${ARTIFACT_ID}?v=2`,
+    });
+    expect(updated._meta?.artiPreview).toEqual({
+      previewUrl: `${PREVIEW_ORIGIN}/p/${ARTIFACT_ID}/2?token=${PREVIEW_TOKEN_SECRET}`,
+      expiresAt: EXPIRES_AT,
+      artifactId: ARTIFACT_ID,
+      versionNumber: 2,
+      previewOrigin: PREVIEW_ORIGIN,
+    });
+
+    // 3. get_artifact
+    const getRes = await postMcpRpc(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 12,
+        method: "tools/call",
+        params: {
+          name: "get_artifact",
+          arguments: { artifactId: ARTIFACT_ID },
+        },
+      },
+      sessionId,
+    );
+    const fetched = getRes.body.result as ToolCallRpcResult;
+    expect(fetched.isError).toBeUndefined();
+    assertNoTokenLeakInModelFields(fetched);
+    expect(fetched.structuredContent).toMatchObject({
+      artifactId: ARTIFACT_ID,
+      versionId: VERSION_1_ID,
+      versionNumber: 1,
+      title: SAMPLE_ARTIFACT.title,
+      mimeType: SAMPLE_ARTIFACT.mimeType,
+      workbenchUrl: `${WEB_ORIGIN}/a/${ARTIFACT_ID}?v=1`,
+    });
+    expect(fetched._meta?.artiPreview).toEqual({
+      previewUrl: `${PREVIEW_ORIGIN}/p/${ARTIFACT_ID}/1?token=${PREVIEW_TOKEN_SECRET}`,
+      expiresAt: EXPIRES_AT,
+      artifactId: ARTIFACT_ID,
+      versionNumber: 1,
+      previewOrigin: PREVIEW_ORIGIN,
+    });
+
+    // 4. revert_artifact
+    const revertRes = await postMcpRpc(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 13,
+        method: "tools/call",
+        params: {
+          name: "revert_artifact",
+          arguments: { artifactId: ARTIFACT_ID, targetVersion: 1 },
+        },
+      },
+      sessionId,
+    );
+    const reverted = revertRes.body.result as ToolCallRpcResult;
+    expect(reverted.isError).toBeUndefined();
+    assertNoTokenLeakInModelFields(reverted);
+    expect(reverted.structuredContent).toMatchObject({
+      artifactId: ARTIFACT_ID,
+      versionId: VERSION_3_ID,
+      versionNumber: 3,
+      workbenchUrl: `${WEB_ORIGIN}/a/${ARTIFACT_ID}?v=3`,
+    });
+    expect(reverted._meta?.artiPreview).toEqual({
+      previewUrl: `${PREVIEW_ORIGIN}/p/${ARTIFACT_ID}/3?token=${PREVIEW_TOKEN_SECRET}`,
+      expiresAt: EXPIRES_AT,
+      artifactId: ARTIFACT_ID,
+      versionNumber: 3,
+      previewOrigin: PREVIEW_ORIGIN,
+    });
+
+    // 5. publish_artifact
+    const publishRes = await postMcpRpc(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 14,
+        method: "tools/call",
+        params: {
+          name: "publish_artifact",
+          arguments: { artifactId: ARTIFACT_ID, visibility: "public" },
+        },
+      },
+      sessionId,
+    );
+    const published = publishRes.body.result as ToolCallRpcResult;
+    expect(published.isError).toBeUndefined();
+    assertNoTokenLeakInModelFields(published);
+    expect(published.structuredContent).toMatchObject({
+      artifactId: ARTIFACT_ID,
+      versionNumber: 1,
+      title: SAMPLE_ARTIFACT.title,
+      mimeType: SAMPLE_ARTIFACT.mimeType,
+      workbenchUrl: `${WEB_ORIGIN}/a/${ARTIFACT_ID}?v=1`,
+      shareUrl: `${WEB_ORIGIN}/s/quarterly-revenue`,
+    });
+    expect(published._meta?.artiPreview).toEqual({
+      previewUrl: `${PREVIEW_ORIGIN}/p/${ARTIFACT_ID}/1?token=${PREVIEW_TOKEN_SECRET}`,
+      expiresAt: EXPIRES_AT,
+      artifactId: ARTIFACT_ID,
+      versionNumber: 1,
+      previewOrigin: PREVIEW_ORIGIN,
+    });
+
+    expect(previewTokenRequests).toHaveLength(5);
+  });
+
+  it("degrades gracefully with stable workbenchUrl if preview token minting fails", async () => {
+    const app = createMcpApp({
+      config: createTestConfig(),
+      fetchFn: createMockFetch({ failPreviewToken: true }),
+    });
+    const sessionId = await initializeSession(app);
+
+    const res = await postMcpRpc(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 20,
+        method: "tools/call",
+        params: {
+          name: "get_artifact",
+          arguments: { artifactId: ARTIFACT_ID },
+        },
+      },
+      sessionId,
+    );
+
+    const result = res.body.result as ToolCallRpcResult;
+    expect(result.isError).toBeUndefined();
+    assertNoTokenLeakInModelFields(result);
+    expect(result.structuredContent?.workbenchUrl).toBe(`${WEB_ORIGIN}/a/${ARTIFACT_ID}?v=1`);
+    expect(result._meta).toBeUndefined();
+  });
+
+  it("mints version-scoped preview capability via app-only mint_preview_token tool without leaking token in model fields", async () => {
+    const previewTokenRequests: Array<{ readonly pathname: string; readonly body: unknown }> = [];
+    const app = createMcpApp({
+      config: createTestConfig(),
+      fetchFn: createMockFetch({ previewTokenRequests }),
+    });
+    const sessionId = await initializeSession(app);
+
+    const res = await postMcpRpc(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 21,
+        method: "tools/call",
+        params: {
+          name: "mint_preview_token",
+          arguments: { artifactId: ARTIFACT_ID, version: 2 },
+        },
+      },
+      sessionId,
+    );
 
     expect(res.response.status).toBe(200);
     expect(res.body.error).toBeUndefined();
-
-    const result = res.body.result as {
-      readonly isError?: boolean;
-      readonly content?: Array<{ readonly type: string; readonly text?: string }>;
-      readonly structuredContent?: Record<string, unknown>;
-    };
-
+    const result = res.body.result as ToolCallRpcResult;
     expect(result.isError).toBeUndefined();
-    const text = result.content?.[0]?.text ?? "";
-    expect(text).toContain(ARTIFACT_ID);
-    expect(text).toContain(`${WEB_ORIGIN}/a/${ARTIFACT_ID}?v=1`);
-    expect(text).toContain(`${PREVIEW_ORIGIN}/p/${ARTIFACT_ID}/v/1`);
+    assertNoTokenLeakInModelFields(result);
 
-    const sc = result.structuredContent;
-    expect(sc).toBeDefined();
-    const parsedPayload = mcpAppArtifactPayloadSchema.safeParse({
-      artifactId: sc?.artifactId,
-      versionId: sc?.versionId,
-      versionNumber: sc?.versionNumber,
-      previewUrl: sc?.previewUrl,
-      workbenchUrl: sc?.workbenchUrl,
+    expect(previewTokenRequests).toEqual([
+      {
+        pathname: `/v1/artifacts/${ARTIFACT_ID}/preview-token`,
+        body: { version: 2 },
+      },
+    ]);
+    expect(result.structuredContent).toEqual({
+      artifactId: ARTIFACT_ID,
+      versionNumber: 2,
+      expiresAt: EXPIRES_AT,
+      workbenchUrl: `${WEB_ORIGIN}/a/${ARTIFACT_ID}?v=2`,
     });
-    expect(parsedPayload.success).toBe(true);
-    expect(sc?.previewUrl).toBe(`${PREVIEW_ORIGIN}/p/${ARTIFACT_ID}/v/1`);
-    expect(sc?.workbenchUrl).toBe(`${WEB_ORIGIN}/a/${ARTIFACT_ID}?v=1`);
+    expect(result._meta?.artiPreview).toEqual({
+      previewUrl: `${PREVIEW_ORIGIN}/p/${ARTIFACT_ID}/2?token=${PREVIEW_TOKEN_SECRET}`,
+      expiresAt: EXPIRES_AT,
+      artifactId: ARTIFACT_ID,
+      versionNumber: 2,
+      previewOrigin: PREVIEW_ORIGIN,
+    });
+  });
+
+  it("enforces viewer HTML security invariants, strict postMessage source checks, timeout, and mint_preview_token refresh", () => {
+    expect(
+      isValidPreviewOriginUrl(`${PREVIEW_ORIGIN}/p/${ARTIFACT_ID}/1?token=abc`, PREVIEW_ORIGIN),
+    ).toBe(true);
+    expect(isValidPreviewOriginUrl("https://evil.example.com/p/art_1/1", PREVIEW_ORIGIN)).toBe(
+      false,
+    );
+    expect(isValidPreviewOriginUrl("javascript:alert(1)", PREVIEW_ORIGIN)).toBe(false);
+    expect(isValidPreviewOriginUrl("data:text/html,<h1>x</h1>", PREVIEW_ORIGIN)).toBe(false);
+    expect(
+      isValidPreviewOriginUrl(`${PREVIEW_ORIGIN}/p/art_1/1`, "https://*.arti.example.com"),
+    ).toBe(false);
+
+    const html = buildMcpAppViewerHtml({
+      previewOrigin: PREVIEW_ORIGIN,
+      apiOrigin: API_ORIGIN,
+    });
+
+    // Strict iframe sandboxing and referrer policy
+    expect(html).toContain('iframe.setAttribute("sandbox", "allow-scripts")');
+    expect(html).not.toContain("allow-same-origin");
+    expect(html).toContain('iframe.setAttribute("referrerpolicy", "no-referrer")');
+
+    // Preview URL validation enforces origin + canonical /p/<artifactId>/<version> path
+    expect(html).toContain(PREVIEW_ORIGIN);
+    expect(html).toContain("isValidPreviewOriginUrl");
+    expect(html).toContain(
+      '"/p/" + encodeURIComponent(expectedArtifactId) + "/" + String(expectedVersionNumber)',
+    );
+    expect(html).toContain("unmountPreviewIframe()");
+
+    // Strict postMessage checks:
+    // 1. arti.bridge.v1 messages ONLY from mountedIframe.contentWindow with origin check
+    expect(html).toContain("mountedIframe && event.source === mountedIframe.contentWindow");
+    expect(html).toContain('event.origin !== CONFIG.previewOrigin && event.origin !== "null"');
+    expect(html).toContain('BRIDGE_PROTOCOL = "arti.bridge.v1"');
+    expect(html).toContain('bridgeData.type === "arti:ready"');
+    expect(html).toContain('bridgeData.type === "arti:error"');
+
+    // 2. Host JSON-RPC messages ONLY from window.parent
+    expect(html).toContain(
+      "!window.parent || window.parent === window || event.source !== window.parent",
+    );
+
+    // 10s readiness timeout & explicit diagnostic states
+    expect(html).toContain("READINESS_TIMEOUT_MS = 10000");
+    expect(html).toContain('state.renderState = "timeout"');
+    expect(html).toContain('state.renderState = "expired"');
+    expect(html).toContain('state.renderState = "error"');
+    expect(html).toContain('state.renderState = "unsupported"');
+    expect(html).toContain('state.renderState = "ready"');
+
+    // Refresh calls tools/call for mint_preview_token with exact artifactId & version
+    expect(html).toContain('"tools/call"');
+    expect(html).toContain('name: "mint_preview_token"');
+    expect(html).toContain("version: state.versionNumber");
+
+    // Copy Link & Open Fullscreen use getStableUrl() (never previewUrl)
+    expect(html).toContain("return state.workbenchUrl || state.shareUrl || null;");
+    expect(html).not.toContain("console.");
   });
 });
