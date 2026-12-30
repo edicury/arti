@@ -12,6 +12,7 @@ import {
   type AuthSessionResponse,
   apiErrorSchema,
   type BoardCard,
+  type BoardCardAttachment,
   type BoardCardDetailResponse,
   type BoardCardEvent,
   type BoardColumn,
@@ -32,6 +33,7 @@ import {
   type GetFolderResponse,
   type ListApiKeysResponse,
   type ListArtifactsQueryInput,
+  type ListBoardCardAttachmentsResponse,
   type ListBoardsResponse,
   type ListDeletedLanesResponse,
   type ListFoldersResponse,
@@ -101,13 +103,54 @@ export interface ApiClientOptions {
   readonly onUnauthorized?: (() => void) | undefined;
 }
 
+export interface DownloadedAttachmentBlob {
+  readonly blob: Blob;
+  readonly contentType: string;
+  readonly filename: string | null;
+}
+
 interface RequestOptions {
   readonly method?: string;
   readonly body?: unknown;
+  readonly rawBody?: BodyInit;
   readonly headers?: Record<string, string>;
+  readonly signal?: AbortSignal | undefined;
   readonly skipAuth?: boolean;
   readonly skipAuthRefresh?: boolean;
-  readonly responseType?: "json" | "text" | "void";
+  readonly responseType?: "json" | "text" | "void" | "blob";
+}
+
+export function parseContentDispositionFilename(header: string | null): string | null {
+  if (header === null || header.trim().length === 0) {
+    return null;
+  }
+
+  const utf8Match = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
+  if (utf8Match?.[1] !== undefined) {
+    try {
+      const decoded = decodeURIComponent(utf8Match[1].trim());
+      if (decoded.length > 0) {
+        return decoded;
+      }
+    } catch {
+      // Fall through to quoted filename
+    }
+  }
+
+  const quotedMatch = /filename\s*=\s*"((?:[^"\\]|\\.)*)"/i.exec(header);
+  if (quotedMatch?.[1] !== undefined) {
+    const unescaped = quotedMatch[1].replace(/\\(["\\])/g, "$1").trim();
+    if (unescaped.length > 0) {
+      return unescaped;
+    }
+  }
+
+  const bareMatch = /filename\s*=\s*([^;\s]+)/i.exec(header);
+  if (bareMatch?.[1] !== undefined && bareMatch[1].trim().length > 0) {
+    return bareMatch[1].trim();
+  }
+
+  return null;
 }
 
 function normalizeBaseUrl(raw: string | undefined): string {
@@ -193,7 +236,11 @@ export class ArtiApiClient {
     const url = `${this.baseUrl}${path}`;
     const headers = new Headers(options.headers);
 
-    if (options.body !== undefined && !headers.has("Content-Type")) {
+    if (
+      options.rawBody === undefined &&
+      options.body !== undefined &&
+      !headers.has("Content-Type")
+    ) {
       headers.set("Content-Type", "application/json");
     }
 
@@ -205,9 +252,12 @@ export class ArtiApiClient {
       method: options.method ?? "GET",
       headers,
       credentials: "include",
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
     };
 
-    if (options.body !== undefined) {
+    if (options.rawBody !== undefined) {
+      init.body = options.rawBody;
+    } else if (options.body !== undefined) {
       init.body = JSON.stringify(options.body);
     }
 
@@ -241,6 +291,15 @@ export class ArtiApiClient {
 
     if (options.responseType === "void" || response.status === 204) {
       return undefined as T;
+    }
+
+    if (options.responseType === "blob") {
+      const blob = await response.blob();
+      return {
+        blob,
+        contentType: response.headers.get("content-type") ?? "application/octet-stream",
+        filename: parseContentDispositionFilename(response.headers.get("content-disposition")),
+      } as T;
     }
 
     if (options.responseType === "text") {
@@ -834,6 +893,87 @@ export class ArtiApiClient {
     const params = new URLSearchParams({ groupBy });
     return this.request<ListDeletedLanesResponse>(
       `/v1/boards/${encodeURIComponent(boardId)}/lanes/deleted?${params.toString()}`,
+    );
+  }
+
+  // Board Card Attachments API
+
+  async listCardAttachments(
+    boardId: string,
+    cardId: string,
+    query?: { readonly limit?: number; readonly offset?: number },
+  ): Promise<ListBoardCardAttachmentsResponse> {
+    const params = new URLSearchParams();
+    if (query?.limit !== undefined) {
+      params.set("limit", String(query.limit));
+    }
+    if (query?.offset !== undefined) {
+      params.set("offset", String(query.offset));
+    }
+    const qs = params.toString();
+    return this.request<ListBoardCardAttachmentsResponse>(
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/attachments${qs.length > 0 ? `?${qs}` : ""}`,
+    );
+  }
+
+  async uploadCardAttachment(
+    boardId: string,
+    cardId: string,
+    file: File | Blob,
+    options?: {
+      readonly filename?: string | undefined;
+      readonly idempotencyKey?: string | undefined;
+      readonly signal?: AbortSignal | undefined;
+    },
+  ): Promise<BoardCardAttachment> {
+    const formData = new FormData();
+    const resolvedFilename =
+      options?.filename ??
+      ("name" in file && typeof file.name === "string" && file.name.trim().length > 0
+        ? file.name
+        : "attachment");
+    formData.append("file", file, resolvedFilename);
+
+    const headers: Record<string, string> = {};
+    if (options?.idempotencyKey !== undefined && options.idempotencyKey.trim().length > 0) {
+      const key = options.idempotencyKey.trim();
+      formData.append("idempotencyKey", key);
+      headers["Idempotency-Key"] = key;
+    }
+
+    return this.request<BoardCardAttachment>(
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/attachments`,
+      {
+        method: "POST",
+        rawBody: formData,
+        headers,
+        signal: options?.signal,
+      },
+    );
+  }
+
+  async downloadCardAttachmentBlob(
+    boardId: string,
+    cardId: string,
+    attachmentId: string,
+    options?: { readonly signal?: AbortSignal | undefined },
+  ): Promise<DownloadedAttachmentBlob> {
+    return this.request<DownloadedAttachmentBlob>(
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/attachments/${encodeURIComponent(attachmentId)}/download`,
+      {
+        responseType: "blob",
+        signal: options?.signal,
+      },
+    );
+  }
+
+  async deleteCardAttachment(boardId: string, cardId: string, attachmentId: string): Promise<void> {
+    return this.request<void>(
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      {
+        method: "DELETE",
+        responseType: "void",
+      },
     );
   }
 }

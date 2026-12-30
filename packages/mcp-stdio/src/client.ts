@@ -7,6 +7,7 @@ import {
   type BackupImportResponse,
   type BackupVersionMode,
   type BoardCard,
+  type BoardCardAttachment,
   type BoardColumn,
   type BoardDetailResponse,
   type BoardSummary,
@@ -20,6 +21,7 @@ import {
   type Folder,
   type HeartbeatCardRequest,
   type ListArtifactsQueryInput,
+  type ListBoardCardAttachmentsResponse,
   type ListBoardsResponse,
   type ListFoldersResponse,
   type PreviewTokenResponse,
@@ -80,9 +82,9 @@ function encodeVfsPath(vfsPath: string): string {
     .join("/");
 }
 
-function extractFilenameFromContentDisposition(header: string | null): string {
+function parseContentDispositionFilename(header: string | null): string | undefined {
   if (header === null || header.trim().length === 0) {
-    return "arti-backup.zip";
+    return undefined;
   }
   const utf8Match = /filename\*\s*=\s*UTF-8''([^;\r\n]+)/i.exec(header);
   if (utf8Match?.[1] !== undefined) {
@@ -103,7 +105,11 @@ function extractFilenameFromContentDisposition(header: string | null): string {
   if (unquotedMatch?.[1] !== undefined && unquotedMatch[1].trim().length > 0) {
     return unquotedMatch[1].trim();
   }
-  return "arti-backup.zip";
+  return undefined;
+}
+
+function extractFilenameFromContentDisposition(header: string | null): string {
+  return parseContentDispositionFilename(header) ?? "arti-backup.zip";
 }
 
 function formatBearerToken(token: string): string {
@@ -458,6 +464,98 @@ export class StdioApiClient {
       "POST",
       `/v1/boards/${encodeURIComponent(boardId)}/sync-spec`,
       input,
+    );
+  }
+
+  async listCardAttachments(
+    boardId: string,
+    cardId: string,
+    opts?: { readonly limit?: number; readonly offset?: number },
+  ): Promise<ListBoardCardAttachmentsResponse> {
+    const params = new URLSearchParams();
+    if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+    if (opts?.offset !== undefined) params.set("offset", String(opts.offset));
+    const qs = params.toString();
+    const basePath = `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/attachments`;
+    return this.#requestJson<ListBoardCardAttachmentsResponse>(
+      "GET",
+      qs.length > 0 ? `${basePath}?${qs}` : basePath,
+    );
+  }
+
+  async downloadCardAttachment(
+    boardId: string,
+    cardId: string,
+    attachmentId: string,
+  ): Promise<{
+    readonly bytes: Uint8Array;
+    readonly contentType: string;
+    readonly filename?: string;
+  }> {
+    const url = `${this.#baseUrl}/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/attachments/${encodeURIComponent(attachmentId)}/download`;
+    const response = await this.#fetchFn(url, {
+      method: "GET",
+      headers: this.#buildHeaders({ Accept: "*/*" }),
+    });
+    if (!response.ok) {
+      throw await this.#parseErrorResponse(response);
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const rawContentType = response.headers.get("content-type") ?? "application/octet-stream";
+    const contentType = rawContentType.split(";")[0]?.trim() || "application/octet-stream";
+    const filename = parseContentDispositionFilename(response.headers.get("content-disposition"));
+    return {
+      bytes,
+      contentType,
+      ...(filename !== undefined ? { filename } : {}),
+    };
+  }
+
+  async uploadCardAttachment(
+    boardId: string,
+    cardId: string,
+    input: {
+      readonly filename: string;
+      readonly mimeType?: string;
+      readonly bytes: Uint8Array;
+      readonly idempotencyKey?: string;
+    },
+  ): Promise<BoardCardAttachment> {
+    const url = `${this.#baseUrl}/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/attachments`;
+    const formData = new FormData();
+    const bodyCopy = new Uint8Array(input.bytes.byteLength);
+    bodyCopy.set(input.bytes);
+    const blob = new Blob([bodyCopy], {
+      type: input.mimeType ?? "application/octet-stream",
+    });
+    formData.append("file", blob, input.filename);
+
+    const trimmedKey = input.idempotencyKey?.trim();
+    if (trimmedKey !== undefined && trimmedKey.length > 0) {
+      formData.append("idempotencyKey", trimmedKey);
+    }
+
+    const headers = this.#buildHeaders(
+      trimmedKey !== undefined && trimmedKey.length > 0
+        ? { "Idempotency-Key": trimmedKey }
+        : undefined,
+    );
+
+    const response = await this.#fetchFn(url, {
+      method: "POST",
+      headers,
+      body: formData,
+    });
+    if (!response.ok) {
+      throw await this.#parseErrorResponse(response);
+    }
+    return (await response.json()) as BoardCardAttachment;
+  }
+
+  async deleteCardAttachment(boardId: string, cardId: string, attachmentId: string): Promise<void> {
+    await this.#requestJson<void>(
+      "DELETE",
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/attachments/${encodeURIComponent(attachmentId)}`,
     );
   }
 

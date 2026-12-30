@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   ARTIFACT_MIME_TYPES,
@@ -6,7 +6,10 @@ import {
   artifactIdSchema,
   artifactMimeTypeSchema,
   artifactSortFieldSchema,
+  attachmentIdSchema,
+  BOARD_ATTACHMENT_IMAGE_MIME_TYPES,
   type BoardCard,
+  type BoardCardAttachment,
   backupConflictPolicySchema,
   backupVersionModeSchema,
   boardCardIdSchema,
@@ -24,6 +27,8 @@ import {
   DEFAULT_ENTRYPOINTS,
   detectLayoutWarnings,
   folderIdSchema,
+  MAX_BOARD_ATTACHMENT_BYTES,
+  MAX_BOARD_ATTACHMENT_FILENAME_LENGTH,
   MAX_VFS_PATH_LENGTH,
   MCP_APP_LEGACY_RESOURCE_URIS,
   MCP_APP_MIME_TYPE,
@@ -51,6 +56,90 @@ export const MCP_TOOL_NAMES = SHARED_MCP_TOOL_NAMES;
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];
 
 export const DEFAULT_PREVIEW_URL = "http://localhost:4001" as const;
+
+const MAX_MCP_INLINE_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+const MAX_MCP_INLINE_TEXT_BYTES = 256 * 1024;
+
+const INLINE_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set(BOARD_ATTACHMENT_IMAGE_MIME_TYPES);
+const INLINE_TEXT_MIME_TYPES: ReadonlySet<string> = new Set([
+  "text/plain",
+  "text/markdown",
+  "text/csv",
+  "application/json",
+]);
+
+const ATTACHMENT_EXTENSION_MIME_MAP: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".pdf": "application/pdf",
+  ".txt": "text/plain",
+  ".md": "text/markdown",
+  ".markdown": "text/markdown",
+  ".csv": "text/csv",
+  ".json": "application/json",
+};
+
+function inferAttachmentMimeType(filename: string): string {
+  const ext = path.extname(filename).toLowerCase();
+  return ATTACHMENT_EXTENSION_MIME_MAP[ext] ?? "application/octet-stream";
+}
+
+function isUrlLikePath(filePath: string): boolean {
+  return (
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(filePath) || /^(?:http|https|file|data):/i.test(filePath)
+  );
+}
+
+function decodeBoundedBase64(
+  rawBase64: string,
+  maxBytes: number,
+):
+  | { readonly ok: true; readonly bytes: Uint8Array }
+  | {
+      readonly ok: false;
+      readonly code: "VALIDATION_ERROR" | "PAYLOAD_TOO_LARGE";
+      readonly message: string;
+    } {
+  const cleaned = rawBase64.replace(/\s+/g, "");
+  if (cleaned.length === 0) {
+    return {
+      ok: false,
+      code: "VALIDATION_ERROR",
+      message: "Attachment contentBase64 cannot be empty.",
+    };
+  }
+  if (cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)) {
+    return {
+      ok: false,
+      code: "VALIDATION_ERROR",
+      message: "Invalid base64 encoding in 'contentBase64'.",
+    };
+  }
+  const padding = cleaned.endsWith("==") ? 2 : cleaned.endsWith("=") ? 1 : 0;
+  const estimatedBytes = Math.floor((cleaned.length * 3) / 4) - padding;
+  if (estimatedBytes > maxBytes) {
+    return {
+      ok: false,
+      code: "PAYLOAD_TOO_LARGE",
+      message: `Decoded contentBase64 exceeds the ${maxBytes} byte (5 MiB) inline MCP upload limit. Use 'filePath' for larger local files up to 20 MiB.`,
+    };
+  }
+  const bytes = new Uint8Array(Buffer.from(cleaned, "base64"));
+  if (bytes.byteLength === 0) {
+    return { ok: false, code: "VALIDATION_ERROR", message: "Attachment cannot be empty." };
+  }
+  if (bytes.byteLength > maxBytes) {
+    return {
+      ok: false,
+      code: "PAYLOAD_TOO_LARGE",
+      message: `Decoded contentBase64 (${bytes.byteLength} bytes) exceeds the ${maxBytes} byte (5 MiB) inline MCP upload limit.`,
+    };
+  }
+  return { ok: true, bytes };
+}
 
 export interface CreateStdioMcpServerOptions {
   readonly apiUrl: string;
@@ -385,6 +474,7 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
     ...(options.fetchFn !== undefined ? { fetchFn: options.fetchFn } : {}),
   });
   const fetchFn: FetchFn = options.fetchFn ?? globalThis.fetch;
+  const apiBaseUrl = options.apiUrl.replace(/\/+$/, "");
   const webUrl = options.webUrl.replace(/\/+$/, "");
   const previewOrigin = new URL(options.previewUrl ?? DEFAULT_PREVIEW_URL).origin;
   const apiOrigin = new URL(options.apiUrl).origin;
@@ -1224,9 +1314,15 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
           ...(args.claimedBy !== undefined ? { claimedBy: args.claimedBy } : {}),
           ...(args.needsInputOnly !== undefined ? { needsInputOnly: args.needsInputOnly } : {}),
         });
+        const cards = detail.cards.map((card) => {
+          const { attachmentCount, ...rest } = card;
+          return typeof attachmentCount === "number" && attachmentCount > 0
+            ? { ...rest, attachmentCount }
+            : rest;
+        });
         return okResult({
           board: detail.board,
-          cards: detail.cards,
+          cards,
           studioUrl: buildBoardUrl(webUrl, detail.board.id),
         });
       } catch (err) {
@@ -1581,6 +1677,354 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
         return okResult({
           ...result,
           studioUrl: buildBoardUrl(webUrl, args.boardId),
+        });
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 25. list_card_attachments
+  server.registerTool(
+    "list_card_attachments",
+    {
+      title: MCP_TOOL_ANNOTATIONS.list_card_attachments.title,
+      description:
+        "List paginated attachment metadata for a board card without returning binary bytes or base64 payloads.",
+      inputSchema: {
+        boardId: boardIdSchema,
+        cardId: boardCardIdSchema,
+        limit: z.number().int().min(1).max(100).optional(),
+        offset: z.number().int().min(0).optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.list_card_attachments,
+    },
+    async (args) => {
+      try {
+        const result = await client.listCardAttachments(args.boardId, args.cardId, {
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+          ...(args.offset !== undefined ? { offset: args.offset } : {}),
+        });
+        return okResult({
+          boardId: args.boardId,
+          cardId: args.cardId,
+          attachments: result.attachments,
+          total: result.total,
+          limit: result.limit,
+          offset: result.offset,
+          studioUrl: buildBoardUrl(webUrl, args.boardId),
+        });
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 26. get_card_attachment
+  server.registerTool(
+    "get_card_attachment",
+    {
+      title: MCP_TOOL_ANNOTATIONS.get_card_attachment.title,
+      description:
+        "Fetch attachment metadata and (when mode is 'content') inline raster images as MCP image blocks, bounded UTF-8 text for text files, or safe download instructions for PDFs and oversized files.",
+      inputSchema: {
+        boardId: boardIdSchema,
+        cardId: boardCardIdSchema,
+        attachmentId: attachmentIdSchema,
+        mode: z.enum(["metadata", "content"]).optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.get_card_attachment,
+    },
+    async (args) => {
+      try {
+        const mode = args.mode ?? "content";
+        let attachment: BoardCardAttachment | undefined;
+        let offset = 0;
+        const pageSize = 100;
+        while (attachment === undefined) {
+          const page = await client.listCardAttachments(args.boardId, args.cardId, {
+            limit: pageSize,
+            offset,
+          });
+          attachment = page.attachments.find((item) => item.id === args.attachmentId);
+          offset += page.attachments.length;
+          if (attachment !== undefined || offset >= page.total || page.attachments.length === 0) {
+            break;
+          }
+        }
+
+        if (attachment === undefined) {
+          return errorResult({
+            error: {
+              code: "NOT_FOUND",
+              status: 404,
+              message: `Attachment "${args.attachmentId}" not found on card "${args.cardId}".`,
+            },
+          });
+        }
+
+        const downloadUrl = `${apiBaseUrl}/v1/boards/${encodeURIComponent(args.boardId)}/cards/${encodeURIComponent(args.cardId)}/attachments/${encodeURIComponent(args.attachmentId)}/download`;
+
+        if (mode === "metadata") {
+          return okResult({
+            boardId: args.boardId,
+            cardId: args.cardId,
+            mode,
+            attachment,
+            downloadUrl,
+          });
+        }
+
+        if (attachment.sizeBytes > MAX_MCP_INLINE_ATTACHMENT_BYTES) {
+          return okResult({
+            boardId: args.boardId,
+            cardId: args.cardId,
+            mode,
+            attachment,
+            inlineContentReturned: false,
+            reason: `Attachment (${attachment.sizeBytes} bytes) exceeds the ${MAX_MCP_INLINE_ATTACHMENT_BYTES} byte (5 MiB) inline MCP limit. Download it directly via downloadUrl.`,
+            downloadUrl,
+          });
+        }
+
+        if (attachment.detectedMimeType === "application/pdf") {
+          return okResult({
+            boardId: args.boardId,
+            cardId: args.cardId,
+            mode,
+            attachment,
+            inlineContentReturned: false,
+            reason:
+              "PDF attachments are not returned inline over MCP. Download the file directly via downloadUrl.",
+            downloadUrl,
+          });
+        }
+
+        const downloaded = await client.downloadCardAttachment(
+          args.boardId,
+          args.cardId,
+          args.attachmentId,
+        );
+
+        if (downloaded.bytes.byteLength > MAX_MCP_INLINE_ATTACHMENT_BYTES) {
+          return okResult({
+            boardId: args.boardId,
+            cardId: args.cardId,
+            mode,
+            attachment,
+            inlineContentReturned: false,
+            reason: `Attachment (${downloaded.bytes.byteLength} bytes) exceeds the ${MAX_MCP_INLINE_ATTACHMENT_BYTES} byte (5 MiB) inline MCP limit. Download it directly via downloadUrl.`,
+            downloadUrl,
+          });
+        }
+
+        if (INLINE_IMAGE_MIME_TYPES.has(attachment.detectedMimeType)) {
+          const base64 = Buffer.from(downloaded.bytes).toString("base64");
+          const metadataPayload = {
+            boardId: args.boardId,
+            cardId: args.cardId,
+            mode,
+            attachment,
+            inlineContentReturned: true,
+            contentKind: "image" as const,
+            downloadUrl,
+          };
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(metadataPayload, null, 2),
+              },
+              {
+                type: "image" as const,
+                data: base64,
+                mimeType: attachment.detectedMimeType,
+              },
+            ],
+            structuredContent: metadataPayload,
+          };
+        }
+
+        if (INLINE_TEXT_MIME_TYPES.has(attachment.detectedMimeType)) {
+          const truncated = downloaded.bytes.byteLength > MAX_MCP_INLINE_TEXT_BYTES;
+          const slice = truncated
+            ? downloaded.bytes.subarray(0, MAX_MCP_INLINE_TEXT_BYTES)
+            : downloaded.bytes;
+          const text = new TextDecoder("utf-8", { fatal: false }).decode(slice);
+          return okResult({
+            boardId: args.boardId,
+            cardId: args.cardId,
+            mode,
+            attachment,
+            inlineContentReturned: true,
+            contentKind: "text" as const,
+            truncated,
+            text,
+            downloadUrl,
+          });
+        }
+
+        return okResult({
+          boardId: args.boardId,
+          cardId: args.cardId,
+          mode,
+          attachment,
+          inlineContentReturned: false,
+          reason: `Attachments with MIME type "${attachment.detectedMimeType}" are not returned inline. Download directly via downloadUrl.`,
+          downloadUrl,
+        });
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 27. add_card_attachment
+  server.registerTool(
+    "add_card_attachment",
+    {
+      title: MCP_TOOL_ANNOTATIONS.add_card_attachment.title,
+      description:
+        "Upload a private attachment to a board card from either base64 content (up to 5 MiB) or an explicit local filesystem filePath (up to 20 MiB).",
+      inputSchema: {
+        boardId: boardIdSchema,
+        cardId: boardCardIdSchema,
+        filename: z.string().trim().min(1).max(MAX_BOARD_ATTACHMENT_FILENAME_LENGTH).optional(),
+        mimeType: z.string().trim().min(1).max(120).optional(),
+        contentBase64: z.string().min(1).optional(),
+        filePath: z.string().trim().min(1).optional(),
+        idempotencyKey: z.string().trim().min(1).max(200).optional(),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.add_card_attachment,
+    },
+    async (args) => {
+      try {
+        const hasBase64 = args.contentBase64 !== undefined;
+        const hasFilePath = args.filePath !== undefined;
+
+        if (hasBase64 === hasFilePath) {
+          return errorResult({
+            error: {
+              code: "VALIDATION_ERROR",
+              message: "Provide exactly one of 'contentBase64' or 'filePath'.",
+            },
+          });
+        }
+
+        let filename: string;
+        let bytes: Uint8Array;
+
+        if (args.contentBase64 !== undefined) {
+          if (args.filename === undefined) {
+            return errorResult({
+              error: {
+                code: "VALIDATION_ERROR",
+                message: "Provide 'filename' when uploading via 'contentBase64'.",
+              },
+            });
+          }
+          const decoded = decodeBoundedBase64(args.contentBase64, MAX_MCP_INLINE_ATTACHMENT_BYTES);
+          if (!decoded.ok) {
+            return errorResult({
+              error: {
+                code: decoded.code,
+                message: decoded.message,
+              },
+            });
+          }
+          filename = args.filename;
+          bytes = decoded.bytes;
+        } else {
+          const rawFilePath = args.filePath ?? "";
+          if (isUrlLikePath(rawFilePath)) {
+            return errorResult({
+              error: {
+                code: "VALIDATION_ERROR",
+                message: "'filePath' must be a local filesystem path, not a URL.",
+              },
+            });
+          }
+
+          const resolvedPath = path.resolve(rawFilePath);
+          const fileStat = await stat(resolvedPath);
+          if (!fileStat.isFile()) {
+            return errorResult({
+              error: {
+                code: "VALIDATION_ERROR",
+                message: "'filePath' must point to a regular file.",
+              },
+            });
+          }
+          if (fileStat.size === 0) {
+            return errorResult({
+              error: {
+                code: "VALIDATION_ERROR",
+                message: "Attachment file cannot be empty.",
+              },
+            });
+          }
+          if (fileStat.size > MAX_BOARD_ATTACHMENT_BYTES) {
+            return errorResult({
+              error: {
+                code: "PAYLOAD_TOO_LARGE",
+                message: `File size (${fileStat.size} bytes) exceeds the maximum attachment size of ${MAX_BOARD_ATTACHMENT_BYTES} bytes (20 MiB).`,
+              },
+            });
+          }
+
+          bytes = new Uint8Array(await readFile(resolvedPath));
+          if (bytes.byteLength > MAX_BOARD_ATTACHMENT_BYTES) {
+            return errorResult({
+              error: {
+                code: "PAYLOAD_TOO_LARGE",
+                message: `File size (${bytes.byteLength} bytes) exceeds the maximum attachment size of ${MAX_BOARD_ATTACHMENT_BYTES} bytes (20 MiB).`,
+              },
+            });
+          }
+          filename = args.filename ?? path.basename(resolvedPath);
+        }
+
+        const mimeType = args.mimeType ?? inferAttachmentMimeType(filename);
+        const attachment = await client.uploadCardAttachment(args.boardId, args.cardId, {
+          filename,
+          mimeType,
+          bytes,
+          ...(args.idempotencyKey !== undefined ? { idempotencyKey: args.idempotencyKey } : {}),
+        });
+
+        return okResult({
+          boardId: args.boardId,
+          cardId: args.cardId,
+          attachment,
+          studioUrl: buildBoardUrl(webUrl, args.boardId),
+        });
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 28. remove_card_attachment
+  server.registerTool(
+    "remove_card_attachment",
+    {
+      title: MCP_TOOL_ANNOTATIONS.remove_card_attachment.title,
+      description: "Soft-delete an attachment from a board card.",
+      inputSchema: {
+        boardId: boardIdSchema,
+        cardId: boardCardIdSchema,
+        attachmentId: attachmentIdSchema,
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.remove_card_attachment,
+    },
+    async (args) => {
+      try {
+        await client.deleteCardAttachment(args.boardId, args.cardId, args.attachmentId);
+        return okResult({
+          deleted: true,
+          boardId: args.boardId,
+          cardId: args.cardId,
+          attachmentId: args.attachmentId,
         });
       } catch (err) {
         return formatToolError(err);

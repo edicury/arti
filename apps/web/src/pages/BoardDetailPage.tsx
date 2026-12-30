@@ -31,6 +31,7 @@ import {
   Folder as FolderIcon,
   Link2,
   Loader2,
+  Paperclip,
   Pencil,
   Plus,
   RefreshCw,
@@ -871,6 +872,15 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
             </div>
 
             <div className="flex items-center gap-1.5 font-mono text-[10px] text-zinc-400">
+              {(card.attachmentCount ?? 0) > 0 && (
+                <span
+                  className="inline-flex items-center gap-0.5 rounded bg-zinc-100 px-1 py-0.5 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                  title={`${card.attachmentCount} attachment${card.attachmentCount === 1 ? "" : "s"}`}
+                >
+                  <Paperclip className="h-2.5 w-2.5" />
+                  {card.attachmentCount}
+                </span>
+              )}
               {card.linkedArtifactIds.length > 0 && (
                 <span
                   className="inline-flex items-center gap-0.5 rounded bg-zinc-100 px-1 py-0.5 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
