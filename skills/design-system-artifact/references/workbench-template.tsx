@@ -1269,6 +1269,17 @@ export function Workbench({ spec, screens, initialScreenId }: WorkbenchProps) {
     return () => el.removeEventListener("wheel", onWheel);
   }, [activeView, fitRatio]);
 
+  // Notify parent Arti host (Studio/Share) so its outer header hides/shows with Live Preview
+  useEffect(() => {
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: "arti:live-mode", active: liveMode }, "*");
+      }
+    } catch {
+      // Ignore cross-origin postMessage errors
+    }
+  }, [liveMode]);
+
   // Toast auto-dismiss
   useEffect(() => {
     if (!toastMessage) return;

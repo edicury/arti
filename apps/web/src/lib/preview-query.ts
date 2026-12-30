@@ -16,6 +16,16 @@ export const FORWARDED_PREVIEW_QUERY_PARAMS = [
 export type ForwardedPreviewQueryParam = (typeof FORWARDED_PREVIEW_QUERY_PARAMS)[number];
 
 /**
+ * Returns true when the URL search string requests chromeless live preview mode
+ * (`?preview=live`, `?preview=1`, or `?preview=true`).
+ */
+export function isLivePreviewSearch(sourceSearch: string): boolean {
+  if (!sourceSearch) return false;
+  const val = new URLSearchParams(sourceSearch).get("preview")?.trim().toLowerCase();
+  return val === "live" || val === "1" || val === "true";
+}
+
+/**
  * Extracts supported deep-link query params from a `window.location.search` string
  * and appends them to the target URLSearchParams without overriding existing keys.
  */

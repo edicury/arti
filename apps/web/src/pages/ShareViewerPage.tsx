@@ -26,7 +26,7 @@ import {
   fetchRenderedStandaloneHtml,
 } from "../lib/exporter";
 import { type BridgeHostCapabilities, usePreviewBridge } from "../lib/preview-bridge";
-import { appendForwardedPreviewParams } from "../lib/preview-query";
+import { appendForwardedPreviewParams, isLivePreviewSearch } from "../lib/preview-query";
 import { useTheme } from "../lib/theme";
 
 export interface ShareViewerPageProps {
@@ -39,6 +39,9 @@ export function ShareViewerPage({ slug }: ShareViewerPageProps) {
   const navigate = useNavigate();
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const [chromelessPreview, setChromelessPreview] = useState<boolean>(() =>
+    typeof window !== "undefined" ? isLivePreviewSearch(window.location.search) : false,
+  );
   const [sourceOpen, setSourceOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
@@ -67,6 +70,27 @@ export function ShareViewerPage({ slug }: ShareViewerPageProps) {
     }
     return `${previewOrigin}/s/${encodeURIComponent(slug)}?${params.toString()}`;
   }, [previewOrigin, slug, theme]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape" && chromelessPreview) {
+        setChromelessPreview(false);
+      }
+    };
+    const onMessage = (event: MessageEvent): void => {
+      if (event.origin !== previewOrigin) return;
+      const data = event.data as { type?: unknown; active?: unknown } | null;
+      if (data?.type === "arti:live-mode" && typeof data.active === "boolean") {
+        setChromelessPreview(data.active);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("message", onMessage);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("message", onMessage);
+    };
+  }, [chromelessPreview, previewOrigin]);
 
   useEffect(() => {
     const data = shareQuery.data;
@@ -249,137 +273,154 @@ export function ShareViewerPage({ slug }: ShareViewerPageProps) {
 
   return (
     <div className="flex h-screen flex-col bg-zinc-50 text-zinc-950 dark:bg-zinc-950 dark:text-zinc-50">
-      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-zinc-200 bg-white px-4 dark:border-zinc-800 dark:bg-zinc-950">
-        <div className="flex min-w-0 items-center gap-3">
-          <Link
-            to="/"
-            className="flex shrink-0 items-center gap-1.5 text-sm font-semibold text-zinc-950 dark:text-zinc-50"
+      {chromelessPreview && (
+        <div className="group fixed top-0 left-1/2 z-50 flex h-4 w-48 -translate-x-1/2 items-start justify-center">
+          <button
+            type="button"
+            onClick={() => setChromelessPreview(false)}
+            className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-zinc-700/80 bg-zinc-950/90 px-3 py-1 text-[11px] font-medium text-zinc-100 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100 focus:opacity-100 cursor-pointer"
           >
-            <ArtiLogoMark className="h-6 w-6" />
-            <span className="hidden sm:inline">arti</span>
-          </Link>
-          <span className="text-zinc-300 dark:text-zinc-700">/</span>
-          <h1 className="truncate text-sm font-semibold">{artifact.title}</h1>
-          <Badge
-            variant="secondary"
-            className="hidden shrink-0 whitespace-nowrap font-mono text-[11px] md:inline-flex"
-          >
-            {MIME_REGISTRY[artifact.mimeType].label}
-          </Badge>
-          <Badge variant="outline" className="shrink-0 whitespace-nowrap font-mono text-[11px]">
-            v{version.versionNumber}
-          </Badge>
+            <span>Show Arti bar</span>
+            <kbd className="rounded border border-zinc-700 bg-zinc-900 px-1 font-mono text-[9.5px] text-zinc-400">
+              Esc
+            </kbd>
+          </button>
         </div>
+      )}
 
-        <div className="flex items-center gap-2">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            onClick={toggleTheme}
-            aria-label="Toggle theme"
-          >
-            {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-          </Button>
-
-          <Button
-            variant={sourceOpen ? "secondary" : "outline"}
-            size="sm"
-            onClick={() => setSourceOpen((prev) => !prev)}
-          >
-            <Code2 className="h-3.5 w-3.5" />
-            <span>Source</span>
-          </Button>
-
-          <div className="relative">
-            <Button variant="outline" size="sm" onClick={() => setExportOpen((prev) => !prev)}>
-              <Download className="h-3.5 w-3.5" />
-              <span>Export</span>
-            </Button>
-            {exportOpen && (
-              <div className="absolute right-0 z-30 mt-1.5 w-52 rounded-lg border border-zinc-200 bg-white p-1.5 shadow-lg dark:border-zinc-800 dark:bg-zinc-900">
-                <button
-                  type="button"
-                  onClick={() => void handleDownloadRaw()}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <FileCode2 className="h-3.5 w-3.5" />
-                  <span>Raw Entrypoint</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDownloadZip()}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <FileArchive className="h-3.5 w-3.5" />
-                  <span>ZIP Archive (.zip)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDownloadStandaloneHtml()}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Standalone HTML</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    bridge.requestExport("pdf");
-                    setExportOpen(false);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <Printer className="h-3.5 w-3.5" />
-                  <span>Export PDF (.pdf)</span>
-                </button>
-                <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    bridge.requestExport("svg");
-                    setExportOpen(false);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <ImageIcon className="h-3.5 w-3.5" />
-                  <span>Export SVG (Bridge)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    bridge.requestExport("png");
-                    setExportOpen(false);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <ImageIcon className="h-3.5 w-3.5" />
-                  <span>Export PNG (Bridge)</span>
-                </button>
-              </div>
-            )}
+      {!chromelessPreview && (
+        <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-zinc-200 bg-white px-4 dark:border-zinc-800 dark:bg-zinc-950">
+          <div className="flex min-w-0 items-center gap-3">
+            <Link
+              to="/"
+              className="flex shrink-0 items-center gap-1.5 text-sm font-semibold text-zinc-950 dark:text-zinc-50"
+            >
+              <ArtiLogoMark className="h-6 w-6" />
+              <span className="hidden sm:inline">arti</span>
+            </Link>
+            <span className="text-zinc-300 dark:text-zinc-700">/</span>
+            <h1 className="truncate text-sm font-semibold">{artifact.title}</h1>
+            <Badge
+              variant="secondary"
+              className="hidden shrink-0 whitespace-nowrap font-mono text-[11px] md:inline-flex"
+            >
+              {MIME_REGISTRY[artifact.mimeType].label}
+            </Badge>
+            <Badge variant="outline" className="shrink-0 whitespace-nowrap font-mono text-[11px]">
+              v{version.versionNumber}
+            </Badge>
           </div>
 
-          {isAuthenticated ? (
+          <div className="flex items-center gap-2">
             <Button
-              variant="primary"
-              size="sm"
-              disabled={forkMutation.isPending}
-              onClick={() => forkMutation.mutate()}
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8"
+              onClick={toggleTheme}
+              aria-label="Toggle theme"
             >
-              <GitFork className="h-3.5 w-3.5" />
-              <span>{forkMutation.isPending ? "Forking…" : "Fork"}</span>
+              {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </Button>
-          ) : (
-            <Link to="/login">
-              <Button variant="primary" size="sm">
-                <GitFork className="h-3.5 w-3.5" />
-                <span>Sign in to Fork</span>
+
+            <Button
+              variant={sourceOpen ? "secondary" : "outline"}
+              size="sm"
+              onClick={() => setSourceOpen((prev) => !prev)}
+            >
+              <Code2 className="h-3.5 w-3.5" />
+              <span>Source</span>
+            </Button>
+
+            <div className="relative">
+              <Button variant="outline" size="sm" onClick={() => setExportOpen((prev) => !prev)}>
+                <Download className="h-3.5 w-3.5" />
+                <span>Export</span>
               </Button>
-            </Link>
-          )}
-        </div>
-      </header>
+              {exportOpen && (
+                <div className="absolute right-0 z-30 mt-1.5 w-52 rounded-lg border border-zinc-200 bg-white p-1.5 shadow-lg dark:border-zinc-800 dark:bg-zinc-900">
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadRaw()}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <FileCode2 className="h-3.5 w-3.5" />
+                    <span>Raw Entrypoint</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadZip()}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <FileArchive className="h-3.5 w-3.5" />
+                    <span>ZIP Archive (.zip)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadStandaloneHtml()}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Standalone HTML</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      bridge.requestExport("pdf");
+                      setExportOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    <span>Export PDF (.pdf)</span>
+                  </button>
+                  <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      bridge.requestExport("svg");
+                      setExportOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5" />
+                    <span>Export SVG (Bridge)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      bridge.requestExport("png");
+                      setExportOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5" />
+                    <span>Export PNG (Bridge)</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {isAuthenticated ? (
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={forkMutation.isPending}
+                onClick={() => forkMutation.mutate()}
+              >
+                <GitFork className="h-3.5 w-3.5" />
+                <span>{forkMutation.isPending ? "Forking…" : "Fork"}</span>
+              </Button>
+            ) : (
+              <Link to="/login">
+                <Button variant="primary" size="sm">
+                  <GitFork className="h-3.5 w-3.5" />
+                  <span>Sign in to Fork</span>
+                </Button>
+              </Link>
+            )}
+          </div>
+        </header>
+      )}
 
       <div className="relative flex min-h-0 flex-1">
         <div className="flex-1 bg-white dark:bg-zinc-950">

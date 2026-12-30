@@ -53,7 +53,7 @@ import {
   type BridgeSaveFileResult,
   usePreviewBridge,
 } from "../lib/preview-bridge";
-import { appendForwardedPreviewParams } from "../lib/preview-query";
+import { appendForwardedPreviewParams, isLivePreviewSearch } from "../lib/preview-query";
 import { useTheme } from "../lib/theme";
 
 export interface StudioPageProps {
@@ -97,7 +97,9 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
 
   const [layoutMode, setLayoutMode] = useState<LayoutMode>("preview");
   const [viewport, setViewport] = useState<ViewportPreset>("desktop");
-  const [fullscreenPreview, setFullscreenPreview] = useState(false);
+  const [fullscreenPreview, setFullscreenPreview] = useState<boolean>(() =>
+    typeof window !== "undefined" ? isLivePreviewSearch(window.location.search) : false,
+  );
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [iframeReloadCounter, setIframeReloadCounter] = useState(0);
@@ -290,6 +292,18 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
     }),
     [activeVersion, pinnedVersion],
   );
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent): void => {
+      if (event.origin !== previewOrigin) return;
+      const data = event.data as { type?: unknown; active?: unknown } | null;
+      if (data?.type === "arti:live-mode" && typeof data.active === "boolean") {
+        setFullscreenPreview(data.active);
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [previewOrigin]);
 
   const handleBridgeSaveFile = useCallback(
     async (msg: PreviewSaveFileMessage): Promise<BridgeSaveFileResult> => {
@@ -690,285 +704,312 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-white text-zinc-950 dark:bg-[#000000] dark:text-[#F5F5F5]">
-      {/* Top Studio Bar */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-zinc-200 bg-white px-4 dark:border-[#262626] dark:bg-[#0A0A0A]">
-        <div className="flex min-w-0 items-center gap-2">
-          <Link to="/" aria-label="Back to Library">
-            <Button variant="ghost" size="icon" className="h-8 w-8">
-              <ArrowLeft className="h-4 w-4" />
-            </Button>
-          </Link>
+      {/* Subtle top-edge hover reveal when in chromeless fullscreen/live preview */}
+      {fullscreenPreview && (
+        <div className="group fixed top-0 left-1/2 z-50 flex h-4 w-48 -translate-x-1/2 items-start justify-center">
+          <button
+            type="button"
+            onClick={() => setFullscreenPreview(false)}
+            className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-zinc-700/80 bg-zinc-950/90 px-3 py-1 text-[11px] font-medium text-zinc-100 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100 focus:opacity-100 cursor-pointer"
+          >
+            <Minimize2 className="h-3 w-3" />
+            <span>Show Studio bar</span>
+            <kbd className="rounded border border-zinc-700 bg-zinc-900 px-1 font-mono text-[9.5px] text-zinc-400">
+              Esc
+            </kbd>
+          </button>
+        </div>
+      )}
 
-          {editingTitle ? (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (titleDraft.trim().length > 0) {
-                  updateTitleMutation.mutate(titleDraft.trim());
+      {/* Top Studio Bar */}
+      {!fullscreenPreview && (
+        <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-zinc-200 bg-white px-4 dark:border-[#262626] dark:bg-[#0A0A0A]">
+          <div className="flex min-w-0 items-center gap-2">
+            <Link to="/" aria-label="Back to Library">
+              <Button variant="ghost" size="icon" className="h-8 w-8">
+                <ArrowLeft className="h-4 w-4" />
+              </Button>
+            </Link>
+
+            {editingTitle ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (titleDraft.trim().length > 0) {
+                    updateTitleMutation.mutate(titleDraft.trim());
+                  }
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <Input
+                  value={titleDraft}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  className="h-8 w-56 rounded-[4px] text-sm"
+                  autoFocus
+                  onBlur={() => setEditingTitle(false)}
+                />
+              </form>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setTitleDraft(artifact.title);
+                  setEditingTitle(true);
+                }}
+                title="Click to rename"
+                className="max-w-[260px] truncate rounded-[4px] px-2 py-1 text-[13.5px] font-medium tracking-[-0.01em] text-zinc-950 transition-colors hover:bg-zinc-100 dark:text-[#F5F5F5] dark:hover:bg-[#1A1A1A] cursor-pointer"
+              >
+                {artifact.title}
+              </button>
+            )}
+
+            <span
+              aria-hidden="true"
+              className="hidden h-4 w-px shrink-0 bg-zinc-200 xl:inline-block dark:bg-[#262626]"
+            />
+
+            <span className="hidden h-6 shrink-0 items-center whitespace-nowrap rounded-[3px] border border-zinc-200 bg-zinc-50 px-2 font-mono text-[11px] font-medium text-zinc-600 xl:inline-flex dark:border-[#262626] dark:bg-[#111111] dark:text-[#A3A3A3]">
+              {MIME_REGISTRY[artifact.mimeType].label}
+            </span>
+
+            <Select
+              aria-label="Select artifact version"
+              value={activeVersion}
+              onChange={(e) => {
+                const nextVersion = Number(e.target.value);
+                setIframeVersion(nextVersion);
+                if (nextVersion === artifact.latestVersionNumber) {
+                  void navigate({ to: "/a/$id", params: { id: artifactId } });
+                } else {
+                  void navigate({
+                    to: "/a/$id/v/$version",
+                    params: { id: artifactId, version: String(nextVersion) },
+                  });
                 }
               }}
-              className="flex items-center gap-1.5"
+              className="h-7 w-[72px] px-2 font-mono text-xs tabular-nums"
             >
-              <Input
-                value={titleDraft}
-                onChange={(e) => setTitleDraft(e.target.value)}
-                className="h-8 w-56 rounded-[4px] text-sm"
-                autoFocus
-                onBlur={() => setEditingTitle(false)}
-              />
-            </form>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setTitleDraft(artifact.title);
-                setEditingTitle(true);
-              }}
-              title="Click to rename"
-              className="max-w-[260px] truncate rounded-[4px] px-2 py-1 text-[13.5px] font-medium tracking-[-0.01em] text-zinc-950 transition-colors hover:bg-zinc-100 dark:text-[#F5F5F5] dark:hover:bg-[#1A1A1A] cursor-pointer"
-            >
-              {artifact.title}
-            </button>
-          )}
-
-          <span
-            aria-hidden="true"
-            className="hidden h-4 w-px shrink-0 bg-zinc-200 xl:inline-block dark:bg-[#262626]"
-          />
-
-          <span className="hidden h-6 shrink-0 items-center whitespace-nowrap rounded-[3px] border border-zinc-200 bg-zinc-50 px-2 font-mono text-[11px] font-medium text-zinc-600 xl:inline-flex dark:border-[#262626] dark:bg-[#111111] dark:text-[#A3A3A3]">
-            {MIME_REGISTRY[artifact.mimeType].label}
-          </span>
-
-          <Select
-            aria-label="Select artifact version"
-            value={activeVersion}
-            onChange={(e) => {
-              const nextVersion = Number(e.target.value);
-              setIframeVersion(nextVersion);
-              if (nextVersion === artifact.latestVersionNumber) {
-                void navigate({ to: "/a/$id", params: { id: artifactId } });
-              } else {
-                void navigate({
-                  to: "/a/$id/v/$version",
-                  params: { id: artifactId, version: String(nextVersion) },
-                });
-              }
-            }}
-            className="h-7 w-[72px] px-2 font-mono text-xs tabular-nums"
-          >
-            {versions.length > 0 ? (
-              versions.map((v) => (
-                <option key={v.id} value={v.versionNumber}>
-                  v{v.versionNumber}
-                </option>
-              ))
-            ) : (
-              <option value={activeVersion}>v{activeVersion}</option>
-            )}
-          </Select>
-
-          <Link to="/a/$id/diff" params={{ id: artifactId }}>
-            <Button variant="ghost" size="sm" className="hidden h-7 px-2 text-xs sm:inline-flex">
-              <GitCompare className="h-3.5 w-3.5" />
-              <span>Diff</span>
-            </Button>
-          </Link>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="hidden h-8 items-center rounded-[4px] border border-zinc-200 bg-zinc-100/80 p-0.5 md:inline-flex dark:border-[#262626] dark:bg-[#111111]">
-            {(["preview", "split", "code"] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => setLayoutMode(mode)}
-                className={cn(
-                  "h-full rounded-[3px] px-2.5 text-xs font-medium capitalize transition-colors cursor-pointer",
-                  layoutMode === mode
-                    ? "bg-zinc-900 text-white dark:bg-[#F5F5F5] dark:text-[#000000]"
-                    : "text-zinc-500 hover:text-zinc-900 dark:text-[#A3A3A3] dark:hover:text-[#F5F5F5]",
-                )}
-              >
-                {mode}
-              </button>
-            ))}
-          </div>
-
-          {(layoutMode !== "preview" || isDirty) && (
-            <Button
-              variant={isDirty ? "primary" : "outline"}
-              size="sm"
-              onClick={handleSave}
-              disabled={saveVersionMutation.isPending}
-              title="Save new version (Cmd+S)"
-            >
-              <Save className="h-3.5 w-3.5" />
-              <span>{saveVersionMutation.isPending ? "Saving…" : isDirty ? "Save *" : "Save"}</span>
-            </Button>
-          )}
-
-          <div className="relative">
-            <Button variant="outline" size="sm" onClick={() => setExportMenuOpen((prev) => !prev)}>
-              <Download className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Export</span>
-            </Button>
-            {exportMenuOpen && (
-              <div className="absolute right-0 z-40 mt-1.5 w-52 rounded-lg border border-zinc-200 bg-white p-1.5 shadow-lg dark:border-zinc-800 dark:bg-zinc-900">
-                <button
-                  type="button"
-                  onClick={() => {
-                    downloadBytes(
-                      activeContent,
-                      activeFilePath.split("/").pop() ?? "artifact.txt",
-                      "text/plain;charset=utf-8",
-                    );
-                    setExportMenuOpen(false);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <FileCode2 className="h-3.5 w-3.5" />
-                  <span>Raw ({activeFilePath || artifact.entrypoint})</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const bytes = buildZipBytes(draftFiles);
-                    downloadBytes(
-                      bytes,
-                      `${safeSlugName(artifact.title)}-v${activeVersion}.zip`,
-                      "application/zip",
-                    );
-                    setExportMenuOpen(false);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <FileArchive className="h-3.5 w-3.5" />
-                  <span>ZIP Archive (.zip)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExportMenuOpen(false);
-                    const entryContent =
-                      draftFiles[artifact.entrypoint] ?? Object.values(draftFiles)[0] ?? "";
-                    void fetchRenderedStandaloneHtml({
-                      previewUrl: iframeSrc,
-                      theme,
-                      fallback: {
-                        title: artifact.title,
-                        mimeType: artifact.mimeType,
-                        content: entryContent,
-                      },
-                    }).then((html) => {
-                      downloadBytes(
-                        html,
-                        `${safeSlugName(artifact.title)}-v${activeVersion}.html`,
-                        "text/html;charset=utf-8",
-                      );
-                    });
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Standalone HTML</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    bridge.requestExport("pdf");
-                    setExportMenuOpen(false);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <Printer className="h-3.5 w-3.5" />
-                  <span>Export PDF (.pdf)</span>
-                </button>
-                <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    bridge.requestExport("svg");
-                    setExportMenuOpen(false);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <ImageIcon className="h-3.5 w-3.5" />
-                  <span>Export SVG (Bridge)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    bridge.requestExport("png");
-                    setExportMenuOpen(false);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <ImageIcon className="h-3.5 w-3.5" />
-                  <span>Export PNG (Bridge)</span>
-                </button>
-              </div>
-            )}
-          </div>
-
-          <Button variant="primary" size="sm" onClick={() => setShareOpen(true)}>
-            <Share2 className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Share</span>
-          </Button>
-
-          <span
-            aria-hidden="true"
-            className="hidden h-4 w-px bg-zinc-200 sm:inline-block dark:bg-[#262626]"
-          />
-
-          <div className="flex items-center gap-0.5">
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8"
-              onClick={() => forkMutation.mutate()}
-              aria-label="Fork artifact"
-              title="Fork artifact"
-            >
-              <GitFork className="h-3.5 w-3.5" />
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8 text-zinc-500 hover:text-red-500 dark:text-[#8C8C8C] dark:hover:text-red-400"
-              onClick={() => setDeleteOpen(true)}
-              aria-label="Delete artifact"
-              title="Delete artifact"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8"
-              onClick={toggleTheme}
-              aria-label="Toggle theme"
-              title="Toggle theme"
-            >
-              {theme === "dark" ? (
-                <Sun className="h-3.5 w-3.5" />
+              {versions.length > 0 ? (
+                versions.map((v) => (
+                  <option key={v.id} value={v.versionNumber}>
+                    v{v.versionNumber}
+                  </option>
+                ))
               ) : (
-                <Moon className="h-3.5 w-3.5" />
+                <option value={activeVersion}>v{activeVersion}</option>
               )}
-            </Button>
+            </Select>
+
+            <Link to="/a/$id/diff" params={{ id: artifactId }}>
+              <Button variant="ghost" size="sm" className="hidden h-7 px-2 text-xs sm:inline-flex">
+                <GitCompare className="h-3.5 w-3.5" />
+                <span>Diff</span>
+              </Button>
+            </Link>
           </div>
-        </div>
-      </header>
+
+          <div className="flex items-center gap-2">
+            <div className="hidden h-8 items-center rounded-[4px] border border-zinc-200 bg-zinc-100/80 p-0.5 md:inline-flex dark:border-[#262626] dark:bg-[#111111]">
+              {(["preview", "split", "code"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setLayoutMode(mode)}
+                  className={cn(
+                    "h-full rounded-[3px] px-2.5 text-xs font-medium capitalize transition-colors cursor-pointer",
+                    layoutMode === mode
+                      ? "bg-zinc-900 text-white dark:bg-[#F5F5F5] dark:text-[#000000]"
+                      : "text-zinc-500 hover:text-zinc-900 dark:text-[#A3A3A3] dark:hover:text-[#F5F5F5]",
+                  )}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
+
+            {(layoutMode !== "preview" || isDirty) && (
+              <Button
+                variant={isDirty ? "primary" : "outline"}
+                size="sm"
+                onClick={handleSave}
+                disabled={saveVersionMutation.isPending}
+                title="Save new version (Cmd+S)"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>
+                  {saveVersionMutation.isPending ? "Saving…" : isDirty ? "Save *" : "Save"}
+                </span>
+              </Button>
+            )}
+
+            <div className="relative">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setExportMenuOpen((prev) => !prev)}
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Export</span>
+              </Button>
+              {exportMenuOpen && (
+                <div className="absolute right-0 z-40 mt-1.5 w-52 rounded-lg border border-zinc-200 bg-white p-1.5 shadow-lg dark:border-zinc-800 dark:bg-zinc-900">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadBytes(
+                        activeContent,
+                        activeFilePath.split("/").pop() ?? "artifact.txt",
+                        "text/plain;charset=utf-8",
+                      );
+                      setExportMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <FileCode2 className="h-3.5 w-3.5" />
+                    <span>Raw ({activeFilePath || artifact.entrypoint})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const bytes = buildZipBytes(draftFiles);
+                      downloadBytes(
+                        bytes,
+                        `${safeSlugName(artifact.title)}-v${activeVersion}.zip`,
+                        "application/zip",
+                      );
+                      setExportMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <FileArchive className="h-3.5 w-3.5" />
+                    <span>ZIP Archive (.zip)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      const entryContent =
+                        draftFiles[artifact.entrypoint] ?? Object.values(draftFiles)[0] ?? "";
+                      void fetchRenderedStandaloneHtml({
+                        previewUrl: iframeSrc,
+                        theme,
+                        fallback: {
+                          title: artifact.title,
+                          mimeType: artifact.mimeType,
+                          content: entryContent,
+                        },
+                      }).then((html) => {
+                        downloadBytes(
+                          html,
+                          `${safeSlugName(artifact.title)}-v${activeVersion}.html`,
+                          "text/html;charset=utf-8",
+                        );
+                      });
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Standalone HTML</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      bridge.requestExport("pdf");
+                      setExportMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    <span>Export PDF (.pdf)</span>
+                  </button>
+                  <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      bridge.requestExport("svg");
+                      setExportMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5" />
+                    <span>Export SVG (Bridge)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      bridge.requestExport("png");
+                      setExportMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5" />
+                    <span>Export PNG (Bridge)</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <Button variant="primary" size="sm" onClick={() => setShareOpen(true)}>
+              <Share2 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Share</span>
+            </Button>
+
+            <span
+              aria-hidden="true"
+              className="hidden h-4 w-px bg-zinc-200 sm:inline-block dark:bg-[#262626]"
+            />
+
+            <div className="flex items-center gap-0.5">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8"
+                onClick={() => forkMutation.mutate()}
+                aria-label="Fork artifact"
+                title="Fork artifact"
+              >
+                <GitFork className="h-3.5 w-3.5" />
+              </Button>
+
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8 text-zinc-500 hover:text-red-500 dark:text-[#8C8C8C] dark:hover:text-red-400"
+                onClick={() => setDeleteOpen(true)}
+                aria-label="Delete artifact"
+                title="Delete artifact"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </Button>
+
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8"
+                onClick={toggleTheme}
+                aria-label="Toggle theme"
+                title="Toggle theme"
+              >
+                {theme === "dark" ? (
+                  <Sun className="h-3.5 w-3.5" />
+                ) : (
+                  <Moon className="h-3.5 w-3.5" />
+                )}
+              </Button>
+            </div>
+          </div>
+        </header>
+      )}
 
       {/* Live Streaming Status Banner */}
-      <LiveStreamBanner
-        state={stream.state}
-        followLive={followLive}
-        onToggleFollowLive={() => setFollowLive((prev) => !prev)}
-        onDismiss={stream.reset}
-      />
+      {!fullscreenPreview && (
+        <LiveStreamBanner
+          state={stream.state}
+          followLive={followLive}
+          onToggleFollowLive={() => setFollowLive((prev) => !prev)}
+          onDismiss={stream.reset}
+        />
+      )}
 
       {/* 409 Conflict Banner */}
       {conflictMessage !== null && (
@@ -1158,139 +1199,148 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
             )}
           >
             {/* Preview Toolbar */}
-            <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50/70 px-4 dark:border-[#262626] dark:bg-[#000000]">
-              <div className="flex items-center gap-2">
-                <div className="inline-flex h-7 items-center rounded-[4px] border border-zinc-200 bg-white p-0.5 dark:border-[#262626] dark:bg-[#111111]">
+            {!fullscreenPreview && (
+              <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50/70 px-4 dark:border-[#262626] dark:bg-[#000000]">
+                <div className="flex items-center gap-2">
+                  <div className="inline-flex h-7 items-center rounded-[4px] border border-zinc-200 bg-white p-0.5 dark:border-[#262626] dark:bg-[#111111]">
+                    <button
+                      type="button"
+                      onClick={() => setViewport("desktop")}
+                      aria-label="Desktop viewport"
+                      title="Desktop (100%)"
+                      className={cn(
+                        "inline-flex h-full w-7 items-center justify-center rounded-[3px] transition-colors cursor-pointer",
+                        viewport === "desktop"
+                          ? "bg-zinc-900 text-white dark:bg-[#F5F5F5] dark:text-[#000000]"
+                          : "text-zinc-500 hover:text-zinc-900 dark:text-[#8C8C8C] dark:hover:text-[#F5F5F5]",
+                      )}
+                    >
+                      <Monitor className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewport("tablet")}
+                      aria-label="Tablet viewport 768px"
+                      title="Tablet (768px)"
+                      className={cn(
+                        "inline-flex h-full w-7 items-center justify-center rounded-[3px] transition-colors cursor-pointer",
+                        viewport === "tablet"
+                          ? "bg-zinc-900 text-white dark:bg-[#F5F5F5] dark:text-[#000000]"
+                          : "text-zinc-500 hover:text-zinc-900 dark:text-[#8C8C8C] dark:hover:text-[#F5F5F5]",
+                      )}
+                    >
+                      <Tablet className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewport("mobile")}
+                      aria-label="Mobile viewport 390px"
+                      title="Mobile (390px)"
+                      className={cn(
+                        "inline-flex h-full w-7 items-center justify-center rounded-[3px] transition-colors cursor-pointer",
+                        viewport === "mobile"
+                          ? "bg-zinc-900 text-white dark:bg-[#F5F5F5] dark:text-[#000000]"
+                          : "text-zinc-500 hover:text-zinc-900 dark:text-[#8C8C8C] dark:hover:text-[#F5F5F5]",
+                      )}
+                    >
+                      <Smartphone className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
                   <button
                     type="button"
-                    onClick={() => setViewport("desktop")}
-                    aria-label="Desktop viewport"
-                    title="Desktop (100%)"
-                    className={cn(
-                      "inline-flex h-full w-7 items-center justify-center rounded-[3px] transition-colors cursor-pointer",
-                      viewport === "desktop"
-                        ? "bg-zinc-900 text-white dark:bg-[#F5F5F5] dark:text-[#000000]"
-                        : "text-zinc-500 hover:text-zinc-900 dark:text-[#8C8C8C] dark:hover:text-[#F5F5F5]",
-                    )}
+                    onClick={() => setFullscreenPreview((prev) => !prev)}
+                    aria-label={
+                      fullscreenPreview ? "Exit fullscreen preview" : "Fullscreen preview"
+                    }
+                    title="Toggle Fullscreen"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-[4px] text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-[#8C8C8C] dark:hover:bg-[#1A1A1A] dark:hover:text-[#F5F5F5] cursor-pointer"
                   >
-                    <Monitor className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewport("tablet")}
-                    aria-label="Tablet viewport 768px"
-                    title="Tablet (768px)"
-                    className={cn(
-                      "inline-flex h-full w-7 items-center justify-center rounded-[3px] transition-colors cursor-pointer",
-                      viewport === "tablet"
-                        ? "bg-zinc-900 text-white dark:bg-[#F5F5F5] dark:text-[#000000]"
-                        : "text-zinc-500 hover:text-zinc-900 dark:text-[#8C8C8C] dark:hover:text-[#F5F5F5]",
+                    {fullscreenPreview ? (
+                      <Minimize2 className="h-3.5 w-3.5" />
+                    ) : (
+                      <Maximize2 className="h-3.5 w-3.5" />
                     )}
-                  >
-                    <Tablet className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewport("mobile")}
-                    aria-label="Mobile viewport 390px"
-                    title="Mobile (390px)"
-                    className={cn(
-                      "inline-flex h-full w-7 items-center justify-center rounded-[3px] transition-colors cursor-pointer",
-                      viewport === "mobile"
-                        ? "bg-zinc-900 text-white dark:bg-[#F5F5F5] dark:text-[#000000]"
-                        : "text-zinc-500 hover:text-zinc-900 dark:text-[#8C8C8C] dark:hover:text-[#F5F5F5]",
-                    )}
-                  >
-                    <Smartphone className="h-3.5 w-3.5" />
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setFullscreenPreview((prev) => !prev)}
-                  aria-label={fullscreenPreview ? "Exit fullscreen preview" : "Fullscreen preview"}
-                  title="Toggle Fullscreen"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-[4px] text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-[#8C8C8C] dark:hover:bg-[#1A1A1A] dark:hover:text-[#F5F5F5] cursor-pointer"
-                >
-                  {fullscreenPreview ? (
-                    <Minimize2 className="h-3.5 w-3.5" />
-                  ) : (
-                    <Maximize2 className="h-3.5 w-3.5" />
+                <div className="flex items-center gap-1.5">
+                  {bridgeSaveToast !== null && (
+                    <span
+                      role="status"
+                      className="inline-flex h-6 items-center gap-1 rounded-[3px] border border-emerald-200 bg-emerald-50 px-2 font-mono text-[10.5px] font-medium text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    >
+                      <Check className="h-3 w-3" />
+                      {bridgeSaveToast}
+                    </span>
                   )}
-                </button>
-              </div>
 
-              <div className="flex items-center gap-1.5">
-                {bridgeSaveToast !== null && (
-                  <span
-                    role="status"
-                    className="inline-flex h-6 items-center gap-1 rounded-[3px] border border-emerald-200 bg-emerald-50 px-2 font-mono text-[10.5px] font-medium text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/60 dark:text-emerald-300"
-                  >
-                    <Check className="h-3 w-3" />
-                    {bridgeSaveToast}
+                  <span className="inline-flex h-6 items-center gap-1.5 rounded-[3px] border border-zinc-200 bg-white px-2 font-mono text-[10.5px] text-zinc-600 dark:border-[#262626] dark:bg-[#111111] dark:text-[#A3A3A3]">
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 rounded-full",
+                        bridge.ready
+                          ? "bg-emerald-500"
+                          : "animate-pulse bg-zinc-400 dark:bg-[#737373]",
+                      )}
+                    />
+                    {bridge.ready ? "Ready" : "Loading"}
                   </span>
-                )}
 
-                <span className="inline-flex h-6 items-center gap-1.5 rounded-[3px] border border-zinc-200 bg-white px-2 font-mono text-[10.5px] text-zinc-600 dark:border-[#262626] dark:bg-[#111111] dark:text-[#A3A3A3]">
-                  <span
-                    className={cn(
-                      "h-1.5 w-1.5 rounded-full",
-                      bridge.ready
-                        ? "bg-emerald-500"
-                        : "animate-pulse bg-zinc-400 dark:bg-[#737373]",
-                    )}
-                  />
-                  {bridge.ready ? "Ready" : "Loading"}
-                </span>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIframeVersion(activeVersion);
-                    bridge.reload();
-                    setIframeReloadCounter((c) => c + 1);
-                  }}
-                  aria-label="Reload preview"
-                  title="Reload preview"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-[4px] text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-[#8C8C8C] dark:hover:bg-[#1A1A1A] dark:hover:text-[#F5F5F5] cursor-pointer"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                </button>
-
-                {iframeSrc !== null && (
-                  <a
-                    href={iframeSrc}
-                    target="_blank"
-                    rel="noreferrer"
-                    aria-label="Open preview in new tab"
-                    title="Open preview in new tab"
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-[4px] text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-[#8C8C8C] dark:hover:bg-[#1A1A1A] dark:hover:text-[#F5F5F5]"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIframeVersion(activeVersion);
+                      bridge.reload();
+                      setIframeReloadCounter((c) => c + 1);
+                    }}
+                    aria-label="Reload preview"
+                    title="Reload preview"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-[4px] text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-[#8C8C8C] dark:hover:bg-[#1A1A1A] dark:hover:text-[#F5F5F5] cursor-pointer"
                   >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
-                )}
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  </button>
 
-                <span aria-hidden="true" className="h-3.5 w-px bg-zinc-200 dark:bg-[#262626]" />
-
-                <Button
-                  variant={consoleOpen ? "secondary" : "ghost"}
-                  size="sm"
-                  className="h-7 px-2 text-xs"
-                  onClick={() => setConsoleOpen((prev) => !prev)}
-                >
-                  <Terminal className="h-3.5 w-3.5" />
-                  <span>Console</span>
-                  {bridge.errors.length > 0 && (
-                    <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">
-                      {bridge.errors.length}
-                    </Badge>
+                  {iframeSrc !== null && (
+                    <a
+                      href={iframeSrc}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label="Open preview in new tab"
+                      title="Open preview in new tab"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-[4px] text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-[#8C8C8C] dark:hover:bg-[#1A1A1A] dark:hover:text-[#F5F5F5]"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
                   )}
-                </Button>
+
+                  <span aria-hidden="true" className="h-3.5 w-px bg-zinc-200 dark:bg-[#262626]" />
+
+                  <Button
+                    variant={consoleOpen ? "secondary" : "ghost"}
+                    size="sm"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => setConsoleOpen((prev) => !prev)}
+                  >
+                    <Terminal className="h-3.5 w-3.5" />
+                    <span>Console</span>
+                    {bridge.errors.length > 0 && (
+                      <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">
+                        {bridge.errors.length}
+                      </Badge>
+                    )}
+                  </Button>
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Sandboxed Preview Iframe Container */}
-            <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-2">
+            <div
+              className={cn(
+                "flex min-h-0 flex-1 items-center justify-center overflow-auto",
+                fullscreenPreview ? "p-0" : "p-2",
+              )}
+            >
               {iframeSrc !== null ? (
                 <iframe
                   key={iframeReloadCounter}
@@ -1298,8 +1348,13 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
                   title={`Preview of ${artifact.title}`}
                   src={iframeSrc}
                   sandbox="allow-scripts allow-downloads allow-popups allow-modals"
-                  style={{ width: viewportMaxWidth }}
-                  className="h-full max-w-full rounded-md border border-zinc-200 bg-white shadow-xs dark:border-zinc-800 dark:bg-zinc-950"
+                  style={{ width: fullscreenPreview ? "100%" : viewportMaxWidth }}
+                  className={cn(
+                    "h-full max-w-full bg-white dark:bg-zinc-950",
+                    fullscreenPreview
+                      ? "w-full border-0"
+                      : "rounded-md border border-zinc-200 shadow-xs dark:border-zinc-800",
+                  )}
                 />
               ) : (
                 <p className="text-xs text-zinc-500">Minting preview capability token…</p>

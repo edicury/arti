@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { appendForwardedPreviewParams } from "./preview-query";
+import { appendForwardedPreviewParams, isLivePreviewSearch } from "./preview-query";
+
+describe("isLivePreviewSearch", () => {
+  it("detects ?preview=live and truthy values", () => {
+    expect(isLivePreviewSearch("?preview=live")).toBe(true);
+    expect(isLivePreviewSearch("?scenario=foo&preview=live")).toBe(true);
+    expect(isLivePreviewSearch("?preview=1")).toBe(true);
+    expect(isLivePreviewSearch("?preview=false")).toBe(false);
+    expect(isLivePreviewSearch("?scenario=foo")).toBe(false);
+    expect(isLivePreviewSearch("")).toBe(false);
+  });
+});
 
 describe("appendForwardedPreviewParams", () => {
   it("forwards supported mockup/live preview query params", () => {
