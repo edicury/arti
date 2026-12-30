@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  boardCardAttachmentMimeTypeSchema,
   boardColumnSchema,
   cardActorTypeSchema,
   cardAgentStatusSchema,
@@ -7,11 +8,13 @@ import {
   cardExternalLinkSchema,
   cardInputRequestSchema,
   cardPrioritySchema,
+  MAX_BOARD_ATTACHMENT_FILENAME_LENGTH,
 } from "./boards.js";
 import { isoTimestampSchema, visibilitySchema } from "./domain.js";
 import { sha256HexSchema } from "./hash.js";
 import {
   artifactIdSchema,
+  attachmentIdSchema,
   boardCardEventIdSchema,
   boardCardIdSchema,
   boardIdSchema,
@@ -114,6 +117,19 @@ export const backupBoardCardEventEntrySchema = z.object({
 
 export type BackupBoardCardEventEntry = z.infer<typeof backupBoardCardEventEntrySchema>;
 
+export const backupBoardCardAttachmentEntrySchema = z.object({
+  id: attachmentIdSchema,
+  filename: z.string().min(1).max(MAX_BOARD_ATTACHMENT_FILENAME_LENGTH),
+  detectedMimeType: boardCardAttachmentMimeTypeSchema,
+  sizeBytes: z.number().int().nonnegative(),
+  blobSha256: sha256HexSchema,
+  createdBy: z.string().min(1).max(120),
+  createdAt: isoTimestampSchema,
+  deletedAt: isoTimestampSchema.nullable().optional(),
+});
+
+export type BackupBoardCardAttachmentEntry = z.infer<typeof backupBoardCardAttachmentEntrySchema>;
+
 export const backupBoardCardEntrySchema = z.object({
   id: boardCardIdSchema,
   column: boardColumnSchema,
@@ -138,6 +154,7 @@ export const backupBoardCardEntrySchema = z.object({
   createdAt: isoTimestampSchema,
   updatedAt: isoTimestampSchema,
   events: z.array(backupBoardCardEventEntrySchema),
+  attachments: z.array(backupBoardCardAttachmentEntrySchema).default([]),
 });
 
 export type BackupBoardCardEntry = z.infer<typeof backupBoardCardEntrySchema>;
@@ -166,6 +183,7 @@ export const backupStatsSchema = z.object({
   boardCount: z.number().int().nonnegative(),
   cardCount: z.number().int().nonnegative(),
   eventCount: z.number().int().nonnegative(),
+  attachmentCount: z.number().int().nonnegative().optional(),
 });
 
 export type BackupStats = z.infer<typeof backupStatsSchema>;
@@ -221,6 +239,7 @@ export const backupImportSummarySchema = z.object({
   cardsCreated: z.number().int().nonnegative(),
   cardsMerged: z.number().int().nonnegative(),
   eventsCreated: z.number().int().nonnegative(),
+  attachmentsRestored: z.number().int().nonnegative().optional(),
 });
 
 export type BackupImportSummary = z.infer<typeof backupImportSummarySchema>;
@@ -231,6 +250,7 @@ export const backupImportIdMapsSchema = z.object({
   versions: z.record(z.string(), z.string()),
   boards: z.record(z.string(), z.string()),
   cards: z.record(z.string(), z.string()),
+  attachments: z.record(z.string(), z.string()).optional(),
 });
 
 export type BackupImportIdMaps = z.infer<typeof backupImportIdMapsSchema>;

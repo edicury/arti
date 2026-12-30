@@ -6,10 +6,12 @@ import {
   artifactFiles,
   artifacts,
   artifactVersions,
+  type BoardCardAttachmentRow,
   type BoardCardEventRow,
   type BoardCardRow,
   type BoardRow,
   blobs,
+  boardCardAttachments,
   boardCardEvents,
   boardCards,
   boards,
@@ -23,6 +25,7 @@ import {
   type BackupArtifactEntry,
   type BackupArtifactFileEntry,
   type BackupArtifactVersionEntry,
+  type BackupBoardCardAttachmentEntry,
   type BackupBoardCardEntry,
   type BackupBoardCardEventEntry,
   type BackupBoardEntry,
@@ -36,16 +39,24 @@ import {
   type CardExternalLink,
   computeVersionTreeHash,
   createArtifactId,
+  createAttachmentId,
   createBoardCardEventId,
   createBoardCardId,
   createBoardId,
   createFolderId,
   createVersionId,
+  MAX_BOARD_ATTACHMENT_BYTES,
+  MAX_BOARD_ATTACHMENTS_PER_CARD,
+  MAX_BOARD_CARD_ATTACHMENTS_TOTAL_BYTES,
 } from "@arti/shared";
-import type { StorageAdapter } from "@arti/storage";
+import { computeSha256Hex, type StorageAdapter, StorageIntegrityError } from "@arti/storage";
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { unzipSync, zipSync } from "fflate";
-import { notFound, validationError } from "../errors.js";
+import { internalError, notFound, validationError } from "../errors.js";
+import {
+  detectAndValidateAttachmentMimeType,
+  sanitizeAttachmentFilename,
+} from "./board-attachment-validation.js";
 
 export interface BackupServiceDeps {
   readonly db: ArtiDb;
@@ -71,6 +82,13 @@ interface PreparedBlobEntry {
   readonly sha256: string;
   readonly sizeBytes: number;
   readonly mimeType: string;
+}
+
+interface ValidatedAttachmentEntry {
+  readonly sanitizedFilename: string;
+  readonly detectedMimeType: BackupBoardCardAttachmentEntry["detectedMimeType"];
+  readonly sha256: string;
+  readonly sizeBytes: number;
 }
 
 function toTimestampMs(value: Date | string): number {
@@ -229,6 +247,32 @@ function eventDedupeKey(
   createdAtIso: string,
 ): string {
   return `${kind}\0${actorName}\0${body ?? ""}\0${createdAtIso}`;
+}
+
+function attachmentDedupeKey(
+  filename: string,
+  blobSha256: string,
+  createdAtIso: string,
+  deletedAtIso: string | null,
+): string {
+  return `${filename}\0${blobSha256}\0${createdAtIso}\0${deletedAtIso ?? ""}`;
+}
+
+function remapAttachmentEventBody(
+  kind: string,
+  body: string,
+  attachmentIdMap: ReadonlyMap<string, string>,
+): string {
+  if (kind !== "attachment_added" && kind !== "attachment_removed") {
+    return body;
+  }
+  return body.replace(
+    /\bid=(att_[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26})\b/g,
+    (match, oldId: string) => {
+      const mapped = attachmentIdMap.get(oldId);
+      return mapped !== undefined ? `id=${mapped}` : match;
+    },
+  );
 }
 
 export class BackupService {
@@ -465,8 +509,78 @@ export class BackupService {
       }
     }
 
+    const allAttachmentRows: BoardCardAttachmentRow[] =
+      cardIds.length > 0
+        ? await this.db
+            .select()
+            .from(boardCardAttachments)
+            .where(
+              includeDeleted
+                ? inArray(boardCardAttachments.cardId, cardIds)
+                : and(
+                    inArray(boardCardAttachments.cardId, cardIds),
+                    isNull(boardCardAttachments.deletedAt),
+                  ),
+            )
+            .orderBy(asc(boardCardAttachments.createdAt), asc(boardCardAttachments.id))
+        : [];
+
+    const attachmentsByCardId = new Map<string, BoardCardAttachmentRow[]>();
+    for (const att of allAttachmentRows) {
+      const sha256 = att.blobSha256.trim();
+      const blobArchivePath = `blobs/${sha256}`;
+      const existingZipBytes = zipEntries[blobArchivePath];
+      if (existingZipBytes !== undefined) {
+        if (existingZipBytes.byteLength !== att.sizeBytes) {
+          throw internalError(`Attachment blob size mismatch for "${att.id}"`, {
+            attachmentId: att.id,
+            expectedSizeBytes: att.sizeBytes,
+            actualSizeBytes: existingZipBytes.byteLength,
+          });
+        }
+      } else {
+        let bytes: Uint8Array | null;
+        try {
+          bytes = await this.storage.getBlob(sha256, { verify: true });
+        } catch (err) {
+          if (err instanceof StorageIntegrityError) {
+            throw internalError(`Attachment blob integrity verification failed for "${att.id}"`, {
+              attachmentId: att.id,
+              sha256,
+            });
+          }
+          throw err;
+        }
+        if (bytes === null) {
+          throw notFound(`Missing blob "${sha256}" for attachment "${att.id}"`);
+        }
+        if (bytes.byteLength !== att.sizeBytes) {
+          throw internalError(`Attachment blob size mismatch for "${att.id}"`, {
+            attachmentId: att.id,
+            expectedSizeBytes: att.sizeBytes,
+            actualSizeBytes: bytes.byteLength,
+          });
+        }
+        const actualSha256 = computeSha256Hex(bytes);
+        if (actualSha256 !== sha256) {
+          throw internalError(`Attachment blob SHA-256 mismatch for "${att.id}"`, {
+            attachmentId: att.id,
+          });
+        }
+        zipEntries[blobArchivePath] = bytes;
+      }
+
+      const list = attachmentsByCardId.get(att.cardId);
+      if (list !== undefined) {
+        list.push(att);
+      } else {
+        attachmentsByCardId.set(att.cardId, [att]);
+      }
+    }
+
     let totalCards = 0;
     let totalEvents = 0;
+    let totalAttachments = 0;
 
     const manifestBoards: BackupBoardEntry[] = boardRows.map((board) => {
       const cardsForBoard = cardsByBoardId.get(board.id) ?? [];
@@ -480,8 +594,22 @@ export class BackupService {
           body: ev.body ?? "",
           createdAt: ev.createdAt.toISOString(),
         }));
+        const attachmentsForCard = attachmentsByCardId.get(card.id) ?? [];
+        const attachmentEntries: BackupBoardCardAttachmentEntry[] = attachmentsForCard.map(
+          (att) => ({
+            id: att.id,
+            filename: att.filename,
+            detectedMimeType: att.detectedMimeType,
+            sizeBytes: att.sizeBytes,
+            blobSha256: att.blobSha256.trim(),
+            createdBy: att.createdBy,
+            createdAt: att.createdAt.toISOString(),
+            deletedAt: att.deletedAt ? att.deletedAt.toISOString() : null,
+          }),
+        );
         totalCards += 1;
         totalEvents += eventEntries.length;
+        totalAttachments += attachmentEntries.length;
 
         return {
           id: card.id,
@@ -507,6 +635,7 @@ export class BackupService {
           createdAt: card.createdAt.toISOString(),
           updatedAt: card.updatedAt.toISOString(),
           events: eventEntries,
+          attachments: attachmentEntries,
         };
       });
 
@@ -543,6 +672,7 @@ export class BackupService {
         boardCount: manifestBoards.length,
         cardCount: totalCards,
         eventCount: totalEvents,
+        attachmentCount: totalAttachments,
       },
       folders: manifestFolders,
       artifacts: manifestArtifacts,
@@ -639,7 +769,141 @@ export class BackupService {
       }
     }
 
-    // Write invariant: pre-write all needed file blobs to storage BEFORE starting DB transaction.
+    // Validate all board card attachments atomically before writing any blobs or touching DB
+    const validatedAttachmentsByKey = new Map<string, ValidatedAttachmentEntry>();
+    const uniqueAttachmentBlobsToStore = new Map<
+      string,
+      { readonly bytes: Uint8Array; readonly mimeType: string }
+    >();
+
+    for (let bIdx = 0; bIdx < manifest.boards.length; bIdx += 1) {
+      const board = manifest.boards[bIdx];
+      if (board === undefined) {
+        continue;
+      }
+      for (let cIdx = 0; cIdx < board.cards.length; cIdx += 1) {
+        const card = board.cards[cIdx];
+        if (card === undefined) {
+          continue;
+        }
+        let activeCount = 0;
+        let activeTotalBytes = 0;
+
+        for (let aIdx = 0; aIdx < card.attachments.length; aIdx += 1) {
+          const att = card.attachments[aIdx];
+          if (att === undefined) {
+            continue;
+          }
+
+          const sanitizedFilename = sanitizeAttachmentFilename(att.filename);
+          const blobArchivePath = `blobs/${att.blobSha256}`;
+          assertSafeArchivePath(blobArchivePath);
+
+          if (
+            !Object.hasOwn(unzipped, blobArchivePath) ||
+            unzipped[blobArchivePath] === undefined
+          ) {
+            throw validationError(
+              `Backup archive is missing attachment blob "${blobArchivePath}"`,
+              { attachmentId: att.id, blobSha256: att.blobSha256 },
+            );
+          }
+
+          const bytes = unzipped[blobArchivePath];
+          if (
+            att.sizeBytes > MAX_BOARD_ATTACHMENT_BYTES ||
+            bytes.byteLength > MAX_BOARD_ATTACHMENT_BYTES
+          ) {
+            throw validationError(
+              `Attachment "${sanitizedFilename}" exceeds maximum allowed size of ${MAX_BOARD_ATTACHMENT_BYTES} bytes`,
+              {
+                attachmentId: att.id,
+                sizeBytes: Math.max(att.sizeBytes, bytes.byteLength),
+                maxAttachmentBytes: MAX_BOARD_ATTACHMENT_BYTES,
+              },
+            );
+          }
+
+          if (bytes.byteLength !== att.sizeBytes) {
+            throw validationError(
+              `Attachment "${sanitizedFilename}" size mismatch: manifest declares ${att.sizeBytes} bytes, archive has ${bytes.byteLength} bytes`,
+              {
+                attachmentId: att.id,
+                declaredSizeBytes: att.sizeBytes,
+                actualSizeBytes: bytes.byteLength,
+              },
+            );
+          }
+
+          const actualSha256 = computeSha256Hex(bytes);
+          if (actualSha256 !== att.blobSha256) {
+            throw validationError(`Attachment "${sanitizedFilename}" SHA-256 digest mismatch`, {
+              attachmentId: att.id,
+              expectedSha256: att.blobSha256,
+              actualSha256,
+            });
+          }
+
+          const detectedMimeType = detectAndValidateAttachmentMimeType(
+            bytes,
+            sanitizedFilename,
+            att.detectedMimeType,
+          );
+          if (detectedMimeType !== att.detectedMimeType) {
+            throw validationError(
+              `Attachment "${sanitizedFilename}" detected MIME type "${detectedMimeType}" does not match manifest "${att.detectedMimeType}"`,
+              {
+                attachmentId: att.id,
+                declaredMimeType: att.detectedMimeType,
+                detectedMimeType,
+              },
+            );
+          }
+
+          const isDeleted = att.deletedAt !== undefined && att.deletedAt !== null;
+          if (!isDeleted) {
+            activeCount += 1;
+            activeTotalBytes += bytes.byteLength;
+            if (activeCount > MAX_BOARD_ATTACHMENTS_PER_CARD) {
+              throw validationError(
+                `Card "${card.title}" exceeds maximum of ${MAX_BOARD_ATTACHMENTS_PER_CARD} active attachments`,
+                {
+                  cardId: card.id,
+                  activeCount,
+                  maxAttachmentsPerCard: MAX_BOARD_ATTACHMENTS_PER_CARD,
+                },
+              );
+            }
+            if (activeTotalBytes > MAX_BOARD_CARD_ATTACHMENTS_TOTAL_BYTES) {
+              throw validationError(
+                `Card "${card.title}" exceeds maximum total attachment size of ${MAX_BOARD_CARD_ATTACHMENTS_TOTAL_BYTES} bytes`,
+                {
+                  cardId: card.id,
+                  activeTotalBytes,
+                  maxCardTotalBytes: MAX_BOARD_CARD_ATTACHMENTS_TOTAL_BYTES,
+                },
+              );
+            }
+          }
+
+          validatedAttachmentsByKey.set(`${bIdx}:${cIdx}:${aIdx}`, {
+            sanitizedFilename,
+            detectedMimeType,
+            sha256: actualSha256,
+            sizeBytes: bytes.byteLength,
+          });
+
+          if (!uniqueAttachmentBlobsToStore.has(actualSha256)) {
+            uniqueAttachmentBlobsToStore.set(actualSha256, {
+              bytes,
+              mimeType: detectedMimeType,
+            });
+          }
+        }
+      }
+    }
+
+    // Write invariant: pre-write all needed file & attachment blobs to storage BEFORE starting DB transaction.
     const preparedByArchivePath = new Map<string, PreparedBlobEntry>();
     for (const artifact of manifest.artifacts) {
       for (const version of artifact.versions) {
@@ -663,6 +927,16 @@ export class BackupService {
       }
     }
 
+    for (const [sha256, blobEntry] of uniqueAttachmentBlobsToStore) {
+      const putResult = await this.storage.putBlob(blobEntry.bytes, blobEntry.mimeType);
+      if (putResult.sha256 !== sha256 || putResult.sizeBytes !== blobEntry.bytes.byteLength) {
+        throw internalError("Stored attachment blob digest or size mismatch", {
+          expectedSha256: sha256,
+          actualSha256: putResult.sha256,
+        });
+      }
+    }
+
     const warnings: string[] = [];
     const summary = {
       foldersCreated: 0,
@@ -679,6 +953,7 @@ export class BackupService {
       cardsCreated: 0,
       cardsMerged: 0,
       eventsCreated: 0,
+      attachmentsRestored: 0,
     };
 
     const folderIdMap = new Map<string, string>();
@@ -686,6 +961,7 @@ export class BackupService {
     const versionIdMap = new Map<string, string>();
     const boardIdMap = new Map<string, string>();
     const cardIdMap = new Map<string, string>();
+    const attachmentIdMap = new Map<string, string>();
 
     await this.db.transaction(async (tx) => {
       // =========================================================================
@@ -1288,7 +1564,73 @@ export class BackupService {
         return remapped;
       };
 
-      for (const board of manifest.boards) {
+      const insertAttachmentsForNewCard = async (
+        targetCardId: string,
+        bIdx: number,
+        cIdx: number,
+        attachments: readonly BackupBoardCardAttachmentEntry[],
+      ): Promise<void> => {
+        if (attachments.length === 0) {
+          return;
+        }
+        const uniqueBlobRows = new Map<
+          string,
+          { sha256: string; sizeBytes: number; contentType: string }
+        >();
+        const rowsToInsert: Array<{
+          id: string;
+          cardId: string;
+          blobSha256: string;
+          filename: string;
+          detectedMimeType: BackupBoardCardAttachmentEntry["detectedMimeType"];
+          sizeBytes: number;
+          createdBy: string;
+          createdAt: Date;
+          deletedAt: Date | null;
+        }> = [];
+
+        for (let aIdx = 0; aIdx < attachments.length; aIdx += 1) {
+          const att = attachments[aIdx];
+          const validated = validatedAttachmentsByKey.get(`${bIdx}:${cIdx}:${aIdx}`);
+          if (att === undefined || validated === undefined) {
+            continue;
+          }
+          if (!uniqueBlobRows.has(validated.sha256)) {
+            uniqueBlobRows.set(validated.sha256, {
+              sha256: validated.sha256,
+              sizeBytes: validated.sizeBytes,
+              contentType: validated.detectedMimeType,
+            });
+          }
+          const newAttachmentId = createAttachmentId();
+          attachmentIdMap.set(att.id, newAttachmentId);
+          rowsToInsert.push({
+            id: newAttachmentId,
+            cardId: targetCardId,
+            blobSha256: validated.sha256,
+            filename: validated.sanitizedFilename,
+            detectedMimeType: validated.detectedMimeType,
+            sizeBytes: validated.sizeBytes,
+            createdBy: att.createdBy,
+            createdAt: new Date(att.createdAt),
+            deletedAt: att.deletedAt ? new Date(att.deletedAt) : null,
+          });
+        }
+
+        if (uniqueBlobRows.size > 0) {
+          await tx.insert(blobs).values(Array.from(uniqueBlobRows.values())).onConflictDoNothing();
+        }
+        if (rowsToInsert.length > 0) {
+          await tx.insert(boardCardAttachments).values(rowsToInsert);
+          summary.attachmentsRestored += rowsToInsert.length;
+        }
+      };
+
+      for (let bIdx = 0; bIdx < manifest.boards.length; bIdx += 1) {
+        const board = manifest.boards[bIdx];
+        if (board === undefined) {
+          continue;
+        }
         const remappedFolderId =
           board.folderId !== null ? (folderIdMap.get(board.folderId) ?? null) : null;
         const remappedSpecArtifactId =
@@ -1340,6 +1682,48 @@ export class BackupService {
             keySet.add(eventDedupeKey(ev.kind, ev.actorName, ev.body, ev.createdAt.toISOString()));
           }
 
+          const existingAttachments =
+            existingCardIds.length > 0
+              ? await tx
+                  .select()
+                  .from(boardCardAttachments)
+                  .where(inArray(boardCardAttachments.cardId, existingCardIds))
+              : [];
+
+          const existingAttachmentsByCardId = new Map<
+            string,
+            Map<string, BoardCardAttachmentRow>
+          >();
+          const existingActiveQuotaByCardId = new Map<
+            string,
+            { count: number; totalBytes: number }
+          >();
+
+          for (const att of existingAttachments) {
+            let attMap = existingAttachmentsByCardId.get(att.cardId);
+            if (attMap === undefined) {
+              attMap = new Map<string, BoardCardAttachmentRow>();
+              existingAttachmentsByCardId.set(att.cardId, attMap);
+            }
+            const key = attachmentDedupeKey(
+              att.filename,
+              att.blobSha256.trim(),
+              att.createdAt.toISOString(),
+              att.deletedAt ? att.deletedAt.toISOString() : null,
+            );
+            attMap.set(key, att);
+
+            if (att.deletedAt === null) {
+              const quota = existingActiveQuotaByCardId.get(att.cardId) ?? {
+                count: 0,
+                totalBytes: 0,
+              };
+              quota.count += 1;
+              quota.totalBytes += att.sizeBytes;
+              existingActiveQuotaByCardId.set(att.cardId, quota);
+            }
+          }
+
           // First pass: match incoming cards & pre-populate cardIdMap before inserting/updating
           const cardMatchMap = new Map<string, BoardCardRow | null>();
           for (const card of board.cards) {
@@ -1363,8 +1747,12 @@ export class BackupService {
             }
           }
 
-          // Second pass: update matched cards or insert new cards, then events
-          for (const card of board.cards) {
+          // Second pass: update matched cards or insert new cards, then attachments, then events
+          for (let cIdx = 0; cIdx < board.cards.length; cIdx += 1) {
+            const card = board.cards[cIdx];
+            if (card === undefined) {
+              continue;
+            }
             const matched = cardMatchMap.get(card.id) ?? null;
             const targetCardId = cardIdMap.get(card.id);
             if (targetCardId === undefined) {
@@ -1406,6 +1794,117 @@ export class BackupService {
               matched.externalLinks = mergedExternalLinks;
               summary.cardsMerged += 1;
 
+              // Restore/dedupe attachments before events so attachmentIdMap is populated for event remapping
+              let cardExistingAttachments = existingAttachmentsByCardId.get(matched.id);
+              if (cardExistingAttachments === undefined) {
+                cardExistingAttachments = new Map<string, BoardCardAttachmentRow>();
+                existingAttachmentsByCardId.set(matched.id, cardExistingAttachments);
+              }
+              let quota = existingActiveQuotaByCardId.get(matched.id);
+              if (quota === undefined) {
+                quota = { count: 0, totalBytes: 0 };
+                existingActiveQuotaByCardId.set(matched.id, quota);
+              }
+
+              const newBlobRows = new Map<
+                string,
+                { sha256: string; sizeBytes: number; contentType: string }
+              >();
+              const newAttachmentRows: Array<{
+                id: string;
+                cardId: string;
+                blobSha256: string;
+                filename: string;
+                detectedMimeType: BackupBoardCardAttachmentEntry["detectedMimeType"];
+                sizeBytes: number;
+                createdBy: string;
+                createdAt: Date;
+                deletedAt: Date | null;
+              }> = [];
+
+              for (let aIdx = 0; aIdx < card.attachments.length; aIdx += 1) {
+                const att = card.attachments[aIdx];
+                const validated = validatedAttachmentsByKey.get(`${bIdx}:${cIdx}:${aIdx}`);
+                if (att === undefined || validated === undefined) {
+                  continue;
+                }
+                const deletedAtIso = att.deletedAt ?? null;
+                const dedupeKey = attachmentDedupeKey(
+                  validated.sanitizedFilename,
+                  validated.sha256,
+                  att.createdAt,
+                  deletedAtIso,
+                );
+                const existingAtt = cardExistingAttachments.get(dedupeKey);
+                if (existingAtt !== undefined) {
+                  attachmentIdMap.set(att.id, existingAtt.id);
+                  continue;
+                }
+
+                if (deletedAtIso === null) {
+                  if (quota.count + 1 > MAX_BOARD_ATTACHMENTS_PER_CARD) {
+                    throw validationError(
+                      `Merging attachments into card "${matched.title}" exceeds maximum of ${MAX_BOARD_ATTACHMENTS_PER_CARD} active attachments`,
+                      {
+                        cardId: matched.id,
+                        maxAttachmentsPerCard: MAX_BOARD_ATTACHMENTS_PER_CARD,
+                      },
+                    );
+                  }
+                  if (
+                    quota.totalBytes + validated.sizeBytes >
+                    MAX_BOARD_CARD_ATTACHMENTS_TOTAL_BYTES
+                  ) {
+                    throw validationError(
+                      `Merging attachments into card "${matched.title}" exceeds maximum total attachment size of ${MAX_BOARD_CARD_ATTACHMENTS_TOTAL_BYTES} bytes`,
+                      {
+                        cardId: matched.id,
+                        maxCardTotalBytes: MAX_BOARD_CARD_ATTACHMENTS_TOTAL_BYTES,
+                      },
+                    );
+                  }
+                  quota.count += 1;
+                  quota.totalBytes += validated.sizeBytes;
+                }
+
+                const newAttachmentId = createAttachmentId();
+                attachmentIdMap.set(att.id, newAttachmentId);
+                if (!newBlobRows.has(validated.sha256)) {
+                  newBlobRows.set(validated.sha256, {
+                    sha256: validated.sha256,
+                    sizeBytes: validated.sizeBytes,
+                    contentType: validated.detectedMimeType,
+                  });
+                }
+                const row = {
+                  id: newAttachmentId,
+                  cardId: matched.id,
+                  blobSha256: validated.sha256,
+                  filename: validated.sanitizedFilename,
+                  detectedMimeType: validated.detectedMimeType,
+                  sizeBytes: validated.sizeBytes,
+                  createdBy: att.createdBy,
+                  createdAt: new Date(att.createdAt),
+                  deletedAt: deletedAtIso !== null ? new Date(deletedAtIso) : null,
+                };
+                newAttachmentRows.push(row);
+                cardExistingAttachments.set(dedupeKey, {
+                  ...row,
+                  clientIdempotencyKey: null,
+                });
+              }
+
+              if (newBlobRows.size > 0) {
+                await tx
+                  .insert(blobs)
+                  .values(Array.from(newBlobRows.values()))
+                  .onConflictDoNothing();
+              }
+              if (newAttachmentRows.length > 0) {
+                await tx.insert(boardCardAttachments).values(newAttachmentRows);
+                summary.attachmentsRestored += newAttachmentRows.length;
+              }
+
               let eventKeys = existingEventKeysByCardId.get(matched.id);
               if (eventKeys === undefined) {
                 eventKeys = new Set<string>();
@@ -1413,7 +1912,8 @@ export class BackupService {
               }
 
               for (const ev of card.events) {
-                const key = eventDedupeKey(ev.kind, ev.actorName, ev.body, ev.createdAt);
+                const remappedBody = remapAttachmentEventBody(ev.kind, ev.body, attachmentIdMap);
+                const key = eventDedupeKey(ev.kind, ev.actorName, remappedBody, ev.createdAt);
                 if (!eventKeys.has(key)) {
                   await tx.insert(boardCardEvents).values({
                     id: createBoardCardEventId(),
@@ -1421,7 +1921,7 @@ export class BackupService {
                     actorType: ev.actorType,
                     actorName: ev.actorName,
                     kind: ev.kind,
-                    body: ev.body,
+                    body: remappedBody,
                     createdAt: new Date(ev.createdAt),
                   });
                   eventKeys.add(key);
@@ -1456,6 +1956,8 @@ export class BackupService {
               });
               summary.cardsCreated += 1;
 
+              await insertAttachmentsForNewCard(targetCardId, bIdx, cIdx, card.attachments);
+
               if (card.events.length > 0) {
                 await tx.insert(boardCardEvents).values(
                   card.events.map((ev) => ({
@@ -1464,7 +1966,7 @@ export class BackupService {
                     actorType: ev.actorType,
                     actorName: ev.actorName,
                     kind: ev.kind,
-                    body: ev.body,
+                    body: remapAttachmentEventBody(ev.kind, ev.body, attachmentIdMap),
                     createdAt: new Date(ev.createdAt),
                   })),
                 );
@@ -1533,7 +2035,11 @@ export class BackupService {
           cardIdMap.set(card.id, createBoardCardId());
         }
 
-        for (const card of board.cards) {
+        for (let cIdx = 0; cIdx < board.cards.length; cIdx += 1) {
+          const card = board.cards[cIdx];
+          if (card === undefined) {
+            continue;
+          }
           const newCardId = cardIdMap.get(card.id);
           if (newCardId === undefined) {
             continue;
@@ -1568,6 +2074,8 @@ export class BackupService {
           });
           summary.cardsCreated += 1;
 
+          await insertAttachmentsForNewCard(newCardId, bIdx, cIdx, card.attachments);
+
           if (card.events.length > 0) {
             await tx.insert(boardCardEvents).values(
               card.events.map((ev) => ({
@@ -1576,7 +2084,7 @@ export class BackupService {
                 actorType: ev.actorType,
                 actorName: ev.actorName,
                 kind: ev.kind,
-                body: ev.body,
+                body: remapAttachmentEventBody(ev.kind, ev.body, attachmentIdMap),
                 createdAt: new Date(ev.createdAt),
               })),
             );
@@ -1596,6 +2104,7 @@ export class BackupService {
         versions: Object.fromEntries(versionIdMap),
         boards: Object.fromEntries(boardIdMap),
         cards: Object.fromEntries(cardIdMap),
+        attachments: Object.fromEntries(attachmentIdMap),
       },
       warnings,
     });
