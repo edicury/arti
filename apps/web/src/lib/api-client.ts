@@ -12,6 +12,7 @@ import {
   type AuthSessionResponse,
   apiErrorSchema,
   type BoardCard,
+  type BoardCardApproval,
   type BoardCardAttachment,
   type BoardCardDetailResponse,
   type BoardCardEvent,
@@ -20,6 +21,8 @@ import {
   type BoardInboxResponse,
   type BoardLaneGroupBy,
   type BoardSummary,
+  type BoardWorkflowConfig,
+  type BoardWorkflowPresetSummary,
   type CreateApiKeyRequest,
   type CreateApiKeyResponse,
   type CreateArtifactRequestInput,
@@ -31,6 +34,7 @@ import {
   type Folder,
   type ForkArtifactRequest,
   type GetFolderResponse,
+  type GrantCardApprovalRequest,
   type ListApiKeysResponse,
   type ListArtifactsQueryInput,
   type ListBoardCardAttachmentsResponse,
@@ -57,6 +61,7 @@ import {
   type RestoreBoardLaneResponse,
   type RestoreVersionRequest,
   type ReviewDecision,
+  type RevokeCardApprovalRequest,
   type ShareLink,
   type SoftDeleteBoardLaneRequest,
   type SoftDeleteBoardLaneResponse,
@@ -64,6 +69,7 @@ import {
   type UpdateArtifactRequest,
   type UpdateBoardCardRequest,
   type UpdateBoardRequest,
+  type UpdateBoardWorkflowRequest,
   type UpdateFolderRequest,
   type UpdateVisibilityRequest,
   type VersionDetailResponse,
@@ -703,6 +709,66 @@ export class ArtiApiClient {
     }
     const qs = params.toString();
     return this.request<ListBoardsResponse>(qs.length > 0 ? `/v1/boards?${qs}` : "/v1/boards");
+  }
+
+  async listWorkflowPresets(): Promise<{ presets: BoardWorkflowPresetSummary[] }> {
+    return this.request<{ presets: BoardWorkflowPresetSummary[] }>("/v1/boards/workflow-presets");
+  }
+
+  async getBoardWorkflow(
+    boardId: string,
+  ): Promise<{ boardId: string; workflow: BoardWorkflowConfig }> {
+    return this.request<{ boardId: string; workflow: BoardWorkflowConfig }>(
+      `/v1/boards/${encodeURIComponent(boardId)}/workflow`,
+    );
+  }
+
+  async updateBoardWorkflow(
+    boardId: string,
+    input: UpdateBoardWorkflowRequest,
+  ): Promise<BoardSummary> {
+    return this.request<BoardSummary>(`/v1/boards/${encodeURIComponent(boardId)}/workflow`, {
+      method: "PUT",
+      body: input,
+    });
+  }
+
+  async listCardApprovals(
+    boardId: string,
+    cardId: string,
+  ): Promise<{ approvals: BoardCardApproval[] }> {
+    return this.request<{ approvals: BoardCardApproval[] }>(
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/approvals`,
+    );
+  }
+
+  async grantCardApproval(
+    boardId: string,
+    cardId: string,
+    input: GrantCardApprovalRequest,
+  ): Promise<BoardCardApproval> {
+    return this.request<BoardCardApproval>(
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/approvals`,
+      {
+        method: "POST",
+        body: input,
+      },
+    );
+  }
+
+  async revokeCardApproval(
+    boardId: string,
+    cardId: string,
+    approvalId: string,
+    input?: RevokeCardApprovalRequest,
+  ): Promise<BoardCardApproval> {
+    return this.request<BoardCardApproval>(
+      `/v1/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/approvals/${encodeURIComponent(approvalId)}/revoke`,
+      {
+        method: "POST",
+        body: input ?? {},
+      },
+    );
   }
 
   async createBoard(input: CreateBoardRequest): Promise<BoardSummary> {

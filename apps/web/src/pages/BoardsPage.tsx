@@ -1,4 +1,11 @@
-import { type BoardInboxItem, type BoardSummary, buildFolderTree } from "@arti/shared";
+import {
+  type BoardInboxItem,
+  type BoardSummary,
+  buildFolderTree,
+  listWorkflowPresets,
+  resolveBoardWorkflow,
+  type WorkflowPresetId,
+} from "@arti/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
@@ -17,6 +24,7 @@ import { AppShell } from "../components/AppShell";
 import {
   CARD_PRIORITY_META,
   formatRelativeTime,
+  getWorkflowLaneMeta,
   isSpecArtifact,
   sortArtifactsForSpecPicker,
 } from "../components/boards/board-helpers";
@@ -41,7 +49,10 @@ export function BoardsPage() {
   const [newDescription, setNewDescription] = useState("");
   const [newFolderId, setNewFolderId] = useState("");
   const [newSpecArtifactId, setNewSpecArtifactId] = useState("");
+  const [newWorkflowPresetId, setNewWorkflowPresetId] = useState<WorkflowPresetId>("default");
   const [createError, setCreateError] = useState<string | null>(null);
+
+  const workflowPresets = useMemo(() => listWorkflowPresets(), []);
 
   // Delete Board confirmation modal state
   const [deleteTarget, setDeleteTarget] = useState<BoardSummary | null>(null);
@@ -116,6 +127,7 @@ export function BoardsPage() {
         ...(newDescription.trim().length > 0 ? { description: newDescription.trim() } : {}),
         ...(newFolderId.length > 0 ? { folderId: newFolderId } : {}),
         ...(newSpecArtifactId.length > 0 ? { specArtifactId: newSpecArtifactId } : {}),
+        workflowPresetId: newWorkflowPresetId,
       }),
     onSuccess: (created) => {
       setCreateOpen(false);
@@ -123,6 +135,7 @@ export function BoardsPage() {
       setNewDescription("");
       setNewFolderId("");
       setNewSpecArtifactId("");
+      setNewWorkflowPresetId("default");
       setCreateError(null);
       void queryClient.invalidateQueries({ queryKey: ["boards"] });
       void navigate({ to: "/b/$boardId", params: { boardId: created.id } });
@@ -200,6 +213,7 @@ export function BoardsPage() {
               setNewDescription("");
               setNewFolderId(selectedFolderId);
               setNewSpecArtifactId("");
+              setNewWorkflowPresetId("default");
               setCreateError(null);
               setCreateOpen(true);
             }}
@@ -459,34 +473,35 @@ export function BoardsPage() {
                   {/* Mini column counts summary */}
                   <div className="mt-5 border-t border-zinc-100 pt-3 dark:border-zinc-800/80">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
-                      <div className="flex flex-wrap items-center gap-2 font-mono">
-                        <span title="Ready">
-                          <span className="text-zinc-900 dark:text-zinc-200">
-                            {board.cardCounts.ready}
-                          </span>{" "}
-                          Ready
-                        </span>
-                        <span className="text-zinc-300 dark:text-zinc-700">·</span>
-                        <span title="In Progress">
-                          <span className="text-zinc-900 dark:text-zinc-200">
-                            {board.cardCounts.in_progress}
-                          </span>{" "}
-                          In Progress
-                        </span>
-                        <span className="text-zinc-300 dark:text-zinc-700">·</span>
-                        <span title="In Review">
-                          <span className="text-zinc-900 dark:text-zinc-200">
-                            {board.cardCounts.in_review}
-                          </span>{" "}
-                          Review
-                        </span>
-                        <span className="text-zinc-300 dark:text-zinc-700">·</span>
-                        <span title="Done">
-                          <span className="text-zinc-900 dark:text-zinc-200">
-                            {board.cardCounts.done}
-                          </span>{" "}
-                          Done
-                        </span>
+                      <div className="flex flex-wrap items-center gap-1.5 font-mono">
+                        {resolveBoardWorkflow(board.workflow)
+                          .lanes.filter(
+                            (lane) =>
+                              lane.role !== "backlog" || (board.cardCounts[lane.id] ?? 0) > 0,
+                          )
+                          .slice(0, 5)
+                          .map((lane) => {
+                            const meta = getWorkflowLaneMeta(lane);
+                            const count = board.cardCounts[lane.id] ?? 0;
+                            return (
+                              <span
+                                key={lane.id}
+                                title={`${lane.label}: ${count}`}
+                                className="inline-flex items-center gap-1 rounded bg-zinc-100/90 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800/80 dark:text-zinc-400"
+                              >
+                                <span className={cn("h-1.5 w-1.5 rounded-full", meta.dotClass)} />
+                                <span className="font-semibold text-zinc-900 dark:text-zinc-200">
+                                  {count}
+                                </span>
+                                <span className="max-w-[72px] truncate">{lane.label}</span>
+                              </span>
+                            );
+                          })}
+                        {resolveBoardWorkflow(board.workflow).lanes.length > 5 && (
+                          <span className="text-[10px] text-zinc-400">
+                            +{resolveBoardWorkflow(board.workflow).lanes.length - 5}
+                          </span>
+                        )}
                       </div>
                       <span className="font-mono text-[10px]">
                         {formatRelativeTime(board.updatedAt)}
@@ -589,6 +604,42 @@ export function BoardsPage() {
                   </option>
                 ))}
               </Select>
+            </div>
+          </div>
+
+          <div>
+            <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              Workflow Preset
+            </span>
+            <div className="space-y-1.5">
+              {workflowPresets.map((preset) => {
+                const selected = newWorkflowPresetId === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setNewWorkflowPresetId(preset.id)}
+                    className={cn(
+                      "flex w-full flex-col items-start rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer",
+                      selected
+                        ? "border-zinc-900 bg-zinc-50 ring-1 ring-zinc-900/10 dark:border-zinc-200 dark:bg-zinc-800/70 dark:ring-zinc-200/10"
+                        : "border-zinc-200 bg-white hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700",
+                    )}
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                        {preset.name}
+                      </span>
+                      <span className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                        {preset.workflow.lanes.length} lanes
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] leading-snug text-zinc-500 dark:text-zinc-400">
+                      {preset.description}
+                    </p>
+                  </button>
+                );
+              })}
             </div>
           </div>
 

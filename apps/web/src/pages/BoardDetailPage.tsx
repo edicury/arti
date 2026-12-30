@@ -7,6 +7,9 @@ import {
   type BoardLaneGroupBy,
   CARD_PRIORITIES,
   type CardPriority,
+  getWorkflowLane,
+  listWorkflowPresets,
+  resolveBoardWorkflow,
   type UpdateBoardCardRequest,
 } from "@arti/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -36,6 +39,8 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Settings2,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Unlock,
@@ -53,14 +58,15 @@ import {
 import { AppShell } from "../components/AppShell";
 import {
   applyOptimisticCardPatch,
-  BOARD_COLUMN_META,
   BOARD_GROUP_BY_OPTIONS,
   type BoardGroupBy,
   buildSwimlaneDropPatch,
   CARD_PRIORITY_META,
+  formatLaneRoleBadge,
   formatLeaseRemaining,
   getAttentionItems,
   getCardSwimlaneId,
+  getWorkflowLaneMeta,
   groupCardsByColumn,
   groupCardsIntoSwimlanes,
   isBoardGroupBy,
@@ -71,6 +77,7 @@ import {
 } from "../components/boards/board-helpers";
 import { CardDetailDrawer } from "../components/boards/CardDetailDrawer";
 import { InlineInputResolver } from "../components/boards/InlineInputResolver";
+import { WorkflowEditorModal } from "../components/boards/WorkflowEditorModal";
 import { Badge, Button, cn, Input, Modal, Select, Textarea } from "../components/ui";
 import { ApiClientError, apiClient } from "../lib/api-client";
 import { useAuth } from "../lib/auth";
@@ -112,6 +119,7 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [newCardModalOpen, setNewCardModalOpen] = useState(false);
   const [specModalOpen, setSpecModalOpen] = useState(false);
+  const [workflowModalOpen, setWorkflowModalOpen] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
 
   // Swimlane grouping, collapse & soft-delete state
@@ -192,6 +200,7 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
     selectedCardId !== null ||
     newCardModalOpen ||
     specModalOpen ||
+    workflowModalOpen ||
     editingTitle ||
     quickAddTarget !== null ||
     feedbackCardId !== null ||
@@ -269,6 +278,34 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
   const board = boardQuery.data?.board ?? null;
   const cards = boardQuery.data?.cards ?? [];
   const workspaceArtifacts = artifactsQuery.data?.items ?? [];
+  const resolvedWorkflow = useMemo(() => resolveBoardWorkflow(board?.workflow), [board?.workflow]);
+  const workflowLanes = resolvedWorkflow.lanes;
+  const workflowPresets = useMemo(() => listWorkflowPresets(), []);
+
+  const workflowHeaderBadge = useMemo(() => {
+    if (board === null) return null;
+    const isNonDefaultPreset = resolvedWorkflow.presetId !== "default";
+    const mergeMode = resolvedWorkflow.operationalPolicy.merge.mode;
+    const deployMode = resolvedWorkflow.operationalPolicy.deploy.mode;
+    const hasCustomAutonomy = mergeMode !== "human_only" || deployMode !== "human_only";
+    if (!isNonDefaultPreset && !hasCustomAutonomy) {
+      return null;
+    }
+    const presetName =
+      resolvedWorkflow.presetId !== null
+        ? (workflowPresets.find((p) => p.id === resolvedWorkflow.presetId)?.name ??
+          resolvedWorkflow.presetId)
+        : "Custom Workflow";
+    const shortMode = (mode: string) =>
+      mode === "agent_autonomous"
+        ? "auto"
+        : mode === "agent_with_gates"
+          ? "gated"
+          : mode === "disabled"
+            ? "off"
+            : "human";
+    return `${presetName} · merge:${shortMode(mergeMode)} deploy:${shortMode(deployMode)}`;
+  }, [board, resolvedWorkflow, workflowPresets]);
 
   const artifactMap = useMemo(() => {
     const map = new Map<string, Artifact>();
@@ -296,11 +333,20 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
     return foldersQuery.data?.items.find((f) => f.id === board.folderId)?.name ?? null;
   }, [board?.folderId, foldersQuery.data?.items]);
 
-  const cardsByColumn = useMemo(() => groupCardsByColumn(cards), [cards]);
+  const cardsByColumn = useMemo(
+    () => groupCardsByColumn(cards, resolvedWorkflow),
+    [cards, resolvedWorkflow],
+  );
 
-  const swimlanes = useMemo(() => groupCardsIntoSwimlanes(cards, groupBy), [cards, groupBy]);
+  const swimlanes = useMemo(
+    () => groupCardsIntoSwimlanes(cards, groupBy, resolvedWorkflow),
+    [cards, groupBy, resolvedWorkflow],
+  );
 
-  const attentionItems = useMemo(() => getAttentionItems(cards), [cards]);
+  const attentionItems = useMemo(
+    () => getAttentionItems(cards, undefined, resolvedWorkflow),
+    [cards, resolvedWorkflow],
+  );
 
   const attentionCursorIndex = useMemo(() => {
     if (attentionCursorId === null) return -1;
@@ -502,10 +548,15 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
       }
       return { previous };
     },
-    onError: (_err, _vars, context) => {
+    onError: (err, _vars, context) => {
       if (context?.previous !== undefined) {
         queryClient.setQueryData(["board", boardId], context.previous);
       }
+      setSyncBanner({
+        kind: "error",
+        message:
+          err instanceof ApiClientError ? err.message : "Move blocked by board workflow policy.",
+      });
     },
     onSettled: () => {
       invalidateBoardQueries();
@@ -589,10 +640,14 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
       }
       return { previous };
     },
-    onError: (_err, _vars, context) => {
+    onError: (err, _vars, context) => {
       if (context?.previous !== undefined) {
         queryClient.setQueryData(["board", boardId], context.previous);
       }
+      setSyncBanner({
+        kind: "error",
+        message: err instanceof ApiClientError ? err.message : "Failed to delete lane.",
+      });
     },
     onSuccess: (_res, vars) => {
       setConfirmDeleteLaneId(null);
@@ -797,9 +852,14 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
   const renderCard = (card: BoardCard) => {
     const lease = formatLeaseRemaining(card.leaseExpiresAt);
     const isBusy = busyCardId === card.id;
-    const isNeedsInput = card.column === "needs_input";
-    const isInProgress = card.column === "in_progress";
-    const isInReview = card.column === "in_review";
+    const cardLane = getWorkflowLane(resolvedWorkflow, card.column);
+    const isNeedsInput =
+      cardLane?.role === "input_required" ||
+      (cardLane === undefined && card.column === "needs_input");
+    const isInProgress =
+      cardLane?.role === "active" || (cardLane === undefined && card.column === "in_progress");
+    const isInReview =
+      cardLane?.role === "review" || (cardLane === undefined && card.column === "in_review");
     const isFocused = focusedCardId === card.id;
     const trimmedBlockedReason = card.blockedReason?.trim() ?? "";
     const firstBlockerId = card.blockedByCardIds[0];
@@ -1223,6 +1283,17 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
               </Badge>
             )}
 
+            {workflowHeaderBadge !== null && (
+              <Badge
+                variant="outline"
+                className="gap-1.5 border-indigo-200 bg-indigo-50/70 font-mono text-[10px] text-indigo-700 dark:border-indigo-800/70 dark:bg-indigo-950/40 dark:text-indigo-300"
+                title="Board workflow & operational autonomy policy"
+              >
+                <ShieldCheck className="h-3 w-3" />
+                <span>{workflowHeaderBadge}</span>
+              </Badge>
+            )}
+
             <Badge
               variant="secondary"
               className="gap-1.5 font-mono text-[11px]"
@@ -1415,6 +1486,16 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
             <Button
               variant="outline"
               size="sm"
+              disabled={board === null}
+              onClick={() => setWorkflowModalOpen(true)}
+            >
+              <Settings2 className="h-3.5 w-3.5" />
+              <span>Workflow</span>
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
               disabled={board === null || syncSpecMutation.isPending}
               onClick={handleSyncSpecClick}
             >
@@ -1430,7 +1511,9 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
               variant="primary"
               size="sm"
               onClick={() => {
-                setNewCardColumn("ready");
+                setNewCardColumn(
+                  resolvedWorkflow.defaults.queueLaneId ?? workflowLanes[0]?.id ?? "ready",
+                );
                 setNewCardPriority("p2");
                 setNewCardTitle("");
                 setNewCardDesc("");
@@ -1495,9 +1578,11 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
         </div>
       ) : groupBy === "none" ? (
         <div className="flex flex-1 gap-3.5 overflow-x-auto px-4 py-4 sm:px-6">
-          {BOARD_COLUMNS.map((col) => {
-            const meta = BOARD_COLUMN_META[col];
-            const colCards = cardsByColumn[col];
+          {workflowLanes.map((lane) => {
+            const col = lane.id;
+            const meta = getWorkflowLaneMeta(lane);
+            const roleBadge = formatLaneRoleBadge(lane.role);
+            const colCards = cardsByColumn[col] ?? [];
             const isDropTarget = dragOverColumn === col;
             const isQuickAddOpen =
               quickAddTarget?.laneId === null && quickAddTarget?.column === col;
@@ -1520,12 +1605,17 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
               >
                 {/* Column Header */}
                 <div className="flex items-center justify-between gap-2 px-3 py-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className={cn("h-2 w-2 rounded-full", meta.dotClass)} />
-                    <h2 className="text-xs font-semibold tracking-wide text-zinc-800 dark:text-zinc-200">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className={cn("h-2 w-2 shrink-0 rounded-full", meta.dotClass)} />
+                    <h2 className="truncate text-xs font-semibold tracking-wide text-zinc-800 dark:text-zinc-200">
                       {meta.label}
                     </h2>
-                    <span className="rounded-full bg-zinc-200/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
+                    {roleBadge !== null && (
+                      <span className="shrink-0 rounded bg-zinc-200/70 px-1 py-0.5 font-mono text-[9px] font-medium uppercase text-zinc-500 dark:bg-zinc-800/90 dark:text-zinc-400">
+                        {roleBadge}
+                      </span>
+                    )}
+                    <span className="shrink-0 rounded-full bg-zinc-200/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
                       {colCards.length}
                     </span>
                   </div>
@@ -1576,19 +1666,31 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
         </div>
       ) : (
         <div className="flex-1 overflow-auto px-4 py-4 sm:px-6">
-          <div className="min-w-[1680px]">
+          <div style={{ minWidth: `${Math.max(1200, workflowLanes.length * 280)}px` }}>
             {/* Sticky Column Header Row */}
-            <div className="sticky top-0 z-20 mb-3 grid grid-cols-6 gap-3 rounded-xl border border-zinc-200/90 bg-zinc-100/95 px-2.5 py-2 shadow-2xs backdrop-blur-xs dark:border-zinc-800 dark:bg-zinc-900/95">
-              {BOARD_COLUMNS.map((col) => {
-                const meta = BOARD_COLUMN_META[col];
+            <div
+              className="sticky top-0 z-20 mb-3 grid gap-3 rounded-xl border border-zinc-200/90 bg-zinc-100/95 px-2.5 py-2 shadow-2xs backdrop-blur-xs dark:border-zinc-800 dark:bg-zinc-900/95"
+              style={{
+                gridTemplateColumns: `repeat(${workflowLanes.length}, minmax(260px, 1fr))`,
+              }}
+            >
+              {workflowLanes.map((lane) => {
+                const col = lane.id;
+                const meta = getWorkflowLaneMeta(lane);
+                const roleBadge = formatLaneRoleBadge(lane.role);
                 return (
-                  <div key={col} className="flex items-center gap-2 px-1">
-                    <span className={cn("h-2 w-2 rounded-full", meta.dotClass)} />
-                    <h2 className="text-xs font-semibold tracking-wide text-zinc-800 dark:text-zinc-200">
+                  <div key={col} className="flex min-w-0 items-center gap-1.5 px-1">
+                    <span className={cn("h-2 w-2 shrink-0 rounded-full", meta.dotClass)} />
+                    <h2 className="truncate text-xs font-semibold tracking-wide text-zinc-800 dark:text-zinc-200">
                       {meta.label}
                     </h2>
-                    <span className="rounded-full bg-zinc-200/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
-                      {cardsByColumn[col].length}
+                    {roleBadge !== null && (
+                      <span className="shrink-0 rounded bg-zinc-200/70 px-1 py-0.5 font-mono text-[9px] font-medium uppercase text-zinc-500 dark:bg-zinc-800/90 dark:text-zinc-400">
+                        {roleBadge}
+                      </span>
+                    )}
+                    <span className="shrink-0 rounded-full bg-zinc-200/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
+                      {(cardsByColumn[col] ?? []).length}
                     </span>
                   </div>
                 );
@@ -1608,7 +1710,7 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
               <div className="space-y-3">
                 {swimlanes.map((lane) => {
                   const isCollapsed = collapsedLaneIds.has(lane.id);
-                  const laneCardsByColumn = groupCardsByColumn(lane.cards);
+                  const laneCardsByColumn = groupCardsByColumn(lane.cards, resolvedWorkflow);
                   const totalCount = lane.cards.length;
                   const progressPct =
                     totalCount > 0 ? Math.round((lane.doneCount / totalCount) * 100) : 0;
@@ -1761,12 +1863,18 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
                         </div>
                       </div>
 
-                      {/* Lane 6-column Grid */}
+                      {/* Lane dynamic-column Grid */}
                       {!isCollapsed && (
-                        <div className="grid grid-cols-6 gap-3 p-2.5">
-                          {BOARD_COLUMNS.map((col) => {
-                            const meta = BOARD_COLUMN_META[col];
-                            const cellCards = laneCardsByColumn[col];
+                        <div
+                          className="grid gap-3 p-2.5"
+                          style={{
+                            gridTemplateColumns: `repeat(${workflowLanes.length}, minmax(260px, 1fr))`,
+                          }}
+                        >
+                          {workflowLanes.map((wfLane) => {
+                            const col = wfLane.id;
+                            const meta = getWorkflowLaneMeta(wfLane);
+                            const cellCards = laneCardsByColumn[col] ?? [];
                             const isCellDropTarget =
                               dragOverCell?.laneId === lane.id && dragOverCell?.column === col;
                             const isQuickAddOpen =
@@ -1831,12 +1939,30 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
           key={selectedCardId}
           boardId={boardId}
           cardId={selectedCardId}
+          workflow={resolvedWorkflow}
           initialCard={selectedCard}
           boardCards={cards}
           workspaceArtifacts={workspaceArtifacts}
           onSelectCard={(id) => setSelectedCardId(id)}
           onClose={() => setSelectedCardId(null)}
           onDeleted={() => setSelectedCardId(null)}
+        />
+      )}
+
+      {/* Board Workflow Editor Modal */}
+      {board !== null && (
+        <WorkflowEditorModal
+          open={workflowModalOpen}
+          boardId={boardId}
+          workflow={resolvedWorkflow}
+          cardCounts={board.cardCounts}
+          onClose={() => setWorkflowModalOpen(false)}
+          onSaved={() => {
+            setSyncBanner({
+              kind: "success",
+              message: "Board workflow updated.",
+            });
+          }}
         />
       )}
 
@@ -1883,9 +2009,9 @@ export function BoardDetailPage({ boardId }: BoardDetailPageProps) {
                 value={newCardColumn}
                 onChange={(e) => setNewCardColumn(e.target.value as BoardColumn)}
               >
-                {BOARD_COLUMNS.map((col) => (
-                  <option key={col} value={col}>
-                    {BOARD_COLUMN_META[col].label}
+                {workflowLanes.map((lane) => (
+                  <option key={lane.id} value={lane.id}>
+                    {lane.label}
                   </option>
                 ))}
               </Select>

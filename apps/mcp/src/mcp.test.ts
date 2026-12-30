@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createDeliveryGatedWorkflow } from "@arti/shared";
 import { describe, expect, it } from "vitest";
 import { buildDefaultRuntimeCapabilities, type FetchFn } from "./api-client.js";
 import { createMcpApp } from "./app.js";
@@ -3484,5 +3485,393 @@ describe("@arti/mcp Streamable HTTP server", () => {
     );
     expect(inspectResult.structuredContent?.manualAlternative).toContain("validate_artifact");
     expect(inspectResult.content[0]?.text).toContain("Manual verification:");
+  });
+
+  it("exposes custom board workflow, card transitions/approvals/evidence, sends X-Arti-Client: mcp, and formats denied-transition errors", async () => {
+    const workflow = createDeliveryGatedWorkflow();
+    const customBoard = {
+      ...SAMPLE_BOARD_SUMMARY,
+      workflow,
+      cardCounts: {
+        backlog: 0,
+        ready: 1,
+        in_progress: 0,
+        needs_input: 0,
+        in_review: 0,
+        ready_to_merge: 1,
+        deploying: 0,
+        done: 0,
+      },
+      needsInputCount: 0,
+    };
+    const workflowCard = {
+      ...SAMPLE_BOARD_CARD,
+      column: "ready_to_merge",
+      revision: 3,
+      workflowEvidence: {
+        commitSha: "abc1234",
+        ciStatus: "passed" as const,
+        reviewStatus: "approved" as const,
+        prUrl: "https://github.com/org/repo/pull/42",
+      },
+    };
+    const approvals = [
+      {
+        id: "apr_01HZX8K3J5M7N9P2Q4R6S8T0A1",
+        boardId: BOARD_ID,
+        cardId: CARD_ID,
+        fromLaneId: "in_review",
+        toLaneId: "ready_to_merge",
+        scope: "transition" as const,
+        decision: "approved" as const,
+        approverType: "human" as const,
+        approverId: "usr_01",
+        approverName: "Edison",
+        cardRevision: 3,
+        commitSha: "abc1234",
+        evidence: null,
+        stale: false,
+        staleReason: null,
+        createdAt: NOW,
+      },
+      {
+        id: "apr_01HZX8K3J5M7N9P2Q4R6S8T0A2",
+        boardId: BOARD_ID,
+        cardId: CARD_ID,
+        fromLaneId: "ready_to_merge",
+        toLaneId: "deploying",
+        scope: "merge" as const,
+        decision: "approved" as const,
+        approverType: "human" as const,
+        approverId: "usr_01",
+        approverName: "Edison",
+        cardRevision: 2,
+        commitSha: "old9999",
+        evidence: null,
+        stale: true,
+        staleReason: "Commit SHA changed from old9999 to abc1234",
+        createdAt: NOW,
+      },
+    ];
+    const availableTransitions = [
+      {
+        toLaneId: "deploying",
+        toLaneLabel: "Deploying",
+        toLaneRole: "deployment" as const,
+        actorPolicy: "both" as const,
+        requiresApproval: true,
+        requiredChecks: ["human_approval", "ci_green", "review_approved"] as const,
+        operationalAction: "merge" as const,
+        label: "Merge & Start Deploy",
+        canActAsHuman: true,
+        canActAsAgent: false,
+        humanBlockedReasons: [],
+        agentBlockedReasons: ["Human approval for this transition is stale"],
+        approvalStatus: "stale" as const,
+      },
+      {
+        toLaneId: "in_review",
+        toLaneLabel: "In Review",
+        toLaneRole: "review" as const,
+        actorPolicy: "both" as const,
+        requiresApproval: false,
+        requiredChecks: [] as const,
+        operationalAction: "none" as const,
+        label: "Return to Review",
+        canActAsHuman: true,
+        canActAsAgent: true,
+        humanBlockedReasons: [],
+        agentBlockedReasons: [],
+        approvalStatus: "not_required" as const,
+      },
+    ];
+
+    const recordedCalls: Array<{
+      readonly method: string;
+      readonly pathname: string;
+      readonly clientHeader: string | null;
+      readonly body: unknown;
+    }> = [];
+
+    const customFetch: FetchFn = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      const headers = new Headers(init?.headers);
+      const parsed = new URL(url);
+      const body =
+        typeof init?.body === "string" && init.body.length > 0 ? JSON.parse(init.body) : undefined;
+      recordedCalls.push({
+        method,
+        pathname: parsed.pathname,
+        clientHeader: headers.get("x-arti-client"),
+        body,
+      });
+
+      if (method === "POST" && parsed.pathname === "/v1/boards") {
+        return jsonResponse(customBoard, 201);
+      }
+      if (method === "GET" && parsed.pathname === `/v1/boards/${BOARD_ID}`) {
+        return jsonResponse({ board: customBoard, cards: [workflowCard] });
+      }
+      if (method === "GET" && parsed.pathname === `/v1/boards/${BOARD_ID}/cards/${CARD_ID}`) {
+        return jsonResponse({
+          card: workflowCard,
+          events: [],
+          approvals,
+          availableTransitions,
+        });
+      }
+      if (
+        method === "GET" &&
+        parsed.pathname === `/v1/boards/${BOARD_ID}/cards/${CARD_ID}/attachments`
+      ) {
+        return jsonResponse({ attachments: [], total: 0, limit: 200, offset: 0 });
+      }
+      if (method === "PATCH" && parsed.pathname === `/v1/boards/${BOARD_ID}/cards/${CARD_ID}`) {
+        const patch = (body ?? {}) as {
+          readonly column?: string;
+          readonly workflowEvidence?: unknown;
+        };
+        if (patch.column === "done") {
+          return jsonResponse(
+            {
+              error: {
+                code: "FORBIDDEN",
+                message: 'Transition from "ready_to_merge" to "done" requires human approval',
+                details: {
+                  fromLaneId: "ready_to_merge",
+                  toLaneId: "done",
+                  approvalStatus: "missing",
+                  reasons: [
+                    'Transition from "ready_to_merge" to "done" is restricted to human_only',
+                    "Missing active human approval for revision 3",
+                  ],
+                  allowedTransitions: [
+                    {
+                      to: "deploying",
+                      actorPolicy: "both",
+                      requiresApproval: true,
+                      requiredChecks: ["human_approval", "ci_green"],
+                    },
+                  ],
+                },
+              },
+            },
+            403,
+          );
+        }
+        return jsonResponse({
+          ...workflowCard,
+          column: patch.column ?? workflowCard.column,
+          workflowEvidence: patch.workflowEvidence ?? workflowCard.workflowEvidence,
+        });
+      }
+      if (
+        method === "POST" &&
+        parsed.pathname === `/v1/boards/${BOARD_ID}/cards/${CARD_ID}/submit-review`
+      ) {
+        const req = (body ?? {}) as { readonly workflowEvidence?: unknown };
+        return jsonResponse({
+          ...workflowCard,
+          column: "in_review",
+          workflowEvidence: req.workflowEvidence ?? workflowCard.workflowEvidence,
+        });
+      }
+
+      return jsonResponse({ error: { code: "NOT_FOUND", message: "Unhandled route" } }, 404);
+    };
+
+    const app = createMcpApp({ config: makeConfig(), fetchFn: customFetch });
+    const sessionId = await initializeSession(app);
+    const sessionHeaders = { "Mcp-Session-Id": sessionId };
+
+    // 1. create_board forwards workflowPresetId
+    const createBoardRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 501,
+        method: "tools/call",
+        params: {
+          name: "create_board",
+          arguments: { title: "Delivery Board", workflowPresetId: "delivery_gated" },
+        },
+      },
+      sessionHeaders,
+    );
+    expect(createBoardRes.response.status).toBe(200);
+    expect(
+      recordedCalls.some(
+        (c) =>
+          c.method === "POST" &&
+          c.pathname === "/v1/boards" &&
+          c.clientHeader === "mcp" &&
+          (c.body as { workflowPresetId?: string })?.workflowPresetId === "delivery_gated",
+      ),
+    ).toBe(true);
+
+    // 2. get_board exposes custom workflow lanes, transitions, operationalPolicy, and dynamic counts
+    const getBoardRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 502,
+        method: "tools/call",
+        params: { name: "get_board", arguments: { boardId: BOARD_ID } },
+      },
+      sessionHeaders,
+    );
+    const getBoardResult = getBoardRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly text?: string }>;
+      readonly structuredContent?: {
+        readonly workflow?: { readonly presetId?: string; readonly lanes?: unknown[] };
+      };
+    };
+    expect(getBoardResult.isError).toBeUndefined();
+    const boardText = getBoardResult.content[0]?.text ?? "";
+    expect(boardText).toContain("ready_to_merge=1");
+    expect(boardText).toContain("deploying=0");
+    expect(boardText).toContain("Workflow: preset=delivery_gated");
+    expect(boardText).toContain('ready_to_merge ("Ready to Merge") [role: merge_ready]');
+    expect(boardText).toContain("ready_to_merge -> deploying");
+    expect(boardText).toContain("merge: mode=agent_with_gates");
+    expect(boardText).toContain("deploy: mode=human_only");
+    expect(getBoardResult.structuredContent?.workflow?.presetId).toBe("delivery_gated");
+    expect(getBoardResult.structuredContent?.workflow?.lanes).toHaveLength(8);
+
+    // 3. get_card exposes revision, workflowEvidence, approvals (active & stale), and availableTransitions
+    const getCardRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 503,
+        method: "tools/call",
+        params: { name: "get_card", arguments: { boardId: BOARD_ID, cardId: CARD_ID } },
+      },
+      sessionHeaders,
+    );
+    const getCardResult = getCardRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly text?: string }>;
+      readonly structuredContent?: {
+        readonly card?: {
+          readonly revision?: number;
+          readonly workflowEvidence?: { commitSha?: string };
+        };
+        readonly approvals?: unknown[];
+        readonly availableTransitions?: unknown[];
+      };
+    };
+    expect(getCardResult.isError).toBeUndefined();
+    const cardText = getCardResult.content[0]?.text ?? "";
+    expect(cardText).toContain("Revision: 3");
+    expect(cardText).toContain(
+      "Workflow evidence: commitSha=abc1234, ciStatus=passed, reviewStatus=approved",
+    );
+    expect(cardText).toContain("[ACTIVE] in_review -> ready_to_merge");
+    expect(cardText).toContain("[STALE] ready_to_merge -> deploying");
+    expect(cardText).toContain("Commit SHA changed from old9999 to abc1234");
+    expect(cardText).toContain(
+      '-> deploying ("Deploying") [actor: both, agentCanAct: no, approval: stale',
+    );
+    expect(cardText).toContain("Agent blocked: Human approval for this transition is stale");
+    expect(getCardResult.structuredContent?.card?.revision).toBe(3);
+    expect(getCardResult.structuredContent?.card?.workflowEvidence?.commitSha).toBe("abc1234");
+    expect(getCardResult.structuredContent?.approvals).toHaveLength(2);
+    expect(getCardResult.structuredContent?.availableTransitions).toHaveLength(2);
+
+    // 4. update_card moves card to custom lane with workflowEvidence
+    const moveRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 504,
+        method: "tools/call",
+        params: {
+          name: "update_card",
+          arguments: {
+            boardId: BOARD_ID,
+            cardId: CARD_ID,
+            column: "deploying",
+            workflowEvidence: {
+              commitSha: "abc1234",
+              ciStatus: "passed",
+              reviewStatus: "approved",
+              deploymentEnvironment: "staging",
+            },
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    const moveResult = moveRes.json?.result as {
+      readonly isError?: boolean;
+      readonly structuredContent?: { readonly card?: { readonly column?: string } };
+    };
+    expect(moveResult.isError).toBeUndefined();
+    expect(moveResult.structuredContent?.card?.column).toBe("deploying");
+
+    // 5. submit_for_review forwards workflowEvidence
+    const submitRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 505,
+        method: "tools/call",
+        params: {
+          name: "submit_for_review",
+          arguments: {
+            boardId: BOARD_ID,
+            cardId: CARD_ID,
+            summary: "Ready for review",
+            workflowEvidence: { commitSha: "def5678", ciStatus: "passed" },
+          },
+        },
+      },
+      sessionHeaders,
+    );
+    const submitResult = submitRes.json?.result as { isError?: boolean } | undefined;
+    expect(submitResult?.isError).toBeUndefined();
+    expect(
+      recordedCalls.some(
+        (c) =>
+          c.method === "POST" &&
+          c.pathname === `/v1/boards/${BOARD_ID}/cards/${CARD_ID}/submit-review` &&
+          (c.body as { workflowEvidence?: { commitSha?: string } })?.workflowEvidence?.commitSha ===
+            "def5678",
+      ),
+    ).toBe(true);
+
+    // 6. Denied transition returns actionable error with reasons, approvalStatus, and allowedTransitions
+    const deniedRes = await mcpPost(
+      app,
+      {
+        jsonrpc: "2.0",
+        id: 506,
+        method: "tools/call",
+        params: {
+          name: "update_card",
+          arguments: { boardId: BOARD_ID, cardId: CARD_ID, column: "done" },
+        },
+      },
+      sessionHeaders,
+    );
+    const deniedResult = deniedRes.json?.result as {
+      readonly isError?: boolean;
+      readonly content: Array<{ readonly text?: string }>;
+    };
+    expect(deniedResult.isError).toBe(true);
+    const deniedText = deniedResult.content[0]?.text ?? "";
+    expect(deniedText).toContain("Blocked reasons:");
+    expect(deniedText).toContain("restricted to human_only");
+    expect(deniedText).toContain("Approval status: missing");
+    expect(deniedText).toContain("Allowed transitions from current lane:");
+    expect(deniedText).toContain(
+      "-> deploying [actor: both, requiresApproval, checks: human_approval,ci_green]",
+    );
+    expect(deniedText).toContain("Inspect availableTransitions via get_card");
+    expect(deniedText).not.toContain("Verify your token has the required scope");
+    expect(recordedCalls.every((c) => c.clientHeader === "mcp")).toBe(true);
   });
 });

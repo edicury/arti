@@ -160,6 +160,7 @@ export class StdioApiClient {
   #buildHeaders(extra?: Record<string, string>): Record<string, string> {
     const headers: Record<string, string> = {
       Accept: "application/json",
+      "X-Arti-Client": "mcp",
       ...extra,
     };
     if (this.#apiKey !== undefined && this.#apiKey.length > 0) {
@@ -742,6 +743,7 @@ export class StdioApiClient {
     const headers: Record<string, string> = {
       Accept: "application/json",
       "Content-Type": "application/zip",
+      "X-Arti-Client": "mcp",
     };
 
     if (options.targetApiKey !== undefined && options.targetApiKey.trim().length > 0) {

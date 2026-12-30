@@ -15,11 +15,14 @@ export interface AuthenticatedUser {
   readonly name: string;
 }
 
+export type AuthPrincipal = "session" | "api_key" | "oauth" | "local";
+
 export interface ApiVariables {
   requestId: string;
   workspaceId: string;
   actorId: string | null;
   authMode: AuthMode;
+  authPrincipal: AuthPrincipal;
   scopes: readonly ApiScope[];
   user?: AuthenticatedUser | undefined;
 }
@@ -133,6 +136,7 @@ export function createAuthMiddleware(deps: AuthMiddlewareDeps): MiddlewareHandle
       if (isTicketAuthenticatedUploadPath(c.req.path, c.req.method)) {
         c.set("workspaceId", "");
         c.set("actorId", null);
+        c.set("authPrincipal", "local");
         c.set("scopes", []);
         c.set("user", undefined);
         await next();
@@ -148,6 +152,7 @@ export function createAuthMiddleware(deps: AuthMiddlewareDeps): MiddlewareHandle
 
       c.set("workspaceId", LOCAL_WORKSPACE_ID);
       c.set("actorId", LOCAL_ACTOR_ID);
+      c.set("authPrincipal", "local");
       c.set("scopes", ALL_API_SCOPES);
       c.set("user", undefined);
       await next();
@@ -157,6 +162,7 @@ export function createAuthMiddleware(deps: AuthMiddlewareDeps): MiddlewareHandle
     if (isPublicAllowlistedPath(c.req.path, c.req.method)) {
       c.set("workspaceId", "");
       c.set("actorId", null);
+      c.set("authPrincipal", "local");
       c.set("scopes", []);
       c.set("user", undefined);
       await next();
@@ -171,6 +177,7 @@ export function createAuthMiddleware(deps: AuthMiddlewareDeps): MiddlewareHandle
       }
       c.set("workspaceId", "");
       c.set("actorId", null);
+      c.set("authPrincipal", "local");
       c.set("scopes", []);
       c.set("user", undefined);
       await next();
@@ -184,6 +191,7 @@ export function createAuthMiddleware(deps: AuthMiddlewareDeps): MiddlewareHandle
       }
       c.set("workspaceId", apiKey.workspaceId);
       c.set("actorId", apiKey.userId);
+      c.set("authPrincipal", "api_key");
       c.set("scopes", apiKey.scopes);
       c.set("user", undefined);
       await next();
@@ -195,6 +203,7 @@ export function createAuthMiddleware(deps: AuthMiddlewareDeps): MiddlewareHandle
         const payload = await verifyAccessToken(bearer, config.jwtSecret);
         c.set("workspaceId", payload.workspaceId);
         c.set("actorId", payload.userId);
+        c.set("authPrincipal", "session");
         c.set("scopes", payload.scopes);
         c.set("user", {
           id: payload.userId,
@@ -215,6 +224,7 @@ export function createAuthMiddleware(deps: AuthMiddlewareDeps): MiddlewareHandle
 
     c.set("workspaceId", oauthToken.workspaceId);
     c.set("actorId", oauthToken.userId);
+    c.set("authPrincipal", "oauth");
     c.set("scopes", oauthToken.scopes);
     c.set("user", undefined);
     await next();
@@ -229,4 +239,88 @@ export function requireScope(scope: ApiScope): MiddlewareHandler<ApiEnv> {
     }
     await next();
   };
+}
+
+export function isAgentClientRequest(c: Context<ApiEnv>): boolean {
+  const clientHeader = c.req.header("x-arti-client")?.trim().toLowerCase();
+  const actorHeader = c.req.header("x-arti-actor-type")?.trim().toLowerCase();
+  return clientHeader === "mcp" || actorHeader === "agent";
+}
+
+/**
+ * Resolves the authoritative actor type for board transition & approval enforcement.
+ * - In multi-user mode, ONLY authenticated JWT human sessions ("session") are "human".
+ *   API keys and OAuth tokens are ALWAYS "agent" regardless of any body-declared actorType.
+ * - In local mode, requests carrying X-Arti-Client: mcp, X-Arti-Actor-Type: agent, or
+ *   declaredActorType === "agent" are treated as "agent"; otherwise "human".
+ */
+export function resolveBoardActorType(
+  c: Context<ApiEnv>,
+  declaredActorType?: "human" | "agent",
+): "human" | "agent" {
+  const authMode = c.get("authMode");
+  const authPrincipal = c.get("authPrincipal");
+
+  if (authMode === "multi-user") {
+    if (authPrincipal === "session" && c.get("user") !== undefined && !isAgentClientRequest(c)) {
+      return declaredActorType === "agent" ? "agent" : "human";
+    }
+    return "agent";
+  }
+
+  if (isAgentClientRequest(c) || declaredActorType === "agent") {
+    return "agent";
+  }
+  return "human";
+}
+
+/**
+ * Ensures only authenticated human owners/admins can mutate board workflow policy.
+ * Rejects agent/API-key/OAuth privilege escalation attempts.
+ */
+export function assertCanMutateBoardWorkflow(c: Context<ApiEnv>): void {
+  const authMode = c.get("authMode");
+  const authPrincipal = c.get("authPrincipal");
+
+  if (authMode === "multi-user") {
+    if (authPrincipal !== "session" || c.get("user") === undefined || isAgentClientRequest(c)) {
+      throw forbidden(
+        "Only authenticated human board owners/admins can modify board workflow policies. API keys, OAuth tokens, and agents cannot escalate workflow permissions.",
+        { code: "WORKFLOW_POLICY_FORBIDDEN", authPrincipal },
+      );
+    }
+    return;
+  }
+
+  if (isAgentClientRequest(c)) {
+    throw forbidden(
+      "Agents cannot modify board workflow policies. Use Arti Studio as the board owner.",
+      { code: "WORKFLOW_POLICY_FORBIDDEN", authPrincipal },
+    );
+  }
+}
+
+/**
+ * Ensures only authenticated humans can grant or revoke human approval records.
+ */
+export function assertCanManageHumanApprovals(c: Context<ApiEnv>): void {
+  const authMode = c.get("authMode");
+  const authPrincipal = c.get("authPrincipal");
+
+  if (authMode === "multi-user") {
+    if (authPrincipal !== "session" || c.get("user") === undefined || isAgentClientRequest(c)) {
+      throw forbidden(
+        "Only authenticated human users can grant or revoke human approvals. Agents cannot self-approve transitions.",
+        { code: "HUMAN_APPROVAL_FORBIDDEN", authPrincipal },
+      );
+    }
+    return;
+  }
+
+  if (isAgentClientRequest(c)) {
+    throw forbidden(
+      "Agents cannot grant or revoke human approvals. Use Arti Studio as a human reviewer.",
+      { code: "HUMAN_APPROVAL_FORBIDDEN", authPrincipal },
+    );
+  }
 }

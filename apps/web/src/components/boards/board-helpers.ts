@@ -1,12 +1,19 @@
 import {
   type Artifact,
-  BOARD_COLUMNS,
   type BoardCard,
   type BoardCardEvent,
   type BoardColumn,
+  type BoardWorkflowConfig,
   CARD_PRIORITIES,
   type CardPriority,
+  DEFAULT_COLOR_BY_ROLE,
+  getWorkflowLane,
+  isTerminalLane,
+  resolveBoardWorkflow,
   type UpdateBoardCardRequest,
+  type WorkflowLaneColor,
+  type WorkflowLaneConfig,
+  type WorkflowLaneRole,
 } from "@arti/shared";
 
 export interface BoardColumnMeta {
@@ -54,6 +61,86 @@ export const BOARD_COLUMN_META: Record<BoardColumn, BoardColumnMeta> = {
     emptyLabel: "Nothing completed yet",
   },
 };
+
+export const WORKFLOW_LANE_COLOR_DOT_CLASS: Readonly<Record<WorkflowLaneColor, string>> = {
+  zinc: "bg-zinc-400 dark:bg-zinc-500",
+  sky: "bg-sky-500",
+  indigo: "bg-indigo-500",
+  amber: "bg-amber-500",
+  violet: "bg-violet-500",
+  emerald: "bg-emerald-500",
+  cyan: "bg-cyan-500",
+  rose: "bg-rose-500",
+  orange: "bg-orange-500",
+};
+
+const WORKFLOW_LANE_EMPTY_LABEL_BY_ROLE: Readonly<Record<WorkflowLaneRole, string>> = {
+  backlog: "No backlog items",
+  queue: "No ready cards",
+  active: "Nothing in progress",
+  input_required: "No blockers",
+  review: "Nothing in review",
+  merge_ready: "Nothing ready to merge",
+  deployment: "Nothing deploying",
+  terminal: "Nothing completed yet",
+  custom: "No cards",
+};
+
+export function getWorkflowLaneMeta(lane: WorkflowLaneConfig): BoardColumnMeta {
+  const color = lane.color ?? DEFAULT_COLOR_BY_ROLE[lane.role];
+  return {
+    id: lane.id,
+    label: lane.label,
+    dotClass: WORKFLOW_LANE_COLOR_DOT_CLASS[color] ?? "bg-zinc-400 dark:bg-zinc-500",
+    emptyLabel:
+      lane.role === "custom"
+        ? `No ${lane.label.toLowerCase()} cards`
+        : WORKFLOW_LANE_EMPTY_LABEL_BY_ROLE[lane.role],
+  };
+}
+
+export function getColumnMeta(
+  columnId: string,
+  workflow?: BoardWorkflowConfig | null,
+): BoardColumnMeta {
+  const resolved = resolveBoardWorkflow(workflow);
+  const lane = getWorkflowLane(resolved, columnId);
+  if (lane !== undefined) {
+    return getWorkflowLaneMeta(lane);
+  }
+  const legacy = BOARD_COLUMN_META[columnId];
+  if (legacy !== undefined) {
+    return legacy;
+  }
+  return {
+    id: columnId,
+    label: columnId,
+    dotClass: "bg-zinc-400 dark:bg-zinc-500",
+    emptyLabel: "No cards",
+  };
+}
+
+export function formatLaneRoleBadge(role: WorkflowLaneRole): string | null {
+  switch (role) {
+    case "queue":
+      return "queue";
+    case "active":
+      return "active";
+    case "input_required":
+      return "input";
+    case "review":
+      return "review";
+    case "merge_ready":
+      return "merge";
+    case "deployment":
+      return "deploy";
+    case "terminal":
+      return "done";
+    case "backlog":
+    case "custom":
+      return null;
+  }
+}
 
 export interface CardPriorityMeta {
   readonly id: CardPriority;
@@ -165,16 +252,25 @@ const CARD_PRIORITY_RANK: Record<CardPriority, number> = {
 export function getAttentionItems(
   cards: readonly BoardCard[],
   nowMs: number = Date.now(),
+  workflow?: BoardWorkflowConfig | null,
 ): AttentionItem[] {
+  const resolved = resolveBoardWorkflow(workflow);
   const items: AttentionItem[] = [];
   for (const card of cards) {
-    if (card.column === "needs_input") {
+    const lane = getWorkflowLane(resolved, card.column);
+    const isInputRequired =
+      lane?.role === "input_required" || (lane === undefined && card.column === "needs_input");
+    const isReview = lane?.role === "review" || (lane === undefined && card.column === "in_review");
+    const isActive =
+      lane?.role === "active" || (lane === undefined && card.column === "in_progress");
+
+    if (isInputRequired) {
       items.push({ card, reason: "needs_input" });
-    } else if (card.column === "in_review") {
+    } else if (isReview) {
       items.push({ card, reason: "in_review" });
-    } else if (card.column === "in_progress" && isLeaseStale(card.leaseExpiresAt, nowMs)) {
+    } else if (isActive && isLeaseStale(card.leaseExpiresAt, nowMs)) {
       items.push({ card, reason: "stale_lease" });
-    } else if (card.column !== "done" && card.blocked) {
+    } else if (!isTerminalLane(resolved, card.column) && card.blocked) {
       items.push({ card, reason: "blocked" });
     }
   }
@@ -197,20 +293,25 @@ export function getAttentionItems(
   return items;
 }
 
-export function groupCardsByColumn(cards: readonly BoardCard[]): Record<BoardColumn, BoardCard[]> {
-  const grouped: Record<BoardColumn, BoardCard[]> = {
-    backlog: [],
-    ready: [],
-    in_progress: [],
-    needs_input: [],
-    in_review: [],
-    done: [],
-  };
-  for (const card of cards) {
-    grouped[card.column].push(card);
+export function groupCardsByColumn(
+  cards: readonly BoardCard[],
+  workflow?: BoardWorkflowConfig | null,
+): Record<BoardColumn, BoardCard[]> {
+  const resolved = resolveBoardWorkflow(workflow);
+  const grouped: Record<BoardColumn, BoardCard[]> = {};
+  for (const lane of resolved.lanes) {
+    grouped[lane.id] = [];
   }
-  for (const column of BOARD_COLUMNS) {
-    grouped[column].sort((a, b) => a.position - b.position);
+  for (const card of cards) {
+    const bucket = grouped[card.column];
+    if (bucket !== undefined) {
+      bucket.push(card);
+    } else {
+      grouped[card.column] = [card];
+    }
+  }
+  for (const column of Object.keys(grouped)) {
+    grouped[column]?.sort((a, b) => a.position - b.position);
   }
   return grouped;
 }
@@ -276,15 +377,28 @@ export function isBoardGroupBy(value: unknown): value is BoardGroupBy {
   return value === "none" || value === "topic" || value === "priority" || value === "agent";
 }
 
-function buildSwimlane(id: string, label: string, laneCards: BoardCard[]): BoardSwimlane {
+function buildSwimlane(
+  id: string,
+  label: string,
+  laneCards: BoardCard[],
+  workflow: BoardWorkflowConfig,
+): BoardSwimlane {
   const sorted = [...laneCards].sort((a, b) => a.position - b.position);
   let doneCount = 0;
   let needsInputCount = 0;
   let inProgressCount = 0;
   for (const card of sorted) {
-    if (card.column === "done") doneCount += 1;
-    else if (card.column === "needs_input") needsInputCount += 1;
-    else if (card.column === "in_progress") inProgressCount += 1;
+    const lane = getWorkflowLane(workflow, card.column);
+    if (isTerminalLane(workflow, card.column)) {
+      doneCount += 1;
+    } else if (
+      lane?.role === "input_required" ||
+      (lane === undefined && card.column === "needs_input")
+    ) {
+      needsInputCount += 1;
+    } else if (lane?.role === "active" || (lane === undefined && card.column === "in_progress")) {
+      inProgressCount += 1;
+    }
   }
   return {
     id,
@@ -299,10 +413,13 @@ function buildSwimlane(id: string, label: string, laneCards: BoardCard[]): Board
 export function groupCardsIntoSwimlanes(
   cards: readonly BoardCard[],
   groupBy: BoardGroupBy,
+  workflow?: BoardWorkflowConfig | null,
 ): BoardSwimlane[] {
   if (groupBy === "none") {
     return [];
   }
+
+  const resolved = resolveBoardWorkflow(workflow);
 
   if (groupBy === "topic") {
     const byTopic = new Map<string, { id: string; label: string; cards: BoardCard[] }>();
@@ -325,10 +442,12 @@ export function groupCardsIntoSwimlanes(
 
     const namedLanes = [...byTopic.values()]
       .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }))
-      .map((entry) => buildSwimlane(entry.id, entry.label, entry.cards));
+      .map((entry) => buildSwimlane(entry.id, entry.label, entry.cards, resolved));
 
     if (uncategorized.length > 0) {
-      namedLanes.push(buildSwimlane(UNCATEGORIZED_SWIMLANE_ID, "Uncategorized", uncategorized));
+      namedLanes.push(
+        buildSwimlane(UNCATEGORIZED_SWIMLANE_ID, "Uncategorized", uncategorized, resolved),
+      );
     }
     return namedLanes;
   }
@@ -338,7 +457,7 @@ export function groupCardsIntoSwimlanes(
     for (const priority of CARD_PRIORITIES) {
       const matching = cards.filter((c) => c.priority === priority);
       if (matching.length > 0) {
-        lanes.push(buildSwimlane(priority, CARD_PRIORITY_META[priority].label, matching));
+        lanes.push(buildSwimlane(priority, CARD_PRIORITY_META[priority].label, matching, resolved));
       }
     }
     return lanes;
@@ -364,10 +483,10 @@ export function groupCardsIntoSwimlanes(
 
   const agentLanes = [...byAgent.entries()]
     .sort(([a], [b]) => a.localeCompare(b, undefined, { sensitivity: "base" }))
-    .map(([agent, agentCards]) => buildSwimlane(agent, agent, agentCards));
+    .map(([agent, agentCards]) => buildSwimlane(agent, agent, agentCards, resolved));
 
   if (unassigned.length > 0) {
-    agentLanes.push(buildSwimlane(UNASSIGNED_SWIMLANE_ID, "Unassigned", unassigned));
+    agentLanes.push(buildSwimlane(UNASSIGNED_SWIMLANE_ID, "Unassigned", unassigned, resolved));
   }
   return agentLanes;
 }
@@ -474,5 +593,13 @@ export function formatEventKindLabel(kind: BoardCardEvent["kind"]): string {
       return "added attachment";
     case "attachment_removed":
       return "removed attachment";
+    case "approval_granted":
+      return "granted approval";
+    case "approval_revoked":
+      return "revoked approval";
+    case "approval_invalidated":
+      return "invalidated approval";
+    case "workflow_updated":
+      return "updated workflow";
   }
 }

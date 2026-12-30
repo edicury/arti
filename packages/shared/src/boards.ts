@@ -1,4 +1,20 @@
 import { z } from "zod";
+import {
+  BOARD_COLUMNS,
+  type BoardCardApproval,
+  type BoardColumn,
+  type BoardLaneId,
+  type BoardWorkflowConfig,
+  boardCardApprovalSchema,
+  boardColumnSchema,
+  boardLaneIdSchema,
+  boardWorkflowConfigSchema,
+  type CardTransitionOption,
+  type CardWorkflowEvidence,
+  cardTransitionOptionSchema,
+  cardWorkflowEvidenceSchema,
+  workflowPresetIdSchema,
+} from "./board-workflow.js";
 import { isoTimestampSchema, visibilitySchema } from "./domain.js";
 import { sha256HexSchema } from "./hash.js";
 import {
@@ -12,18 +28,7 @@ import {
 } from "./ids.js";
 import { customSlugSchema } from "./sharing.js";
 
-export const BOARD_COLUMNS = [
-  "backlog",
-  "ready",
-  "in_progress",
-  "needs_input",
-  "in_review",
-  "done",
-] as const;
-
-export type BoardColumn = (typeof BOARD_COLUMNS)[number];
-
-export const boardColumnSchema = z.enum(BOARD_COLUMNS);
+export * from "./board-workflow.js";
 
 export const CARD_PRIORITIES = ["p0", "p1", "p2", "p3"] as const;
 
@@ -73,6 +78,10 @@ export const CARD_EVENT_KINDS = [
   "spec_synced",
   "attachment_added",
   "attachment_removed",
+  "approval_granted",
+  "approval_revoked",
+  "approval_invalidated",
+  "workflow_updated",
 ] as const;
 
 export type CardEventKind = (typeof CARD_EVENT_KINDS)[number];
@@ -85,16 +94,9 @@ export type CardActorType = (typeof CARD_ACTOR_TYPES)[number];
 
 export const cardActorTypeSchema = z.enum(CARD_ACTOR_TYPES);
 
-export const boardColumnCountsSchema = z.object({
-  backlog: z.number().int().nonnegative(),
-  ready: z.number().int().nonnegative(),
-  in_progress: z.number().int().nonnegative(),
-  needs_input: z.number().int().nonnegative(),
-  in_review: z.number().int().nonnegative(),
-  done: z.number().int().nonnegative(),
-});
+export const boardColumnCountsSchema = z.record(boardLaneIdSchema, z.number().int().nonnegative());
 
-export type BoardColumnCounts = z.infer<typeof boardColumnCountsSchema>;
+export type BoardColumnCounts = Record<BoardLaneId, number>;
 
 export const boardSchema = z.object({
   id: boardIdSchema,
@@ -106,6 +108,7 @@ export const boardSchema = z.object({
   specArtifactId: artifactIdSchema.nullable(),
   visibility: visibilitySchema,
   slug: z.string().nullable(),
+  workflow: boardWorkflowConfigSchema,
   createdAt: isoTimestampSchema,
   updatedAt: isoTimestampSchema,
   deletedAt: isoTimestampSchema.nullable(),
@@ -219,6 +222,8 @@ export const boardCardSchema = z.object({
   blockedReason: z.string().nullable(),
   blockedByCardIds: z.array(boardCardIdSchema),
   attachmentCount: z.number().int().min(0).default(0),
+  revision: z.number().int().positive().default(1),
+  workflowEvidence: cardWorkflowEvidenceSchema.nullable().default(null),
   createdAt: isoTimestampSchema,
   updatedAt: isoTimestampSchema,
   deletedAt: isoTimestampSchema.nullable().optional(),
@@ -247,6 +252,8 @@ export const createBoardRequestSchema = z.object({
   specArtifactId: artifactIdSchema.nullable().optional(),
   visibility: visibilitySchema.optional(),
   slug: customSlugSchema.optional(),
+  workflowPresetId: workflowPresetIdSchema.optional(),
+  workflow: boardWorkflowConfigSchema.optional(),
 });
 
 export type CreateBoardRequest = z.infer<typeof createBoardRequestSchema>;
@@ -274,6 +281,7 @@ export const createBoardCardRequestSchema = z.object({
   blocked: z.boolean().optional(),
   blockedReason: z.string().max(500).nullable().optional(),
   blockedByCardIds: z.array(boardCardIdSchema).max(20).optional(),
+  workflowEvidence: cardWorkflowEvidenceSchema.nullable().optional(),
   actorType: cardActorTypeSchema.optional(),
   actorName: z.string().trim().min(1).max(120).optional(),
 });
@@ -294,6 +302,7 @@ export const updateBoardCardRequestSchema = z.object({
   blocked: z.boolean().optional(),
   blockedReason: z.string().max(500).nullable().optional(),
   blockedByCardIds: z.array(boardCardIdSchema).max(20).optional(),
+  workflowEvidence: cardWorkflowEvidenceSchema.nullable().optional(),
   actorType: cardActorTypeSchema.optional(),
   actorName: z.string().trim().min(1).max(120).optional(),
 });
@@ -347,6 +356,7 @@ export const submitReviewSchema = z.object({
   summary: z.string().trim().min(1).max(8000),
   linkedArtifactIds: z.array(artifactIdSchema).max(64).optional(),
   externalLinks: z.array(cardExternalLinkSchema).max(64).optional(),
+  workflowEvidence: cardWorkflowEvidenceSchema.nullable().optional(),
 });
 
 export type SubmitReview = z.infer<typeof submitReviewSchema>;
@@ -391,9 +401,16 @@ export type BoardDetailResponse = z.infer<typeof boardDetailResponseSchema>;
 export const boardCardDetailResponseSchema = z.object({
   card: boardCardSchema,
   events: z.array(boardCardEventSchema),
+  approvals: z.array(boardCardApprovalSchema).default([]),
+  availableTransitions: z.array(cardTransitionOptionSchema).default([]),
 });
 
-export type BoardCardDetailResponse = z.infer<typeof boardCardDetailResponseSchema>;
+export type BoardCardDetailResponse = {
+  card: BoardCard;
+  events: BoardCardEvent[];
+  approvals: BoardCardApproval[];
+  availableTransitions: CardTransitionOption[];
+};
 
 export const claimNextCardResponseSchema = z.object({
   card: boardCardSchema.nullable(),

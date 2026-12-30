@@ -4,6 +4,8 @@ import {
   apiErrorSchema,
   attachmentIdSchema,
   BOARD_ATTACHMENT_MIME_TYPES,
+  boardCardApprovalIdSchema,
+  boardCardApprovalSchema,
   boardCardAttachmentSchema,
   boardCardAttachmentUploadTicketRequestSchema,
   boardCardAttachmentUploadTicketResponseSchema,
@@ -17,21 +19,26 @@ import {
   boardInboxResponseSchema,
   boardLaneGroupBySchema,
   boardSummarySchema,
+  boardWorkflowConfigSchema,
+  boardWorkflowPresetSummarySchema,
   claimCardRequestSchema,
   claimNextCardResponseSchema,
   createBoardCardRequestSchema,
   createBoardRequestSchema,
   folderIdSchema,
+  grantCardApprovalRequestSchema,
   heartbeatCardRequestSchema,
   listBoardCardAttachmentsResponseSchema,
   listBoardsResponseSchema,
   listDeletedLanesResponseSchema,
+  listWorkflowPresets,
   MAX_BOARD_ATTACHMENTS_PER_CARD,
   releaseCardRequestSchema,
   requestInputSchema,
   restoreBoardLaneRequestSchema,
   restoreBoardLaneResponseSchema,
   reviewDecisionSchema,
+  revokeCardApprovalRequestSchema,
   softDeleteBoardLaneRequestSchema,
   softDeleteBoardLaneResponseSchema,
   submitReviewSchema,
@@ -39,6 +46,7 @@ import {
   syncBoardFromSpecResponseSchema,
   updateBoardCardRequestSchema,
   updateBoardRequestSchema,
+  updateBoardWorkflowRequestSchema,
 } from "@arti/shared";
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import type { Context } from "hono";
@@ -49,7 +57,13 @@ import {
 } from "../auth/attachment-upload-ticket.js";
 import type { ApiConfig } from "../config.js";
 import { forbidden, unauthorized, validationError } from "../errors.js";
-import { type ApiEnv, requireScope } from "../middleware/auth.js";
+import {
+  type ApiEnv,
+  assertCanManageHumanApprovals,
+  assertCanMutateBoardWorkflow,
+  requireScope,
+  resolveBoardActorType,
+} from "../middleware/auth.js";
 import { IDEMPOTENCY_KEY_HEADER } from "../middleware/idempotency.js";
 import type { BoardAttachmentService } from "../services/board-attachment-service.js";
 import {
@@ -174,6 +188,197 @@ const boardCardAttachmentParamSchema = z.object({
     param: { name: "attachmentId", in: "path" },
     description: "Board card attachment identifier",
   }),
+});
+
+const boardCardApprovalParamSchema = z.object({
+  boardId: boardIdSchema.openapi({
+    param: { name: "boardId", in: "path" },
+    description: "Board identifier",
+  }),
+  cardId: boardCardIdSchema.openapi({
+    param: { name: "cardId", in: "path" },
+    description: "Board card identifier",
+  }),
+  approvalId: boardCardApprovalIdSchema.openapi({
+    param: { name: "approvalId", in: "path" },
+    description: "Board card approval identifier",
+  }),
+});
+
+const listWorkflowPresetsRoute = createRoute({
+  method: "get",
+  path: "/v1/boards/workflow-presets",
+  tags: ["Boards"],
+  summary: "List built-in board workflow presets",
+  responses: {
+    200: {
+      description: "Available workflow presets",
+      content: {
+        "application/json": {
+          schema: z.object({
+            presets: z.array(boardWorkflowPresetSummarySchema),
+          }),
+        },
+      },
+    },
+  },
+});
+
+const getBoardWorkflowRoute = createRoute({
+  method: "get",
+  path: "/v1/boards/{boardId}/workflow",
+  tags: ["Boards"],
+  summary: "Get a board's workflow configuration",
+  request: {
+    params: boardIdParamSchema,
+  },
+  responses: {
+    200: {
+      description: "Board workflow configuration",
+      content: {
+        "application/json": {
+          schema: z.object({
+            boardId: boardIdSchema,
+            workflow: boardWorkflowConfigSchema,
+          }),
+        },
+      },
+    },
+    404: {
+      description: "Board not found",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+  },
+});
+
+const updateBoardWorkflowRoute = createRoute({
+  method: "put",
+  path: "/v1/boards/{boardId}/workflow",
+  tags: ["Boards"],
+  summary: "Update a board's workflow configuration (human board owner/admin only)",
+  request: {
+    params: boardIdParamSchema,
+    body: {
+      required: true,
+      content: {
+        "application/json": {
+          schema: updateBoardWorkflowRequestSchema,
+        },
+      },
+    },
+  },
+  responses: {
+    200: {
+      description: "Updated board with new workflow configuration",
+      content: { "application/json": { schema: boardSummarySchema } },
+    },
+    400: {
+      description: "Invalid workflow or occupied removed lanes without remapping",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+    403: {
+      description: "Forbidden (agent/API key or non-owner attempted workflow mutation)",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+    404: {
+      description: "Board not found",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+  },
+});
+
+const listCardApprovalsRoute = createRoute({
+  method: "get",
+  path: "/v1/boards/{boardId}/cards/{cardId}/approvals",
+  tags: ["Boards"],
+  summary: "List auditable approval records for a card",
+  request: {
+    params: boardCardParamSchema,
+  },
+  responses: {
+    200: {
+      description: "Card approval records",
+      content: {
+        "application/json": {
+          schema: z.object({
+            approvals: z.array(boardCardApprovalSchema),
+          }),
+        },
+      },
+    },
+    404: {
+      description: "Board or card not found",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+  },
+});
+
+const grantCardApprovalRoute = createRoute({
+  method: "post",
+  path: "/v1/boards/{boardId}/cards/{cardId}/approvals",
+  tags: ["Boards"],
+  summary: "Record an auditable human approval/rejection bound to the current card revision",
+  request: {
+    params: boardCardParamSchema,
+    body: {
+      required: true,
+      content: {
+        "application/json": {
+          schema: grantCardApprovalRequestSchema,
+        },
+      },
+    },
+  },
+  responses: {
+    201: {
+      description: "Approval record created",
+      content: { "application/json": { schema: boardCardApprovalSchema } },
+    },
+    400: {
+      description: "Validation error",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+    403: {
+      description: "Forbidden (only authenticated human reviewers can grant approvals)",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+    404: {
+      description: "Board or card not found",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+  },
+});
+
+const revokeCardApprovalRoute = createRoute({
+  method: "post",
+  path: "/v1/boards/{boardId}/cards/{cardId}/approvals/{approvalId}/revoke",
+  tags: ["Boards"],
+  summary: "Revoke an existing human approval record on a card",
+  request: {
+    params: boardCardApprovalParamSchema,
+    body: {
+      required: false,
+      content: {
+        "application/json": {
+          schema: revokeCardApprovalRequestSchema,
+        },
+      },
+    },
+  },
+  responses: {
+    200: {
+      description: "Revoked approval record",
+      content: { "application/json": { schema: boardCardApprovalSchema } },
+    },
+    403: {
+      description: "Forbidden (only authenticated human reviewers can revoke approvals)",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+    404: {
+      description: "Board, card, or approval not found",
+      content: { "application/json": { schema: apiErrorSchema } },
+    },
+  },
 });
 
 const listBoardAttachmentsQuerySchema = z.object({
@@ -955,15 +1160,47 @@ export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDe
       specArtifactId: body.specArtifactId,
       visibility: body.visibility,
       slug: body.slug,
+      workflowPresetId: body.workflowPresetId,
+      workflow: body.workflow,
     });
     return c.json(board, 201);
   });
 
-  // Register static /v1/boards/inbox BEFORE /v1/boards/:boardId
+  // Register static /v1/boards/workflow-presets and /v1/boards/inbox BEFORE /v1/boards/:boardId
+  app.on("GET", "/v1/boards/workflow-presets", requireScope("artifacts:read"));
+  app.openapi(listWorkflowPresetsRoute, (c) => {
+    return c.json({ presets: listWorkflowPresets() }, 200);
+  });
+
   app.on("GET", "/v1/boards/inbox", requireScope("artifacts:read"));
   app.openapi(getBoardInboxRoute, async (c) => {
     const inbox = await deps.boardService.getInbox(c.get("workspaceId"));
     return c.json(inbox, 200);
+  });
+
+  app.on("GET", "/v1/boards/:boardId/workflow", requireScope("artifacts:read"));
+  app.openapi(getBoardWorkflowRoute, async (c) => {
+    const { boardId } = c.req.valid("param");
+    const result = await deps.boardService.getBoardWorkflow(c.get("workspaceId"), boardId);
+    return c.json(result, 200);
+  });
+
+  app.on("PUT", "/v1/boards/:boardId/workflow", requireScope("artifacts:write"));
+  app.openapi(updateBoardWorkflowRoute, async (c) => {
+    assertCanMutateBoardWorkflow(c);
+    const { boardId } = c.req.valid("param");
+    const body = c.req.valid("json");
+    const user = c.get("user");
+    const board = await deps.boardService.updateBoardWorkflow({
+      workspaceId: c.get("workspaceId"),
+      boardId,
+      actorId: c.get("actorId"),
+      actorName: user?.name ?? user?.email ?? "owner",
+      enforceOwnerMatch: c.get("authMode") === "multi-user",
+      workflow: body.workflow,
+      laneRemapping: body.laneRemapping,
+    });
+    return c.json(board, 200);
   });
 
   app.on("GET", "/v1/boards/:boardId", requireScope("artifacts:read"));
@@ -1072,6 +1309,7 @@ export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDe
   app.openapi(createCardRoute, async (c) => {
     const { boardId } = c.req.valid("param");
     const body = c.req.valid("json");
+    const actorType = resolveBoardActorType(c, body.actorType);
     const card = await deps.boardService.createCard({
       workspaceId: c.get("workspaceId"),
       boardId,
@@ -1086,7 +1324,7 @@ export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDe
       blocked: body.blocked,
       blockedReason: body.blockedReason,
       blockedByCardIds: body.blockedByCardIds,
-      actorType: body.actorType,
+      actorType,
       actorName: body.actorName ?? c.get("user")?.name,
     });
     return c.json(card, 201);
@@ -1103,6 +1341,7 @@ export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDe
   app.openapi(updateCardRoute, async (c) => {
     const { boardId, cardId } = c.req.valid("param");
     const body = c.req.valid("json");
+    const actorType = resolveBoardActorType(c, body.actorType);
     const card = await deps.boardService.updateCard({
       workspaceId: c.get("workspaceId"),
       boardId,
@@ -1120,7 +1359,8 @@ export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDe
       blocked: body.blocked,
       blockedReason: body.blockedReason,
       blockedByCardIds: body.blockedByCardIds,
-      actorType: body.actorType,
+      workflowEvidence: body.workflowEvidence,
+      actorType,
       actorName: body.actorName ?? c.get("user")?.name,
     });
     return c.json(card, 200);
@@ -1202,6 +1442,7 @@ export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDe
   app.openapi(answerInputRoute, async (c) => {
     const { boardId, cardId } = c.req.valid("param");
     const body = c.req.valid("json");
+    const actorType = resolveBoardActorType(c, "human");
     const card = await deps.boardService.answerInput({
       workspaceId: c.get("workspaceId"),
       boardId,
@@ -1210,6 +1451,7 @@ export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDe
       answeredBy: body.answeredBy ?? c.get("user")?.name,
       requeueColumn: body.requeueColumn,
       releaseClaim: body.releaseClaim,
+      actorType,
     });
     return c.json(card, 200);
   });
@@ -1230,6 +1472,7 @@ export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDe
       summary: body.summary,
       linkedArtifactIds: body.linkedArtifactIds,
       externalLinks: body.externalLinks,
+      workflowEvidence: body.workflowEvidence,
     });
     return c.json(card, 200);
   });
@@ -1242,6 +1485,7 @@ export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDe
   app.openapi(reviewDecisionRoute, async (c) => {
     const { boardId, cardId } = c.req.valid("param");
     const body = c.req.valid("json");
+    const actorType = resolveBoardActorType(c, "human");
     const card = await deps.boardService.reviewDecision({
       workspaceId: c.get("workspaceId"),
       boardId,
@@ -1249,8 +1493,64 @@ export function registerBoardRoutes(app: OpenAPIHono<ApiEnv>, deps: BoardRouteDe
       decision: body.decision,
       feedback: body.feedback,
       reviewerName: body.reviewerName ?? c.get("user")?.name,
+      reviewerId: c.get("user")?.id ?? c.get("actorId"),
+      actorType,
     });
     return c.json(card, 200);
+  });
+
+  app.on("GET", "/v1/boards/:boardId/cards/:cardId/approvals", requireScope("artifacts:read"));
+  app.openapi(listCardApprovalsRoute, async (c) => {
+    const { boardId, cardId } = c.req.valid("param");
+    const approvals = await deps.boardService.listCardApprovals(
+      c.get("workspaceId"),
+      boardId,
+      cardId,
+    );
+    return c.json({ approvals }, 200);
+  });
+
+  app.on("POST", "/v1/boards/:boardId/cards/:cardId/approvals", requireScope("artifacts:write"));
+  app.openapi(grantCardApprovalRoute, async (c) => {
+    assertCanManageHumanApprovals(c);
+    const { boardId, cardId } = c.req.valid("param");
+    const body = c.req.valid("json");
+    const user = c.get("user");
+    const approval = await deps.boardService.grantCardApproval({
+      workspaceId: c.get("workspaceId"),
+      boardId,
+      cardId,
+      toLaneId: body.toLaneId,
+      scope: body.scope,
+      decision: body.decision,
+      approverId: user?.id ?? c.get("actorId"),
+      approverName: body.approverName ?? user?.name ?? user?.email ?? "human",
+      commitSha: body.commitSha,
+      evidence: body.evidence,
+      note: body.note,
+    });
+    return c.json(approval, 201);
+  });
+
+  app.on(
+    "POST",
+    "/v1/boards/:boardId/cards/:cardId/approvals/:approvalId/revoke",
+    requireScope("artifacts:write"),
+  );
+  app.openapi(revokeCardApprovalRoute, async (c) => {
+    assertCanManageHumanApprovals(c);
+    const { boardId, cardId, approvalId } = c.req.valid("param");
+    const body = c.req.valid("json");
+    const user = c.get("user");
+    const approval = await deps.boardService.revokeCardApproval({
+      workspaceId: c.get("workspaceId"),
+      boardId,
+      cardId,
+      approvalId,
+      actorName: user?.name ?? user?.email ?? "human",
+      reason: body?.reason,
+    });
+    return c.json(approval, 200);
   });
 
   app.on("POST", "/v1/boards/:boardId/cards/:cardId/comments", requireScope("artifacts:write"));

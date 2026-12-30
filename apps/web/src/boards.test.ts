@@ -1,4 +1,9 @@
-import type { Artifact, BoardCard } from "@arti/shared";
+import {
+  type Artifact,
+  type BoardCard,
+  type BoardWorkflowConfig,
+  createDeliveryGatedWorkflow,
+} from "@arti/shared";
 import { describe, expect, it, vi } from "vitest";
 import {
   applyOptimisticCardMove,
@@ -8,6 +13,8 @@ import {
   formatLeaseRemaining,
   getAttentionItems,
   getCardSwimlaneId,
+  getColumnMeta,
+  getWorkflowLaneMeta,
   groupCardsByColumn,
   groupCardsIntoSwimlanes,
   isSpecArtifact,
@@ -40,6 +47,8 @@ function makeCard(overrides: Partial<BoardCard> = {}): BoardCard {
     blockedReason: null,
     blockedByCardIds: [],
     attachmentCount: 0,
+    revision: 1,
+    workflowEvidence: null,
     createdAt: "2026-12-17T12:00:00.000Z",
     updatedAt: "2026-12-17T12:00:00.000Z",
     ...overrides,
@@ -271,6 +280,84 @@ describe("Arti Boards web helpers & API client", () => {
         },
       ]);
     });
+
+    it("calls workflow preset, workflow config, and card approval endpoints", async () => {
+      const recorded: Array<{ url: string; method: string; body: unknown }> = [];
+      const mockFetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = init?.method ?? "GET";
+        const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+        recorded.push({ url, method, body });
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      });
+
+      const client = createApiClient({
+        baseUrl: "http://localhost:4000",
+        fetch: mockFetch,
+      });
+
+      const deliveryWorkflow = createDeliveryGatedWorkflow();
+      await client.listWorkflowPresets();
+      await client.getBoardWorkflow("brd_01");
+      await client.updateBoardWorkflow("brd_01", {
+        workflow: deliveryWorkflow,
+        laneRemapping: { old_lane: "ready" },
+      });
+      await client.listCardApprovals("brd_01", "crd_01");
+      await client.grantCardApproval("brd_01", "crd_01", {
+        toLaneId: "ready_to_merge",
+        scope: "transition",
+        decision: "approved",
+        approverName: "Ada",
+      });
+      await client.revokeCardApproval("brd_01", "crd_01", "apr_01", {
+        reason: "Needs re-check",
+      });
+
+      expect(recorded).toEqual([
+        {
+          url: "http://localhost:4000/v1/boards/workflow-presets",
+          method: "GET",
+          body: undefined,
+        },
+        {
+          url: "http://localhost:4000/v1/boards/brd_01/workflow",
+          method: "GET",
+          body: undefined,
+        },
+        {
+          url: "http://localhost:4000/v1/boards/brd_01/workflow",
+          method: "PUT",
+          body: {
+            workflow: deliveryWorkflow,
+            laneRemapping: { old_lane: "ready" },
+          },
+        },
+        {
+          url: "http://localhost:4000/v1/boards/brd_01/cards/crd_01/approvals",
+          method: "GET",
+          body: undefined,
+        },
+        {
+          url: "http://localhost:4000/v1/boards/brd_01/cards/crd_01/approvals",
+          method: "POST",
+          body: {
+            toLaneId: "ready_to_merge",
+            scope: "transition",
+            decision: "approved",
+            approverName: "Ada",
+          },
+        },
+        {
+          url: "http://localhost:4000/v1/boards/brd_01/cards/crd_01/approvals/apr_01/revoke",
+          method: "POST",
+          body: { reason: "Needs re-check" },
+        },
+      ]);
+    });
   });
 
   describe("board helper utilities", () => {
@@ -282,8 +369,8 @@ describe("Arti Boards web helpers & API client", () => {
       ];
 
       const grouped = groupCardsByColumn(cards);
-      expect(grouped.ready.map((c) => c.id)).toEqual(["crd_1", "crd_2"]);
-      expect(grouped.needs_input.map((c) => c.id)).toEqual(["crd_3"]);
+      expect(grouped.ready?.map((c) => c.id)).toEqual(["crd_1", "crd_2"]);
+      expect(grouped.needs_input?.map((c) => c.id)).toEqual(["crd_3"]);
       expect(grouped.done).toEqual([]);
     });
 
@@ -335,6 +422,85 @@ describe("Arti Boards web helpers & API client", () => {
       expect(formatEventKindLabel("spec_synced")).toBe("synced from spec");
       expect(formatEventKindLabel("attachment_added")).toBe("added attachment");
       expect(formatEventKindLabel("attachment_removed")).toBe("removed attachment");
+      expect(formatEventKindLabel("approval_granted")).toBe("granted approval");
+      expect(formatEventKindLabel("approval_revoked")).toBe("revoked approval");
+      expect(formatEventKindLabel("approval_invalidated")).toBe("invalidated approval");
+      expect(formatEventKindLabel("workflow_updated")).toBe("updated workflow");
+    });
+
+    it("supports custom workflow lanes in groupCardsByColumn, getAttentionItems, and groupCardsIntoSwimlanes", () => {
+      const customWorkflow: BoardWorkflowConfig = {
+        ...createDeliveryGatedWorkflow(),
+        lanes: [
+          { id: "triage", label: "Triage", role: "backlog", color: "zinc" },
+          { id: "queued", label: "Queued", role: "queue", color: "sky", claimable: true },
+          { id: "building", label: "Building", role: "active", color: "indigo" },
+          { id: "awaiting_owner", label: "Awaiting Owner", role: "input_required", color: "amber" },
+          { id: "qa_review", label: "QA Review", role: "review", color: "violet" },
+          { id: "shipped", label: "Shipped", role: "terminal", color: "emerald" },
+        ],
+        defaults: {
+          intakeLaneId: "triage",
+          queueLaneId: "queued",
+          activeLaneId: "building",
+          inputRequiredLaneId: "awaiting_owner",
+          reviewLaneId: "qa_review",
+          approveTargetLaneId: "shipped",
+          changesRequestedLaneId: "queued",
+          terminalLaneIds: ["shipped"],
+        },
+      };
+
+      const mergeLaneMeta = getWorkflowLaneMeta({
+        id: "ready_to_merge",
+        label: "Ready to Merge",
+        role: "merge_ready",
+      });
+      expect(mergeLaneMeta).toEqual({
+        id: "ready_to_merge",
+        label: "Ready to Merge",
+        dotClass: "bg-cyan-500",
+        emptyLabel: "Nothing ready to merge",
+      });
+      expect(getColumnMeta("qa_review", customWorkflow).label).toBe("QA Review");
+
+      const now = Date.parse("2026-12-17T12:00:00.000Z");
+      const cards = [
+        makeCard({ id: "crd_1", column: "awaiting_owner", tags: ["Core"], position: 0 }),
+        makeCard({ id: "crd_2", column: "qa_review", tags: ["Core"], position: 1 }),
+        makeCard({
+          id: "crd_3",
+          column: "building",
+          tags: ["Core"],
+          position: 2,
+          leaseExpiresAt: "2026-12-17T11:50:00.000Z",
+        }),
+        makeCard({ id: "crd_4", column: "shipped", tags: ["Core"], blocked: true, position: 3 }),
+        makeCard({ id: "crd_5", column: "queued", tags: ["Core"], blocked: true, position: 4 }),
+        makeCard({ id: "crd_extra", column: "legacy_unknown", tags: ["Core"], position: 5 }),
+      ];
+
+      const grouped = groupCardsByColumn(cards, customWorkflow);
+      expect(Object.keys(grouped)).toContain("triage");
+      expect(Object.keys(grouped)).toContain("shipped");
+      expect(grouped.building?.map((c) => c.id)).toEqual(["crd_3"]);
+      expect(grouped.legacy_unknown?.map((c) => c.id)).toEqual(["crd_extra"]);
+
+      const attention = getAttentionItems(cards, now, customWorkflow);
+      expect(attention.map((i) => ({ id: i.card.id, reason: i.reason }))).toEqual([
+        { id: "crd_1", reason: "needs_input" },
+        { id: "crd_2", reason: "in_review" },
+        { id: "crd_3", reason: "stale_lease" },
+        { id: "crd_5", reason: "blocked" },
+      ]);
+
+      const swimlanes = groupCardsIntoSwimlanes(cards, "topic", customWorkflow);
+      expect(swimlanes[0]).toMatchObject({
+        id: "Core",
+        doneCount: 1,
+        needsInputCount: 1,
+        inProgressCount: 1,
+      });
     });
   });
 
