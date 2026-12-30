@@ -3,16 +3,17 @@ name: board-autopilot
 description: >-
   Run a recurring 5-minute watch loop over Arti Boards to discover ready-to-develop
   cards (across all boards or filtered by folder/workspace, board, or topic/tag),
-  interview the user up front for git/push/PR/deploy autonomy policies, and dispatch
-  isolated subagents to claim, implement, verify, and submit cards for review. Use
+  interview the user up front for git/push/PR/deploy autonomy policies and dispatch
+  mode (in-session subagents or new Herdr sessions that use subagents), and dispatch
+  isolated workers to claim, implement, verify, and submit cards for review. Use
   when the user wants an autonomous background dev loop watching Arti boards,
-  continuous task pickup and subagent dispatch, or hands-off board execution.
+  continuous task pickup and worker dispatch, or hands-off board execution.
 license: MIT
 compatibility: >-
   Works with Arti MCP board tools (list_folders, list_boards, get_board, get_card,
   get_card_attachment, claim_card, update_card, request_input, submit_for_review,
-  get_artifact), a recurring scheduler (native cron/schedule tool or /loop), and
-  subagent dispatch/messaging.
+  get_artifact), a recurring scheduler (native cron/schedule tool or /loop),
+  subagent dispatch/messaging, and optionally Herdr CLI (when HERDR_ENV=1).
 metadata:
   package: "@arti/skills"
   spec-version: "1"
@@ -28,6 +29,7 @@ Before interviewing the user, silently inspect the active Arti workspace so your
 
 1. Call `list_folders()` to list available workspace folders/projects.
 2. Call `list_boards()` to list boards, their `folderId`, current `ready` / `in_progress` / `needs_input` counts, and Studio URLs (`/b/:boardId`).
+3. Check whether `HERDR_ENV=1` is set in the environment so you know whether **Herdr session dispatch** is available alongside in-session subagents.
 
 ## 2. Onboarding Interview (Run Once Before Starting the Loop)
 
@@ -36,7 +38,7 @@ Interview the user to lock in scope and autonomy permissions. **Skip any questio
 - **Prefer the interactive `ask_question` tool** when available, keeping it compact (**at most 3 short questions**, 2–4 concise options each, with a `(Recommended)` option first) so the interactive picker stays fast and uncluttered:
   1. **Scope:** Real folders/boards discovered in Step 1 (with `All boards in workspace` first). Mention optional topic/tag filtering only if the user selects `Other`.
   2. **Git & Delivery Autonomy (`is_multi_select: true`):** `Branch + auto-commit (Recommended)`, `Auto-push branch`, `Open Pull Request (draft or ready)`, `Auto-deploy / merge`.
-  3. **Cadence & Concurrency:** `Every 5m, up to 2 parallel subagents (Recommended)`, `Every 5m, 1 subagent`, `Every 10m, up to 3 parallel subagents`.
+  3. **Dispatch Mode & Cadence:** `In-session subagents · every 5m, max 2 (Recommended)`, `New Herdr sessions (with subagents) · every 5m, max 2` *(include when `HERDR_ENV=1` or user mentions Herdr)*, `In-session subagents · every 5m, max 1`.
 - Auto-detect the target repo (current workspace) and verification commands (typecheck/lint/test/build) by default; only ask for a repo mapping if watching multiple distinct projects.
 - Fall back to a single compact plain-text numbered message only if `ask_question` is unavailable.
 
@@ -53,9 +55,12 @@ Interview the user to lock in scope and autonomy permissions. **Skip any questio
    - **Auto-push:** Push the card branch to remote? *(Yes / Ask first / No)*
    - **Pull Request:** Automatically open a PR (regular or draft) and attach its URL to `submit_for_review`? *(Yes / Draft PR / No)*
    - **Auto-deploy / Auto-merge:** Run a deploy command or merge automatically? *(Default: **No** — only enable if the user explicitly opts in and specifies the exact command/environment)*
-3. **Cadence & Concurrency**
+3. **Dispatch Mode, Cadence & Concurrency**
+   - **Worker Backend:**
+     - **In-session subagents** *(default)* — lightweight background workers via `invoke_subagent`.
+     - **New Herdr sessions (each using subagents)** *(requires `HERDR_ENV=1`)* — spawns a dedicated Herdr worktree or tab + live interactive agent session (`herdr agent start <name> --kind <kind> --pane <pane_id>`), so you can watch/intervene directly in Herdr and each session can delegate parallel research/coding/verification to its own subagents. Default `--kind` to the coordinator's CLI (e.g., `agy`) unless the user chooses another kind from `herdr agent`.
    - **Poll Interval:** Default `5m` (adjustable).
-   - **Max Concurrent Subagents:** Default `2` when using isolated branches/worktrees, or `1` when sharing a single working tree.
+   - **Max Concurrent Workers:** Default `2` when using isolated branches/worktrees, or `1` when sharing a single working tree.
 4. **Verification & Deliverables**
    - **Checks before review:** Auto-detect and run repo checks (typecheck, lint, unit tests, build), or use user-specified commands.
    - **Review artifacts:** Optionally generate a companion `arti:reviews` walkthrough artifact alongside the PR/summary.
@@ -84,13 +89,14 @@ On every tick, call `get_card({ boardId, cardId })` to **read in full** every ca
 
 1. **Detect new content or state changes:** Compare the full card payload against the last-seen snapshot. Look for edits to `description`, new `events`/comments, new `attachments` (inspect with `get_card_attachment`), newly linked `linkedArtifactIds` (inspect with `get_artifact`), new `externalLinks`, a new `inputRequest.answer`, `blocked` flags, or `column` moves.
 2. **Decide & act on what appeared:**
-   - **Steer active subagent:** If the card is still `in_progress` and new instructions, scope changes, attachments, or specs appeared, read them in full and immediately message the running subagent (`send_message`) with the updated requirements so it adjusts course before finishing.
-   - **Stop / release:** If the human moved an `in_progress` card to `backlog` or `done`, or marked `blocked: true`, instruct/cancel the subagent, avoid pushing unrequested work, and release the lease if still held.
-   - **Resume to finish work:** If a `needs_input` card gained a human `inputRequest.answer` or clarifying edits/attachments, or an `in_review` card gained review feedback / moved back to `ready` or `in_progress`, read it in full to verify it has enough context to finish — then resume the existing subagent (`send_message`) or re-claim and dispatch a subagent with the complete updated content.
+   - **Steer active worker:** If the card is still `in_progress` and new instructions, scope changes, attachments, or specs appeared, read them in full and immediately steer the running worker — via `send_message` (in-session subagent) or `herdr agent prompt <worker-name> "<update>"` without `--wait` (Herdr session) — so it adjusts course before finishing.
+   - **Stop / release:** If the human moved an `in_progress` card to `backlog` or `done`, or marked `blocked: true`, stop the worker (`manage_subagents` or `herdr agent send-keys <worker-name> esc` / `ctrl+c`), avoid pushing unrequested work, and release the lease if still held.
+   - **Resume to finish work:** If a `needs_input` card gained a human `inputRequest.answer` or clarifying edits/attachments, or an `in_review` card gained review feedback / moved back to `ready` or `in_progress`, read it in full to verify it has enough context to finish — then resume the existing worker (`send_message` or `herdr agent prompt <worker-name> "<update>"`) or re-claim and dispatch a fresh worker with the complete updated content.
    - **Ask follow-up if still unclear:** If new content is incomplete or conflicts with the Autopilot Policy, call `request_input` with concise `choice`/`approval` options instead of guessing.
-3. **Reconcile finished & long-running subagents:**
-   - For any subagent that **finished**, verify the card transitioned cleanly to `in_review` or `needs_input`. If it exited/failed without updating the card, release the lease (`update_card({ boardId, cardId, release: true, agentName, progressNote: "Subagent exited before completion" })`) and report the failure.
-   - For any subagent **still running** whose lease is older than ~10 minutes, send a coordinator heartbeat (`update_card({ boardId, cardId, heartbeat: true, agentName, leaseSeconds: 900 })`) so the lease never expires mid-task.
+3. **Reconcile finished & long-running workers:**
+   - For **Herdr sessions**, inspect live state with `herdr agent get <worker-name>` (`idle` / `working` / `blocked` / `done` / `unknown`) and `herdr agent read <worker-name> --source recent-unwrapped --lines 120` when settled or `blocked`.
+   - For any worker that **finished**, verify the card transitioned cleanly to `in_review` or `needs_input`. If it exited/failed without updating the card, release the lease (`update_card({ boardId, cardId, release: true, agentName, progressNote: "Worker exited before completion" })`) and report the failure.
+   - For any worker **still running** whose lease is older than ~10 minutes, send a coordinator heartbeat (`update_card({ boardId, cardId, heartbeat: true, agentName, leaseSeconds: 900 })`) so the lease never expires mid-task.
 4. Update the stored snapshot for each inspected card.
 
 ### Step B — Discover Eligible Ready Cards
@@ -119,21 +125,29 @@ While `activeSubagents < maxConcurrency` and eligible cards remain:
    - Call `get_card({ boardId, cardId })` to read the complete `description`, `tags`, `events`, `linkedArtifactIds`, `externalLinks`, `attachments`, and `inputRequest.answer` (and inspect key linked artifacts/attachments if needed).
    - Save the card's initial snapshot so future ticks can detect edits or newly added content.
    - If the full card is clearly missing critical requirements or requests an action outside the Autopilot Policy, call `request_input` immediately instead of dispatching blind work.
-3. **Dispatch an isolated subagent:**
-   - Use an isolated workspace (`workspace: "branch"` or `"share"`, or a dedicated `git worktree` per card) whenever `maxConcurrency > 1` so subagents never clobber each other's files or git index.
-   - Pass a self-contained **Subagent Brief** (template below).
+3. **Dispatch an isolated worker (according to chosen Dispatch Mode):**
+   - **In-session subagent:** Invoke with an isolated workspace (`workspace: "branch"` or `"share"`, or a dedicated `git worktree` per card) whenever `maxConcurrency > 1`, passing the **Worker Brief** below.
+   - **New Herdr session (with subagents):** Requires `test "${HERDR_ENV:-}" = 1`.
+     1. Create an isolated worktree workspace (preferred for branching) or tab without stealing focus:
+        - `herdr worktree create --cwd <repoPath> --branch arti/<card-slug> --label "<card-slug>" --no-focus` (or `herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd <repoPath> --label "<card-slug>" --no-focus`).
+     2. Read the returned root pane ID (`.result.root_pane.pane_id`) and start a uniquely named agent (`[a-z][a-z0-9_-]{0,31}`):
+        - `herdr agent start <worker-name> --kind <kind> --pane <pane_id>`
+     3. Submit the **Worker Brief** asynchronously (omit `--wait` so the tick finishes immediately):
+        - `herdr agent prompt <worker-name> "<brief>"`
+     4. Track `(boardId, cardId, workerName, paneId, workspaceId/tabId)` for future ticks.
 
 ### Step D — Concise Tick Report
 
 - **Active tick** (dispatched, completed, or blocked cards): report a short status update with board/card titles, subagent assignments, PR/review links, and any `needs_input` Studio URLs requiring human answers.
 - **Idle tick** (no changes and no ready cards): keep it to a single brief status line (e.g., `No new ready cards in scope; 1 subagent active.`).
 
-## 5. Subagent Brief Template
+## 5. Worker Brief Template
 
-Include every item below when invoking each worker subagent:
+Include every item below when dispatching each worker (in-session subagent or Herdr session):
 
 ```markdown
 You are an Arti Board Worker executing a single claimed card.
+<!-- If running in a dedicated Herdr session, you may delegate parallel research, implementation, or verification tasks to your own subagents while retaining ownership of this card's lease, verification, and final submit_for_review. -->
 
 - **Board ID:** `<boardId>` | **Card ID:** `<cardId>`
 - **Agent Name (for lease calls):** `<agentName>`
