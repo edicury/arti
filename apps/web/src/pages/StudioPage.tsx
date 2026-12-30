@@ -295,7 +295,14 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
 
   useEffect(() => {
     const onMessage = (event: MessageEvent): void => {
-      if (event.origin !== previewOrigin) return;
+      const iframeWindow = iframeRef.current?.contentWindow;
+      const isFromPreview =
+        event.origin === previewOrigin ||
+        (event.origin === "null" &&
+          iframeWindow !== null &&
+          iframeWindow !== undefined &&
+          event.source === iframeWindow);
+      if (!isFromPreview) return;
       const data = event.data as { type?: unknown; active?: unknown } | null;
       if (data?.type === "arti:live-mode" && typeof data.active === "boolean") {
         setFullscreenPreview(data.active);
