@@ -244,7 +244,7 @@ iframe#preview-frame.frame-loading {
   const CONFIG = ${configJson};
   const PREVIEW_ORIGIN = CONFIG.previewOrigin;
   const BRIDGE_PROTOCOL = "arti.bridge.v1";
-  const READY_TIMEOUT_MS = 10000;
+  const READY_TIMEOUT_MS = 20000;
   const MAX_TIMEOUT_MS = 2147483647;
   const SHARE_PATH_RE = /^\\/s\\/[A-Za-z0-9._~%-]+(?:\\/[A-Za-z0-9._~%-]+)*$/;
 
@@ -506,7 +506,7 @@ iframe#preview-frame.frame-loading {
         setRenderState(
           "blocked",
           "Preview timed out or blocked",
-          "The artifact preview did not report ready within 10 seconds. It may be blocked by host CSP/sandbox rules or expired.",
+          "The artifact preview did not report ready within 20 seconds. It may be blocked by host CSP/sandbox rules or expired.",
           { showRetry: true, showStudio: true }
         );
       }

@@ -449,7 +449,7 @@ function buildViewerScript(configJson: string): string {
   var MIN_HEIGHT = 240;
   var MAX_HEIGHT = 800;
   var RESIZE_DEBOUNCE_MS = 80;
-  var READINESS_TIMEOUT_MS = 10000;
+  var READINESS_TIMEOUT_MS = 20000;
   var BRIDGE_PROTOCOL = "arti.bridge.v1";
 
   var state = {
@@ -564,6 +564,30 @@ function buildViewerScript(configJson: string): string {
     }
   }
 
+  function getRedactedHostOriginHint() {
+    var parts = [];
+    try {
+      if (window.location && window.location.origin && window.location.origin !== "null") {
+        parts.push("host=" + window.location.origin);
+      } else {
+        parts.push("host=opaque");
+      }
+    } catch (_err) {
+      // ignore
+    }
+    try {
+      if (document.referrer) {
+        var refOrigin = new URL(document.referrer).origin;
+        if (refOrigin && refOrigin !== "null") {
+          parts.push("ref=" + refOrigin);
+        }
+      }
+    } catch (_err) {
+      // ignore
+    }
+    return parts.length > 0 ? " (" + parts.join(", ") + ")" : "";
+  }
+
   function scheduleReadinessTimeout() {
     clearReadinessTimer();
     readinessTimer = setTimeout(function () {
@@ -572,7 +596,8 @@ function buildViewerScript(configJson: string): string {
         state.renderState = "timeout";
         state.statusTitle = "Inline preview timed out";
         state.statusMessage =
-          "The preview did not become ready within 10 seconds. Inline rendering may be blocked by host CSP or network restrictions.";
+          "The preview did not become ready within 20 seconds. Inline rendering may be blocked by host CSP or network restrictions." +
+          getRedactedHostOriginHint();
         render();
       }
     }, READINESS_TIMEOUT_MS);
