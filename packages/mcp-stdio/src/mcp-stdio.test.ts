@@ -2098,7 +2098,7 @@ describe("buildStdioMcpAppViewerHtml security and runtime behavior", () => {
       expect(h.elements.app.getAttribute("data-state")).toBe("loading");
 
       // Advance 10s -> blocked state, iframe unmounted
-      vi.advanceTimersByTime(10_000);
+      vi.advanceTimersByTime(20_000);
       expect(h.elements.app.getAttribute("data-state")).toBe("blocked");
       expect(h.elements["preview-frame"].src).toBe("");
 

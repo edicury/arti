@@ -782,8 +782,8 @@ describe("Phase 11 — MCP Apps inline UI", () => {
       "!window.parent || window.parent === window || event.source !== window.parent",
     );
 
-    // 10s readiness timeout & explicit diagnostic states
-    expect(html).toContain("READINESS_TIMEOUT_MS = 10000");
+    // 20s readiness timeout & explicit diagnostic states
+    expect(html).toContain("READINESS_TIMEOUT_MS = 20000");
     expect(html).toContain('state.renderState = "timeout"');
     expect(html).toContain('state.renderState = "expired"');
     expect(html).toContain('state.renderState = "error"');
@@ -809,7 +809,7 @@ describe("Phase 11 — MCP Apps inline UI", () => {
     expect(html).toContain('refreshPreviewToken(autoFallback, "get_artifact")');
   });
 
-  it("registers versioned ui://arti/viewer/v3 and legacy aliases serving identical v3 viewer HTML", async () => {
+  it("registers versioned ui://arti/viewer/v4 and legacy aliases serving identical v4 viewer HTML", async () => {
     const app = createMcpApp({
       config: createTestConfig(),
       fetchFn: createMockFetch(),
@@ -822,18 +822,19 @@ describe("Phase 11 — MCP Apps inline UI", () => {
       sessionId,
     );
     const resources = (listRes.body.result as { resources: Array<{ uri: string }> }).resources;
+    expect(resources.some((r) => r.uri === "ui://arti/viewer/v4")).toBe(true);
     expect(resources.some((r) => r.uri === "ui://arti/viewer/v3")).toBe(true);
     expect(resources.some((r) => r.uri === "ui://arti/viewer/v2")).toBe(true);
     expect(resources.some((r) => r.uri === "ui://arti/viewer")).toBe(true);
 
-    const v3Res = await postMcpRpc(
+    const v4Res = await postMcpRpc(
       app,
-      { jsonrpc: "2.0", id: 902, method: "resources/read", params: { uri: "ui://arti/viewer/v3" } },
+      { jsonrpc: "2.0", id: 902, method: "resources/read", params: { uri: "ui://arti/viewer/v4" } },
       sessionId,
     );
-    const v2Res = await postMcpRpc(
+    const v3Res = await postMcpRpc(
       app,
-      { jsonrpc: "2.0", id: 903, method: "resources/read", params: { uri: "ui://arti/viewer/v2" } },
+      { jsonrpc: "2.0", id: 903, method: "resources/read", params: { uri: "ui://arti/viewer/v3" } },
       sessionId,
     );
     const legacyRes = await postMcpRpc(
@@ -842,12 +843,12 @@ describe("Phase 11 — MCP Apps inline UI", () => {
       sessionId,
     );
 
+    const v4Html = (v4Res.body.result as { contents: Array<{ text: string }> }).contents[0]?.text;
     const v3Html = (v3Res.body.result as { contents: Array<{ text: string }> }).contents[0]?.text;
-    const v2Html = (v2Res.body.result as { contents: Array<{ text: string }> }).contents[0]?.text;
     const legacyHtml = (legacyRes.body.result as { contents: Array<{ text: string }> }).contents[0]
       ?.text;
-    expect(v3Html).toBeDefined();
-    expect(v2Html).toBe(v3Html);
-    expect(legacyHtml).toBe(v3Html);
+    expect(v4Html).toBeDefined();
+    expect(v3Html).toBe(v4Html);
+    expect(legacyHtml).toBe(v4Html);
   });
 });
