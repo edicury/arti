@@ -13,7 +13,7 @@ describe("sharing embed helpers and slug validation", () => {
       expect(snippet).toContain('src="https://arti.example.com/embed/sales-dashboard"');
       expect(snippet).toContain('width="100%"');
       expect(snippet).toContain('height="480"');
-      expect(snippet).toContain('sandbox="allow-scripts allow-downloads allow-popups"');
+      expect(snippet).toContain('sandbox="allow-scripts allow-forms allow-downloads allow-popups"');
       expect(snippet).not.toContain("allow-same-origin");
     });
 

@@ -448,7 +448,7 @@ export function ShareViewerPage({ slug }: ShareViewerPageProps) {
             ref={iframeRef}
             title={artifact.title}
             src={previewSrc}
-            sandbox="allow-scripts allow-downloads allow-popups allow-modals"
+            sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-modals"
             className="h-full w-full border-0"
           />
         </div>

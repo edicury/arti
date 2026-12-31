@@ -415,7 +415,7 @@ describe("Phase 11 — MCP Apps inline UI", () => {
     expect(html).toContain("ui/notifications/tool-result");
     expect(html).toContain("ui/size-changed");
     expect(html).toContain("ui/open-link");
-    expect(html).toMatch(/sandbox["']?\s*[,=]\s*["']allow-scripts["']/);
+    expect(html).toMatch(/sandbox["']?\s*[,=]\s*["']allow-scripts allow-forms["']/);
     expect(html).not.toContain("allow-same-origin");
     expect(html).toMatch(/referrerpolicy["']?\s*[,=]\s*["']no-referrer["']/);
   });
@@ -757,7 +757,7 @@ describe("Phase 11 — MCP Apps inline UI", () => {
     });
 
     // Strict iframe sandboxing and referrer policy
-    expect(html).toContain('iframe.setAttribute("sandbox", "allow-scripts")');
+    expect(html).toContain('iframe.setAttribute("sandbox", "allow-scripts allow-forms")');
     expect(html).not.toContain("allow-same-origin");
     expect(html).toContain('iframe.setAttribute("referrerpolicy", "no-referrer")');
 

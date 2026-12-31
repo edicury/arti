@@ -1923,7 +1923,7 @@ describe("buildStdioMcpAppViewerHtml security and runtime behavior", () => {
       previewOrigin: PREVIEW_ORIGIN,
       apiOrigin: API_ORIGIN,
     });
-    expect(html).toContain('sandbox="allow-scripts"');
+    expect(html).toContain('sandbox="allow-scripts allow-forms"');
     expect(html).toContain('referrerpolicy="no-referrer"');
     expect(html).not.toContain("allow-same-origin");
     expect(html).not.toContain("console.");

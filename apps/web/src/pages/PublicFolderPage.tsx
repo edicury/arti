@@ -510,7 +510,7 @@ export function PublicFolderPage({ slug }: PublicFolderPageProps) {
                     key={`${selectedArtifact.id}-${refreshNonce}`}
                     title={selectedArtifact.title}
                     src={iframeSrc}
-                    sandbox="allow-scripts allow-downloads allow-popups"
+                    sandbox="allow-scripts allow-forms allow-downloads allow-popups"
                     className="h-full w-full border-0"
                   />
                 )}

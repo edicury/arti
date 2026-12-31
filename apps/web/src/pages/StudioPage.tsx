@@ -1389,7 +1389,7 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
                   ref={iframeRef}
                   title={`Preview of ${artifact.title}`}
                   src={iframeSrc}
-                  sandbox="allow-scripts allow-downloads allow-popups allow-modals"
+                  sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-modals"
                   style={{ width: fullscreenPreview ? "100%" : viewportMaxWidth }}
                   className={cn(
                     "h-full max-w-full bg-white dark:bg-zinc-950",
@@ -1542,7 +1542,7 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
                   .filter((s) => s.revokedAt === null)
                   .map((share) => {
                     const shareUrl = `${window.location.origin}/s/${share.slug}`;
-                    const embedCode = `<iframe src="${previewOrigin}/s/${share.slug}" width="100%" height="600" style="border:0" sandbox="allow-scripts allow-downloads allow-popups"></iframe>`;
+                    const embedCode = `<iframe src="${previewOrigin}/s/${share.slug}" width="100%" height="600" style="border:0" sandbox="allow-scripts allow-forms allow-downloads allow-popups"></iframe>`;
                     return (
                       <div
                         key={share.id}

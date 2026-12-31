@@ -693,7 +693,7 @@ function buildViewerScript(configJson: string): string {
     unmountPreviewIframe();
     var iframe = document.createElement("iframe");
     iframe.className = "preview-frame";
-    iframe.setAttribute("sandbox", "allow-scripts");
+    iframe.setAttribute("sandbox", "allow-scripts allow-forms");
     iframe.setAttribute("referrerpolicy", "no-referrer");
     iframe.title = title || "Artifact preview";
     iframe.src = url;

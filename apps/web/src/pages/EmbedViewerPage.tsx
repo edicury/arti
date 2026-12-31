@@ -51,7 +51,7 @@ export function EmbedViewerPage({ slugOrId, theme, chrome = "none" }: EmbedViewe
       <iframe
         title={`Embedded artifact ${slugOrId}`}
         src={iframeSrc}
-        sandbox="allow-scripts allow-downloads allow-popups"
+        sandbox="allow-scripts allow-forms allow-downloads allow-popups"
         className="min-h-0 w-full flex-1 border-0"
       />
 

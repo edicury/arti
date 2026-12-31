@@ -39,7 +39,7 @@ export function buildEmbedSnippet(options: BuildEmbedSnippetOptions): string {
   const src = `${normalizedOrigin}${basePath}${query.length > 0 ? `?${query}` : ""}`;
   const height = options.height !== undefined ? String(options.height) : "480";
 
-  return `<iframe src="${escapeHtmlAttr(src)}" width="100%" height="${escapeHtmlAttr(height)}" style="border:0;border-radius:8px;overflow:hidden;" sandbox="allow-scripts allow-downloads allow-popups" loading="lazy"></iframe>`;
+  return `<iframe src="${escapeHtmlAttr(src)}" width="100%" height="${escapeHtmlAttr(height)}" style="border:0;border-radius:8px;overflow:hidden;" sandbox="allow-scripts allow-forms allow-downloads allow-popups" loading="lazy"></iframe>`;
 }
 
 export function formatLineageLabel(parent: LineageParentInfo | null | undefined): string {

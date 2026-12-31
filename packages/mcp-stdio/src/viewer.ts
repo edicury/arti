@@ -235,7 +235,7 @@ iframe#preview-frame.frame-loading {
         <button type="button" id="btn-panel-studio" hidden>Open in Studio</button>
       </div>
     </div>
-    <iframe id="preview-frame" title="Arti Artifact Preview" sandbox="allow-scripts" referrerpolicy="no-referrer" hidden></iframe>
+    <iframe id="preview-frame" title="Arti Artifact Preview" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" hidden></iframe>
     <pre class="code-pane" id="code-pane"></pre>
   </main>
 </div>
