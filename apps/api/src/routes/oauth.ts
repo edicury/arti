@@ -6,7 +6,11 @@ import {
 } from "@arti/shared";
 import { createRoute, type OpenAPIHono } from "@hono/zod-openapi";
 import type { Context } from "hono";
-import { type OAuthService, OAuthTokenError } from "../auth/oauth-service.js";
+import {
+  isRegisteredRedirectUri,
+  type OAuthService,
+  OAuthTokenError,
+} from "../auth/oauth-service.js";
 import type { ApiConfig } from "../config.js";
 import { badRequest, unauthorized } from "../errors.js";
 import type { ApiEnv } from "../middleware/auth.js";
@@ -184,7 +188,7 @@ export function registerOAuthRoutes(app: OpenAPIHono<ApiEnv>, deps: OAuthRouteDe
     }
 
     const client = await oauthService.resolveClient(clientId);
-    if (!client.redirectUris.includes(redirectUri)) {
+    if (!isRegisteredRedirectUri(client.redirectUris, redirectUri)) {
       throw badRequest("redirect_uri does not match any registered client redirect URI");
     }
 

@@ -299,6 +299,42 @@ function validateRedirectUris(uris: readonly string[]): string[] {
   return normalized;
 }
 
+const LOOPBACK_REDIRECT_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * Exact match, except that http loopback URIs may use any port (RFC 8252 section 7.3):
+ * native clients such as Claude Code bind an ephemeral port for each login.
+ */
+export function isRegisteredRedirectUri(registered: readonly string[], requested: string): boolean {
+  if (registered.includes(requested)) {
+    return true;
+  }
+  const requestedKey = loopbackUriWithoutPort(requested);
+  return (
+    requestedKey !== null && registered.some((uri) => loopbackUriWithoutPort(uri) === requestedKey)
+  );
+}
+
+function loopbackUriWithoutPort(uri: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(uri);
+  } catch {
+    return null;
+  }
+  if (
+    parsed.protocol !== "http:" ||
+    !LOOPBACK_REDIRECT_HOSTS.has(parsed.hostname) ||
+    parsed.username.length > 0 ||
+    parsed.password.length > 0 ||
+    uri.includes("#")
+  ) {
+    return null;
+  }
+  parsed.port = "";
+  return parsed.href;
+}
+
 function computePkceS256Challenge(codeVerifier: string): string {
   return createHash("sha256").update(codeVerifier, "utf8").digest("base64url");
 }
@@ -527,7 +563,7 @@ export class OAuthService {
     }
 
     const client = await this.resolveClient(input.clientId);
-    if (!client.redirectUris.includes(input.redirectUri)) {
+    if (!isRegisteredRedirectUri(client.redirectUris, input.redirectUri)) {
       throw badRequest("redirect_uri does not match any registered client redirect URI");
     }
 
