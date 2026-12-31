@@ -315,6 +315,7 @@ export function registerPreviewTokenRoutes(
 
     return c.body(new Uint8Array(file.bytes), 200, {
       "Content-Type": file.mimeType,
+      "X-Content-Type-Options": "nosniff",
       "Content-Length": String(file.sizeBytes),
       ETag: `"${file.sha256}"`,
       "Cache-Control": "private, max-age=300",

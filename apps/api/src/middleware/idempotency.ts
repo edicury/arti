@@ -16,6 +16,8 @@ function hashRequest(method: string, path: string, rawBody: string): string {
 const BOARD_ATTACHMENT_UPLOAD_PATH_RE =
   /^\/v1\/boards\/[^/]+\/cards\/[^/]+\/attachments(?:\/upload)?\/?$/;
 
+const ARTIFACT_ASSET_UPLOAD_PATH_RE = /^\/v1\/artifacts\/[^/]+\/assets(?:\/upload)?$/;
+
 export function createIdempotencyMiddleware(db: ArtiDb): MiddlewareHandler<ApiEnv> {
   return async (c, next) => {
     if (c.req.method !== "POST") {
@@ -26,6 +28,12 @@ export function createIdempotencyMiddleware(db: ArtiDb): MiddlewareHandler<ApiEn
     // Board attachment uploads enforce content-hash-aware idempotency and bounded
     // streaming inside BoardAttachmentService rather than hashing raw multipart bodies.
     if (BOARD_ATTACHMENT_UPLOAD_PATH_RE.test(c.req.path)) {
+      await next();
+      return;
+    }
+
+    // Asset uploads are binary and large; they must not be buffered here as text.
+    if (ARTIFACT_ASSET_UPLOAD_PATH_RE.test(c.req.path)) {
       await next();
       return;
     }

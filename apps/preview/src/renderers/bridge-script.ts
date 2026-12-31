@@ -1,4 +1,6 @@
 export interface BridgeScriptOptions {
+  /** Set when the page has an injected asset <base>. */
+  readonly stripAssetBaseOnExport?: boolean | undefined;
   readonly targetOrigin: string;
   readonly allowedOrigins?: readonly string[] | undefined;
   readonly artifactId: string;
@@ -23,6 +25,16 @@ function serializeForInlineScript(value: unknown): string {
  * a nonce-protected `<script nonce="...">` tag in the sandboxed preview iframe.
  */
 export function buildBridgeScript(opts: BridgeScriptOptions): string {
+  // The asset <base> of a private preview holds a capability token: keep it out of exported files.
+  const exportHtmlStatement =
+    opts.stripAssetBaseOnExport === true
+      ? `var exportHtml = document.documentElement.outerHTML;
+            var exportBases = document.querySelectorAll('base[href^="/p/"]');
+            for (var b = 0; b < exportBases.length; b++) {
+              exportHtml = exportHtml.split(exportBases[b].outerHTML).join("");
+            }
+            exported = "<!DOCTYPE html>\\n" + exportHtml;`
+      : `exported = "<!DOCTYPE html>\\n" + document.documentElement.outerHTML;`;
   const allowedOrigins =
     opts.allowedOrigins !== undefined && opts.allowedOrigins.length > 0
       ? Array.from(new Set(opts.allowedOrigins))
@@ -606,7 +618,7 @@ export function buildBridgeScript(opts: BridgeScriptOptions): string {
               exported = new XMLSerializer().serializeToString(svgEl);
             }
           } else if (format === "html") {
-            exported = "<!DOCTYPE html>\\n" + document.documentElement.outerHTML;
+            ${exportHtmlStatement}
           }
         }
         sendExportResult(exported, null);

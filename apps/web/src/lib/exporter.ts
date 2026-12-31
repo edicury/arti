@@ -1,14 +1,44 @@
-import type { ArtifactMimeType } from "@arti/shared";
+import { type ArtifactFile, type ArtifactMimeType, isArtifactAssetMimeType } from "@arti/shared";
 import { strToU8, zipSync } from "fflate";
 
-export function buildZipBytes(files: Record<string, string>): Uint8Array {
+/** Splits version files into editable text and binary assets, which must not be decoded as text. */
+export function partitionVersionFiles(files: readonly ArtifactFile[]): {
+  readonly textFiles: ArtifactFile[];
+  readonly assetFiles: ArtifactFile[];
+} {
+  return {
+    textFiles: files.filter((file) => !isArtifactAssetMimeType(file.mimeType)),
+    assetFiles: files.filter((file) => isArtifactAssetMimeType(file.mimeType)),
+  };
+}
+
+export interface LoadedAsset {
+  readonly path: string;
+  readonly mimeType: string;
+  readonly bytes: Uint8Array;
+}
+
+export async function loadAssets(
+  files: readonly ArtifactFile[],
+  fetchBytes: (path: string) => Promise<Uint8Array>,
+): Promise<LoadedAsset[]> {
+  return Promise.all(
+    files.map(async (file) => ({
+      path: file.path,
+      mimeType: file.mimeType,
+      bytes: await fetchBytes(file.path),
+    })),
+  );
+}
+
+export function buildZipBytes(files: Record<string, string | Uint8Array>): Uint8Array {
   const entries: Record<string, Uint8Array> = {};
   for (const [path, content] of Object.entries(files)) {
     const normalizedPath = path.replace(/^\/+/, "");
     if (normalizedPath.length === 0) {
       continue;
     }
-    entries[normalizedPath] = strToU8(content);
+    entries[normalizedPath] = typeof content === "string" ? strToU8(content) : content;
   }
   return zipSync(entries, { level: 6 });
 }
@@ -152,15 +182,52 @@ export function stripNoncesForStandaloneHtml(html: string): string {
   return html.replace(/(<script\b[^>]*?)\s+nonce="[^"]*"/gi, "$1");
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+/**
+ * Makes exported HTML self-contained: drops the preview-only <base> tag (for private previews its
+ * URL contains a preview token) and inlines quoted, url(...) or unquoted-attribute asset references.
+ */
+export function embedAssetsInStandaloneHtml(html: string, assets: readonly LoadedAsset[]): string {
+  let output = html.replace(/<base\b[^>]*\shref="\/(?:p|s)\/[^"]*\/assets\/"[^>]*>/gi, "");
+  for (const asset of assets) {
+    const dataUrl = `data:${asset.mimeType};base64,${bytesToBase64(asset.bytes)}`;
+    const encoded = asset.path.split("/").map(encodeURIComponent).join("/");
+    for (const candidate of new Set([asset.path, encoded])) {
+      const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      output = output.replace(
+        new RegExp(
+          `(["'(=\`]|&quot;|&#39;)(?:\\./)?${escaped}(?=["')\\s\\\\>\`]|&quot;|&#39;)`,
+          "g",
+        ),
+        (_match, prefix: string) => `${prefix}${dataUrl}`,
+      );
+    }
+  }
+  return output;
+}
+
 export interface FetchRenderedStandaloneHtmlOptions {
   readonly previewUrl: string | null;
   readonly theme?: "light" | "dark";
   readonly fallback: BuildStandaloneHtmlOptions;
+  readonly assets?: readonly LoadedAsset[];
 }
 
 export async function fetchRenderedStandaloneHtml(
   opts: FetchRenderedStandaloneHtmlOptions,
 ): Promise<string> {
+  return embedAssetsInStandaloneHtml(await fetchStandaloneHtml(opts), opts.assets ?? []);
+}
+
+async function fetchStandaloneHtml(opts: FetchRenderedStandaloneHtmlOptions): Promise<string> {
   const { previewUrl, theme, fallback } = opts;
   if (fallback.mimeType === "text/html" || fallback.mimeType === "image/svg+xml") {
     return buildStandaloneHtml(fallback);

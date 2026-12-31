@@ -48,13 +48,14 @@ import {
   createBoardId,
   createFolderId,
   createVersionId,
+  isArtifactAssetMimeType,
   MAX_BOARD_ATTACHMENT_BYTES,
   MAX_BOARD_ATTACHMENTS_PER_CARD,
   MAX_BOARD_CARD_ATTACHMENTS_TOTAL_BYTES,
 } from "@arti/shared";
 import { computeSha256Hex, type StorageAdapter, StorageIntegrityError } from "@arti/storage";
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
-import { unzipSync, zipSync } from "fflate";
+import { unzipSync, type Zippable, zipSync } from "fflate";
 import { internalError, notFound, validationError } from "../errors.js";
 import {
   detectAndValidateAttachmentMimeType,
@@ -393,6 +394,8 @@ export class BackupService {
     }
 
     const zipEntries: Record<string, Uint8Array> = {};
+    const assetZipEntries: Zippable = {};
+    const assetArchivePathBySha256 = new Map<string, string>();
     const manifestArtifacts: BackupArtifactEntry[] = [];
     let totalVersions = 0;
     let totalFiles = 0;
@@ -407,13 +410,25 @@ export class BackupService {
 
         for (const file of versionFiles) {
           const sha256 = file.blobSha256.trim();
-          const bytes = await this.storage.getBlob(sha256);
-          if (bytes === null) {
-            throw notFound(`Missing blob "${sha256}" for artifact "${artifact.id}"`);
-          }
           const cleanPath = file.path.replace(/^\/+/, "");
-          const archivePath = `artifacts/${artifact.id}/v${version.versionNumber}/${cleanPath}`;
-          zipEntries[archivePath] = bytes;
+          const isAsset = isArtifactAssetMimeType(file.mimeType);
+          // Every version carries its images forward, so store each distinct image only once.
+          const sharedArchivePath = isAsset ? assetArchivePathBySha256.get(sha256) : undefined;
+          const archivePath =
+            sharedArchivePath ?? `artifacts/${artifact.id}/v${version.versionNumber}/${cleanPath}`;
+          if (sharedArchivePath === undefined) {
+            const bytes = await this.storage.getBlob(sha256);
+            if (bytes === null) {
+              throw notFound(`Missing blob "${sha256}" for artifact "${artifact.id}"`);
+            }
+            if (isAsset) {
+              // Already compressed; deflating again only costs time.
+              assetZipEntries[archivePath] = [bytes, { level: 0 }];
+              assetArchivePathBySha256.set(sha256, archivePath);
+            } else {
+              zipEntries[archivePath] = bytes;
+            }
+          }
           fileEntries.push({
             path: cleanPath,
             archivePath,
@@ -723,7 +738,7 @@ export class BackupService {
     });
 
     zipEntries["manifest.json"] = new TextEncoder().encode(JSON.stringify(manifest, null, 2));
-    const zipBytes = zipSync(zipEntries, { level: 6 });
+    const zipBytes = zipSync({ ...zipEntries, ...assetZipEntries }, { level: 6 });
 
     const safeSlug =
       workspace.slug.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "workspace";

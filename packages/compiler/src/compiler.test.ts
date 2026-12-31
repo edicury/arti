@@ -5,6 +5,7 @@ import {
   buildImportMap,
   COMPILER_VERSION,
   compileArtifact,
+  computeCompileCacheKey,
   getShadcnModuleSource,
   MemoryLruCompileCache,
   PINNED_PACKAGES,
@@ -356,6 +357,108 @@ const lazy = () => import("date-fns/format");
       expect(map["date-fns/format"]).toBe(
         `https://esm.sh/date-fns@${PINNED_PACKAGES["date-fns"]}/format?deps=react@${REACT_VERSION},react-dom@${REACT_VERSION}`,
       );
+    });
+  });
+
+  describe("Binary image assets", () => {
+    const APP = `import "./styles.css";
+import hero from "./assets/my hero.avif";
+import logo from "@/assets/logo.png";
+export default () => <><img src={hero} alt="" /><img src={logo} alt="" /></>;`;
+
+    it("resolves relative and @/ image imports to encoded VFS-root-relative URLs", async () => {
+      const result = await compileArtifact({
+        files: {
+          "src/App.tsx": APP,
+          "src/styles.css": `.a { background: url(./assets/logo.png); }
+.b { background: url("../shared/bg.webp?v=1"); }
+.c { background: url(assets/logo.png); }
+.d { background: url("assets/my%20hero.avif"); }`,
+        },
+        assetPaths: ["src/assets/my hero.avif", "src/assets/logo.png", "shared/bg.webp"],
+        entrypoint: "src/App.tsx",
+        mimeType: "application/vnd.arti.react",
+        treeHash: sha256Hex("assets-v1"),
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.tier).toBe("esbuild-wasm");
+      expect(result.js).toContain('"src/assets/my%20hero.avif"');
+      expect(result.js).toContain('"src/assets/logo.png"');
+      expect(result.css.match(/url\([^)]*\)/g)).toEqual([
+        "url(src/assets/logo.png)",
+        "url(shared/bg.webp?v=1)",
+        "url(src/assets/logo.png)",
+        "url(src/assets/my%20hero.avif)",
+      ]);
+      expect(Object.keys(result.importMap).some((key) => key.includes("assets"))).toBe(false);
+    });
+
+    it("supports MDX image imports and leaves Markdown image paths alone", async () => {
+      const result = await compileArtifact({
+        files: {
+          "doc.mdx":
+            'import hero from "./assets/hero.avif"\n\n<img src={hero} />\n\n![Alt](assets/inline.png)',
+        },
+        assetPaths: ["assets/hero.avif", "assets/inline.png"],
+        entrypoint: "doc.mdx",
+        mimeType: "text/mdx",
+        treeHash: sha256Hex("mdx-assets-v1"),
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.js).toContain('"assets/hero.avif"');
+      expect(result.js).toContain('"assets/inline.png"');
+    });
+
+    it("explains how to upload an image that is not in the version", async () => {
+      for (const spec of ["./assets/missing.avif", "@/assets/missing.avif"]) {
+        const result = await compileArtifact({
+          files: { "App.tsx": `import x from "${spec}";\nexport default () => <img src={x} />;` },
+          assetPaths: ["assets/hero.avif"],
+          entrypoint: "App.tsx",
+          mimeType: "application/vnd.arti.react",
+          treeHash: sha256Hex("missing-asset"),
+        });
+        expect(result.ok).toBe(false);
+        if (result.ok) return;
+        expect(result.diagnostics[0]).toMatchObject({ file: "App.tsx", line: 1 });
+        expect(result.diagnostics[0]?.message).toContain('"assets/missing.avif"');
+        expect(result.diagnostics[0]?.message).toContain("create_artifact_asset_upload_ticket");
+      }
+    });
+
+    it("separates cache entries by asset paths, even with the same treeHash", async () => {
+      const cache = new MemoryLruCompileCache();
+      const compile = (assetPaths?: readonly string[]) =>
+        compileArtifact(
+          {
+            files: {
+              "src/App.tsx":
+                'import x from "@/a.png";\nexport default () => <img src={x} alt="" />;',
+            },
+            assetPaths,
+            entrypoint: "src/App.tsx",
+            mimeType: "application/vnd.arti.react",
+            treeHash: "weak-hash",
+          },
+          { cache },
+        );
+      const fromRoot = await compile(["a.png"]);
+      const fromSrc = await compile(["src/a.png"]);
+      expect(fromRoot.ok && fromRoot.js).toContain('"a.png"');
+      expect(fromSrc.ok && !fromSrc.cacheHit && fromSrc.js).toContain('"src/a.png"');
+      expect((await compile()).ok).toBe(false);
+      const again = await compile(["a.png"]);
+      expect(again.ok && again.cacheHit).toBe(true);
+
+      const base = { treeHash: "t", importMap: {}, mimeType: "m", entrypoint: "e" };
+      const key = computeCompileCacheKey(base);
+      expect(computeCompileCacheKey({ ...base, assetPaths: [] })).toBe(key);
+      expect(computeCompileCacheKey({ ...base, assetPaths: ["a", "b"] })).toBe(
+        computeCompileCacheKey({ ...base, assetPaths: ["b", "a"] }),
+      );
+      expect(computeCompileCacheKey({ ...base, assetPaths: ["a"] })).not.toBe(key);
     });
   });
 

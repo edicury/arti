@@ -186,6 +186,22 @@ export function registerRuntimeRoutes(app: OpenAPIHono<ApiEnv>, deps: RuntimeRou
       return c.json(finalizeResult(diagnostics, startMs, resolvedImports), 200);
     }
 
+    let assetPaths: string[];
+    try {
+      assetPaths = (body.assetPaths ?? [])
+        .map(normalizeVfsPath)
+        .filter((path) => !Object.hasOwn(normalizedFiles, path));
+    } catch (err) {
+      diagnostics.push({
+        file: normalizedEntrypoint ?? defaultEntrypoint,
+        line: 0,
+        column: 0,
+        message: `Invalid asset path: ${err instanceof Error ? err.message : "Invalid VFS path"}`,
+        severity: "error",
+      });
+      return c.json(finalizeResult(diagnostics, startMs, resolvedImports), 200);
+    }
+
     const fileEntries = Object.entries(normalizedFiles);
     if (fileEntries.length > deps.config.maxFilesPerVersion) {
       diagnostics.push({
@@ -241,6 +257,7 @@ export function registerRuntimeRoutes(app: OpenAPIHono<ApiEnv>, deps: RuntimeRou
       const treeHash = await sha256Hex(JSON.stringify(sortedEntries));
       const compileResult = await compileArtifact({
         files: normalizedFiles,
+        assetPaths,
         entrypoint: resolvedEntrypoint,
         mimeType: body.mimeType,
         treeHash,

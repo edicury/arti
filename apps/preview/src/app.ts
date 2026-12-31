@@ -25,9 +25,12 @@ export interface CreatePreviewAppOptions {
 const POSITIVE_INT_REGEX = /^[1-9]\d*$/;
 const PREVIEW_VERSION = "0.1.0";
 const TOKEN_QUERY_PARAM_RE = /([?&]token=)[^&\s#]+/gi;
+const TOKEN_PATH_SEGMENT_RE = /(\/p\/[^/\s?#]+\/[^/\s?#]+\/t\/)[^/\s?#"'<>]+/gi;
 
 export function redactPreviewTokenFromText(input: string): string {
-  return input.replace(TOKEN_QUERY_PARAM_RE, "$1[REDACTED]");
+  return input
+    .replace(TOKEN_QUERY_PARAM_RE, "$1[REDACTED]")
+    .replace(TOKEN_PATH_SEGMENT_RE, "$1[REDACTED]");
 }
 
 function isAuthorizedMetricsRequest(
@@ -258,10 +261,17 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
     return c.body(script, 200);
   });
 
-  app.get("/p/:artifactId/:version/assets/:path{.*}", async (c) => {
-    const artifactId = c.req.param("artifactId");
-    const versionNumber = parseVersionParam(c.req.param("version"));
-    const rawPath = c.req.param("path");
+  const servePrivateAsset = async (
+    c: Context,
+    params: {
+      readonly artifactId: string;
+      readonly version: string;
+      readonly rawPath: string;
+      readonly token: string | undefined;
+    },
+  ): Promise<Response> => {
+    const { artifactId, rawPath, token } = params;
+    const versionNumber = parseVersionParam(params.version);
 
     if (versionNumber === null) {
       return c.json(
@@ -270,7 +280,6 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
       );
     }
 
-    const token = c.req.query("token") ?? c.req.header("x-preview-token");
     if (token === undefined || token.trim().length === 0) {
       return c.json({ error: { code: "UNAUTHORIZED", message: "Missing preview token" } }, 401);
     }
@@ -336,7 +345,27 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
     }
 
     return c.body(new Uint8Array(asset.bytes), 200, headers);
-  });
+  };
+
+  app.get("/p/:artifactId/:version/assets/:path{.*}", (c) =>
+    servePrivateAsset(c, {
+      artifactId: c.req.param("artifactId"),
+      version: c.req.param("version"),
+      rawPath: c.req.param("path"),
+      token: c.req.query("token") ?? c.req.header("x-preview-token"),
+    }),
+  );
+
+  // Token in the path, so relative URLs keep it when they resolve through <base>. The preview iframe
+  // has an opaque origin and cannot use cookies.
+  app.get("/p/:artifactId/:version/t/:token/assets/:path{.*}", (c) =>
+    servePrivateAsset(c, {
+      artifactId: c.req.param("artifactId"),
+      version: c.req.param("version"),
+      rawPath: c.req.param("path"),
+      token: c.req.param("token"),
+    }),
+  );
 
   app.get("/p/:artifactId/:version", async (c) => {
     const artifactId = c.req.param("artifactId");
@@ -425,13 +454,14 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
       });
     }
 
-    const nonce = generateNonce();
-    const csp = buildCspHeader(payload.mimeType, {
-      nonce,
-      frameAncestors: privateFrameAncestors,
-      cdnBaseUrl,
-    });
+    // Put the token in the page only when there are images that need it.
+    const previewPath = `/p/${encodeURIComponent(artifactId)}/${versionNumber}`;
+    const assetBaseUrl =
+      (payload.assetPaths?.length ?? 0) > 0
+        ? `${previewPath}/t/${encodeURIComponent(token)}/assets`
+        : `${previewPath}/assets`;
 
+    const nonce = generateNonce();
     const rendered = await renderArtifact({
       artifactId: payload.artifactId,
       versionNumber: payload.versionNumber,
@@ -441,13 +471,20 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
       content: payload.content,
       files: payload.files,
       treeHash: payload.treeHash,
+      assetPaths: payload.assetPaths,
       nonce,
       targetOrigin: normalizedWebOrigin,
       allowedOrigins: privateFrameAncestorList,
-      assetBaseUrl: `/p/${encodeURIComponent(artifactId)}/${versionNumber}/assets`,
+      assetBaseUrl,
       initialTheme: parseThemeQuery(c.req.query("theme")),
       cdnBaseUrl,
       cache: compileCache,
+    });
+    const csp = buildCspHeader(payload.mimeType, {
+      nonce,
+      frameAncestors: privateFrameAncestors,
+      cdnBaseUrl,
+      hasAssetBase: rendered.hasAssetBase,
     });
 
     applySecurityHeaders(c, csp);
@@ -531,12 +568,6 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
     }
 
     const nonce = generateNonce();
-    const csp = buildCspHeader(payload.mimeType, {
-      nonce,
-      frameAncestors,
-      cdnBaseUrl,
-    });
-
     const rendered = await renderArtifact({
       artifactId: payload.artifactId,
       versionNumber: payload.versionNumber,
@@ -546,12 +577,19 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
       content: payload.content,
       files: payload.files,
       treeHash: payload.treeHash,
+      assetPaths: payload.assetPaths,
       nonce,
       targetOrigin,
       assetBaseUrl: `/s/${encodeURIComponent(slug)}/assets`,
       initialTheme: parseThemeQuery(c.req.query("theme")),
       cdnBaseUrl,
       cache: compileCache,
+    });
+    const csp = buildCspHeader(payload.mimeType, {
+      nonce,
+      frameAncestors,
+      cdnBaseUrl,
+      hasAssetBase: rendered.hasAssetBase,
     });
 
     applySecurityHeaders(c, csp);
@@ -595,12 +633,6 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
     }
 
     const nonce = generateNonce();
-    const csp = buildCspHeader(payload.mimeType, {
-      nonce,
-      frameAncestors,
-      cdnBaseUrl,
-    });
-
     const rendered = await renderArtifact({
       artifactId: payload.artifactId,
       versionNumber: payload.versionNumber,
@@ -610,12 +642,19 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
       content: payload.content,
       files: payload.files,
       treeHash: payload.treeHash,
+      assetPaths: payload.assetPaths,
       nonce,
       targetOrigin,
       assetBaseUrl: `/s/${encodeURIComponent(slug)}/assets`,
       initialTheme: theme,
       cdnBaseUrl,
       cache: compileCache,
+    });
+    const csp = buildCspHeader(payload.mimeType, {
+      nonce,
+      frameAncestors,
+      cdnBaseUrl,
+      hasAssetBase: rendered.hasAssetBase,
     });
 
     applySecurityHeaders(c, csp);

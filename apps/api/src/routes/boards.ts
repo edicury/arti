@@ -145,7 +145,7 @@ async function parseMultipartAttachmentUpload(
   };
 }
 
-function extractUploadTicket(c: Context<ApiEnv>): string | null {
+export function extractUploadTicket(c: Context<ApiEnv>): string | null {
   const queryTicket = c.req.query("ticket")?.trim();
   if (queryTicket !== undefined && queryTicket.length > 0) {
     return queryTicket;

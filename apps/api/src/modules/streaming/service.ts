@@ -6,6 +6,7 @@ import {
   type ArtifactMimeType,
   type ArtifactVersion,
   createStreamSessionId,
+  isArtifactAssetMimeType,
   normalizeVfsPath,
   type StreamChunkInput,
   type StreamDiagnostic,
@@ -103,6 +104,8 @@ interface ActiveSessionState {
   readonly baseVersionId: string | null;
   readonly changeSummary: string | undefined;
   readonly files: Map<string, string>;
+  /** Uploaded images in the base version; drafts hold only text. */
+  readonly assetPaths: readonly string[];
   seq: number;
   compileSeq: number;
   lastGoodBundleUrl: string | null;
@@ -223,6 +226,7 @@ export class StreamSessionService {
 
     // Initialize ephemeral draft files from requested baseVersion or latest version.
     const draftFiles = new Map<string, string>();
+    const assetPaths: string[] = [];
     const decoder = new TextDecoder();
     let baseVersionId: string | null = null;
 
@@ -234,6 +238,10 @@ export class StreamSessionService {
       });
       baseVersionId = resolved.version.id;
       for (const file of resolved.files) {
+        if (isArtifactAssetMimeType(file.mimeType)) {
+          assetPaths.push(file.path);
+          continue;
+        }
         const content = await this.versionService.getVersionFile({
           workspaceId,
           artifactId,
@@ -245,6 +253,10 @@ export class StreamSessionService {
     } else if (latestVersion !== null) {
       baseVersionId = latestVersion.id;
       for (const file of latestFiles ?? []) {
+        if (isArtifactAssetMimeType(file.mimeType)) {
+          assetPaths.push(file.path);
+          continue;
+        }
         const content = await this.versionService.getVersionFile({
           workspaceId,
           artifactId,
@@ -288,6 +300,7 @@ export class StreamSessionService {
       baseVersionId,
       changeSummary,
       files: draftFiles,
+      assetPaths,
       seq: 1,
       compileSeq: 0,
       lastGoodBundleUrl: null,
@@ -650,6 +663,7 @@ export class StreamSessionService {
     const result = await compilePartial(
       {
         files: filesSnapshot,
+        assetPaths: session.assetPaths.filter((path) => !session.files.has(path)),
         entrypoint: session.entrypoint,
         mimeType: session.mimeType,
         treeHash,

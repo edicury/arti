@@ -470,6 +470,18 @@ export class ArtiApiClient {
     );
   }
 
+  async getVersionFileBytes(
+    artifactId: string,
+    version: string | number,
+    path: string,
+  ): Promise<Uint8Array> {
+    const { blob } = await this.request<{ readonly blob: Blob }>(
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/versions/${encodeURIComponent(String(version))}/files/${encodeVfsPath(path)}`,
+      { responseType: "blob" },
+    );
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+
   async createVersion(
     artifactId: string,
     input: CreateVersionRequest,
@@ -577,6 +589,14 @@ export class ArtiApiClient {
         responseType: "text",
       },
     );
+  }
+
+  async getPublicShareFileBytes(slug: string, path: string): Promise<Uint8Array> {
+    const { blob } = await this.request<{ readonly blob: Blob }>(
+      `/v1/public/shares/${encodeURIComponent(slug)}/files/${encodeVfsPath(path)}`,
+      { skipAuth: true, skipAuthRefresh: true, responseType: "blob" },
+    );
+    return new Uint8Array(await blob.arrayBuffer());
   }
 
   async publishArtifact(

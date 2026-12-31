@@ -29,7 +29,7 @@ Choose the highest-fidelity interface available in your environment:
 
 ## 2. Canonical MCP Surface
 
-All 26 canonical MCP tools exposed by Arti:
+The canonical MCP tools exposed by Arti:
 
 | Tool | Purpose |
 |---|---|
@@ -43,6 +43,7 @@ All 26 canonical MCP tools exposed by Arti:
 | `delete_artifact` | Soft-delete an owned artifact (destructive; confirm intent first) |
 | `validate_artifact` | Dry-run compile/schema check without creating or mutating versions |
 | `inspect_artifact` | Render in headless Chromium; return console/network errors, layout bounds, and PNG screenshot |
+| `create_artifact_asset_upload_ticket` | Mint a single-use URL and curl command for uploading images into an existing artifact |
 | `create_folder` | Create a new folder (optionally nested under `parentId`) to organize artifacts |
 | `list_folders` | List all workspace folders as both a flat list and a nested folder tree |
 | `update_folder` | Update a folder's `name`, `parentId`, `visibility`, or custom `slug` |
@@ -51,12 +52,18 @@ All 26 canonical MCP tools exposed by Arti:
 | `list_boards` | List workspace boards with card counts and needs-input badges |
 | `create_board` | Create a new Kanban board (optionally linked to a folder or spec artifact) |
 | `get_board` | Fetch a board with all its cards and card events |
+| `get_card` | Fetch one card with its full description, attachments, and recent events |
 | `create_card` | Create a card on a board with priority, tags, linked artifacts, and blocker fields |
 | `update_card` | Update a card's column, position, metadata, blocked state, or linked artifacts |
 | `claim_card` | Claim a board card with an agent lease |
 | `request_input` | Move a card to `needs_input` with a structured question for human review |
 | `submit_for_review` | Move a card to `in_review` with linked deliverables |
 | `sync_board_from_spec` | Sync cards on a board from a linked `arti:specs` artifact |
+| `list_card_attachments` | List attachment metadata for a card |
+| `get_card_attachment` | Fetch attachment metadata or bounded inline content |
+| `add_card_attachment` | Add a small attachment to a card |
+| `create_card_attachment_upload_ticket` | Mint a single-use upload URL for a card attachment (up to 20 MiB) |
+| `remove_card_attachment` | Soft-delete a card attachment (destructive) |
 | `export_workspace_backup` | Export all workspace folders, artifacts/VFS files, and boards/cards into a portable `.zip` backup |
 | `import_workspace_backup` | Import a `.zip` workspace backup (local file or base64, optionally to a remote `targetApiUrl`) with `skip`, `create_copy`, or `merge` conflict handling |
 
@@ -92,12 +99,30 @@ Follow this loop for every non-trivial artifact:
 2. **Author or patch cleanly:**
    - Use `create_artifact` for `v1` (start from [assets/starter-react.tsx](assets/starter-react.tsx) for React).
    - For follow-up edits, prefer `update_artifact` with `upsertFiles` / `deleteFiles` and `baseVersion` instead of rewriting untouched files.
+   - For photos and other raster images, follow [Images](#images) below. Never put base64 image data in tool arguments.
 3. **Validate before committing complex edits:** Run `validate_artifact` to catch syntax, TypeScript, import, JSON, CSV, Vega-Lite, or slide-deck errors without polluting version history.
 4. **Inspect rendered output:** After creating or updating a visual artifact, call `inspect_artifact` (with `includeScreenshot: true` when you can view images).
    - Check `consoleErrors`, `uncaughtExceptions`, `networkErrors`, and `report.layout.blankRender` / horizontal overflow.
    - If issues are found, patch via `update_artifact` and re-inspect. Cap automated self-healing at **3 iterations**; if still failing, report the exact diagnostic to the user.
    - If `inspect_artifact` returns `status: "inspector_unavailable"`, rely on `validate_artifact` and note that headless visual inspection is disabled.
 5. **Publish only when asked:** Never call `publish_artifact` with `visibility: "public"` or `"unlisted"` unless the user explicitly asks to share or publish. Always return the `workbenchUrl` / `previewUrl` (and `shareUrl` if published).
+
+### Images
+
+1. Call `create_artifact` with source that references each image by relative path:
+   - HTML, React, MDX: `<img src="assets/hero.avif">`
+   - Markdown, MDX, slides: `![Hero](assets/hero.avif)`
+   - CSS: `url(...)`
+   - React, MDX: `import hero from "./assets/hero.avif"`
+2. Call `create_artifact_asset_upload_ticket` with the `artifactId` and every path, e.g. `["assets/hero.avif"]`.
+3. Run the returned `curl` command, pointing each `@` path at the local file. All files in the request become one new version.
+
+Rules:
+- PNG, JPEG, GIF, WebP, and AVIF only: up to 10 MiB per file, 25 MiB and 20 files per upload, 50 MiB per version. A server can set lower size limits.
+- SVG is text: put it in `files`.
+- Uploaded images persist across later `content` / `files` updates. Remove them with `deleteFiles`.
+- Until the upload finishes, React/MDX source that imports a missing image does not compile. Pass `assetPaths` to `validate_artifact` to check such source first.
+- With the CLI, use `arti upload <id> <file...>` instead of steps 2 and 3.
 
 ## 5. Design Quality Bar & Responsive Layout
 
@@ -109,7 +134,7 @@ Follow this loop for every non-trivial artifact:
 
 ## 6. Reference Index
 
-- [references/mcp-tools.md](references/mcp-tools.md) — Exact input/output schemas for all 26 MCP tools and resources.
+- [references/mcp-tools.md](references/mcp-tools.md) — Exact input/output schemas for the MCP tools and resources.
 - [references/cli-reference.md](references/cli-reference.md) — `@arti/cli` (`arti`) commands, `--json`, stdin piping, and exit codes.
 - [references/runtime-libs.md](references/runtime-libs.md) — Pinned React 19 / `esm.sh` packages, Tailwind v4 tokens, all 22 `@/components/ui/*` modules, and CSP limits.
 - [assets/starter-react.tsx](assets/starter-react.tsx) — Golden React 19 + Tailwind v4 + shadcn starter template.

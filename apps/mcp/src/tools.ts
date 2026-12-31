@@ -4,6 +4,7 @@ import {
   type Artifact,
   type ArtifactDetailResponse,
   type ArtifactVersion,
+  artifactAssetUploadTicketRequestSchema,
   artifactIdSchema,
   artifactMimeTypeSchema,
   artifactSortFieldSchema,
@@ -36,7 +37,9 @@ import {
   detectLayoutWarnings,
   type FolderTreeNode,
   folderIdSchema,
+  isArtifactAssetMimeType,
   type LayoutWarning,
+  MAX_ARTIFACT_ASSETS_PER_UPLOAD,
   MAX_ATTACHMENT_UPLOAD_TICKET_TTL_SECONDS,
   MAX_BOARD_ATTACHMENT_BYTES,
   MAX_BOARD_ATTACHMENT_FILENAME_LENGTH,
@@ -57,6 +60,14 @@ import {
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { type McpApiClient, McpApiError, type ValidateDiagnostic } from "./api-client.js";
+import {
+  buildAssetNotes,
+  buildAssetUploadCommand,
+  describeUnsupportedAssetPath,
+  formatAssetUploadTicketText,
+  formatByteSize,
+  listAssets,
+} from "./asset-upload.js";
 import type { McpConfig } from "./config.js";
 import { buildMcpAppViewerHtml } from "./ui/viewer-html.js";
 
@@ -645,7 +656,7 @@ export function registerArtiToolsAndResources(
     {
       title: "Create Artifact",
       description:
-        "Create a new versioned artifact (v1) from single-file content or a multi-file VFS map and return workbench and preview URLs.",
+        "Create a new versioned artifact (v1) from single-file content or a multi-file VFS map and return workbench and preview URLs. Images: reference them with relative paths such as assets/hero.avif, then upload them with create_artifact_asset_upload_ticket.",
       inputSchema: {
         title: z.string().min(1).max(200),
         mimeType: artifactMimeTypeSchema,
@@ -756,7 +767,7 @@ export function registerArtiToolsAndResources(
     {
       title: "Update Artifact",
       description:
-        "Update artifact metadata and/or commit a new immutable version via full snapshot (content/files) or VFS patch (upsertFiles/deleteFiles).",
+        "Update artifact metadata and/or commit a new immutable version via full snapshot (content/files) or VFS patch (upsertFiles/deleteFiles). Uploaded images persist across content/files updates; remove them only with deleteFiles.",
       inputSchema: {
         artifactId: z.string().min(1),
         title: z.string().min(1).max(200).optional(),
@@ -949,8 +960,11 @@ export function registerArtiToolsAndResources(
           contents = {};
           const versionRef = resolvedVersion.versionNumber;
           const pathFilter = args.paths !== undefined ? new Set(args.paths) : null;
-          const filesToFetch =
-            pathFilter !== null ? files.filter((file) => pathFilter.has(file.path)) : files;
+          const filesToFetch = files.filter(
+            (file) =>
+              !isArtifactAssetMimeType(file.mimeType) &&
+              (pathFilter === null || pathFilter.has(file.path)),
+          );
           const concurrency = 8;
           const fetchedEntries: Array<{
             readonly path: string;
@@ -1025,6 +1039,21 @@ export function registerArtiToolsAndResources(
           ...(shareUrl !== undefined ? [`Share URL: ${shareUrl}`] : []),
         ];
 
+        const assets = listAssets(files);
+        const assetNotes = buildAssetNotes(assets, args.paths);
+        if (assets.length > 0) {
+          lines.push(
+            "",
+            "Assets (binary, listed only):",
+            ...assets.map(
+              (asset) => `- ${asset.path} (${asset.mimeType}, ${formatByteSize(asset.sizeBytes)})`,
+            ),
+          );
+        }
+        if (assetNotes.length > 0) {
+          lines.push("", ...assetNotes);
+        }
+
         if (contents !== undefined) {
           for (const file of files) {
             const fileContent = contents[file.path];
@@ -1051,6 +1080,7 @@ export function registerArtiToolsAndResources(
             version: resolvedVersion,
             files,
             ...(contents !== undefined ? { contents } : {}),
+            ...(assetNotes.length > 0 ? { notes: assetNotes } : {}),
             workbenchUrl,
             studioUrl: workbenchUrl,
             ...(shareUrl !== undefined ? { shareUrl } : {}),
@@ -1305,6 +1335,11 @@ export function registerArtiToolsAndResources(
         content: z.string().optional(),
         files: z.record(z.string(), z.string()).optional(),
         entrypoint: z.string().min(1).optional(),
+        assetPaths: z
+          .array(vfsPathSchema)
+          .max(500)
+          .optional()
+          .describe("Paths of uploaded images that the source imports or references."),
       },
       annotations: {
         readOnlyHint: true,
@@ -1329,6 +1364,7 @@ export function registerArtiToolsAndResources(
           ...(args.content !== undefined ? { content: args.content } : {}),
           ...(args.files !== undefined ? { files: args.files } : {}),
           ...(args.entrypoint !== undefined ? { entrypoint: args.entrypoint } : {}),
+          ...(args.assetPaths !== undefined ? { assetPaths: args.assetPaths } : {}),
         });
 
         const header = validation.valid
@@ -1487,6 +1523,40 @@ export function registerArtiToolsAndResources(
             ...structuredWithoutScreenshot,
             hasScreenshot,
           },
+        };
+      }),
+  );
+
+  // create_artifact_asset_upload_ticket
+  server.registerTool(
+    "create_artifact_asset_upload_ticket",
+    {
+      title: MCP_TOOL_ANNOTATIONS.create_artifact_asset_upload_ticket.title,
+      description:
+        "Mint a short-lived, single-use URL for uploading raster images (PNG, JPEG, GIF, WebP, AVIF; up to 10 MiB each, 25 MiB and 20 files per upload) into an existing artifact with curl, without passing base64 through the model context. The upload creates one new version. SVG is text: send it in files instead.",
+      inputSchema: {
+        artifactId: artifactIdSchema,
+        ...artifactAssetUploadTicketRequestSchema.shape,
+        // The handler checks the extension: the shared path schema throws on an invalid VFS path.
+        paths: z.array(vfsPathSchema).min(1).max(MAX_ARTIFACT_ASSETS_PER_UPLOAD),
+      },
+      annotations: MCP_TOOL_ANNOTATIONS.create_artifact_asset_upload_ticket,
+    },
+    async (args) =>
+      runTool(async () => {
+        const { artifactId, ...request } = args;
+        const pathErrors = request.paths
+          .map(describeUnsupportedAssetPath)
+          .filter((message) => message !== null);
+        if (pathErrors.length > 0) {
+          return validationErrorResult(pathErrors.join("\n"));
+        }
+
+        const ticket = await apiClient.createArtifactAssetUploadTicket(artifactId, request);
+        const uploadCommand = buildAssetUploadCommand(ticket.uploadUrl, ticket.paths);
+        return {
+          content: [{ type: "text", text: formatAssetUploadTicketText(ticket, uploadCommand) }],
+          structuredContent: { ...ticket, uploadCommand },
         };
       }),
   );

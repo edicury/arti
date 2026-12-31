@@ -41,8 +41,14 @@ export interface AuthMiddlewareDeps {
 const BOARD_ATTACHMENT_TICKET_UPLOAD_PATH_RE =
   /^\/v1\/boards\/[^/]+\/cards\/[^/]+\/attachments\/upload\/?$/;
 
+const ARTIFACT_ASSET_TICKET_UPLOAD_PATH_RE = /^\/v1\/artifacts\/[^/]+\/assets\/upload$/;
+
 function isTicketAuthenticatedUploadPath(path: string, method: string): boolean {
-  return method === "POST" && BOARD_ATTACHMENT_TICKET_UPLOAD_PATH_RE.test(path);
+  return (
+    method === "POST" &&
+    (BOARD_ATTACHMENT_TICKET_UPLOAD_PATH_RE.test(path) ||
+      ARTIFACT_ASSET_TICKET_UPLOAD_PATH_RE.test(path))
+  );
 }
 
 function isPublicAllowlistedPath(path: string, method: string): boolean {

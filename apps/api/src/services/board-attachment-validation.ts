@@ -130,7 +130,7 @@ function normalizeDeclaredMimeType(raw?: string | null): string | null {
   return base;
 }
 
-function sniffAllowedBinaryMimeType(bytes: Uint8Array): BoardCardAttachmentMimeType | null {
+export function sniffAllowedBinaryMimeType(bytes: Uint8Array): BoardCardAttachmentMimeType | null {
   if (matchesBytes(bytes, PNG_MAGIC)) {
     return "image/png";
   }

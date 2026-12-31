@@ -222,8 +222,10 @@ curl -fsS https://preview.arti.example.com/healthz
 | `S3_ACCESS_KEY_ID` | *(unset)* | S3/R2 access key ID. |
 | `S3_SECRET_ACCESS_KEY` | *(unset)* | S3/R2 secret access key. |
 | `S3_FORCE_PATH_STYLE` | `false` | Set `true` for MinIO or path-style S3 endpoints. |
-| `MAX_ARTIFACT_BYTES` | `5242880` | Maximum artifact payload size in bytes (default 5 MiB). |
-| `MAX_FILES_PER_VERSION` | `100` | Maximum number of files permitted in a single artifact version. |
+| `MAX_ARTIFACT_BYTES` | `5242880` | Maximum text payload of an artifact version in bytes (default 5 MiB). Uploaded images have their own limits below. |
+| `MAX_FILES_PER_VERSION` | `100` | Maximum number of files permitted in a single artifact version, uploaded images included. |
+| `MAX_ARTIFACT_ASSET_BYTES` | `10485760` | Largest single uploaded image in bytes. Cannot exceed the default (10 MiB). |
+| `MAX_ARTIFACT_ASSETS_TOTAL_BYTES` | `52428800` | Largest total of uploaded images in one version, in bytes. Cannot exceed the default (50 MiB). |
 
 ### Preview, MCP & Inspector
 

@@ -10,11 +10,16 @@ import {
 } from "node:fs";
 import path from "node:path";
 import {
+  type ArtifactAssetMimeType,
   type ArtifactMimeType,
   type ArtiManifest,
+  artifactAssetMimeTypeForPath,
   artiManifestSchema,
   DEFAULT_ENTRYPOINTS,
   isArtifactMimeType,
+  MAX_ARTIFACT_ASSET_BYTES,
+  MAX_ARTIFACT_ASSET_UPLOAD_BYTES,
+  MAX_ARTIFACT_ASSETS_PER_UPLOAD,
   normalizeVfsPath,
   type Visibility,
   viewportPresetSchema,
@@ -99,6 +104,7 @@ const VALUE_FLAGS = new Set([
   "file",
   "out",
   "dir",
+  "path",
   "id",
   "q",
   "query",
@@ -420,11 +426,15 @@ export default function App() {
 
 const IGNORED_PROJECT_ENTRIES = new Set(["arti.json", "node_modules", ".git", ".DS_Store", "dist"]);
 
-function collectDirectoryFiles(
-  rootDir: string,
-  currentDir: string = rootDir,
-): Record<string, string> {
-  const result: Record<string, string> = {};
+interface ProjectFiles {
+  readonly files: Record<string, string>;
+  /** Raster images, which cannot be sent as text and need `arti upload`. */
+  readonly assetPaths: string[];
+}
+
+function collectDirectoryFiles(rootDir: string, currentDir: string = rootDir): ProjectFiles {
+  const files: Record<string, string> = {};
+  const assetPaths: string[] = [];
   const entries = readdirSync(currentDir, { withFileTypes: true });
 
   for (const entry of entries) {
@@ -433,15 +443,86 @@ function collectDirectoryFiles(
     }
     const fullPath = path.join(currentDir, entry.name);
     if (entry.isDirectory()) {
-      Object.assign(result, collectDirectoryFiles(rootDir, fullPath));
+      const nested = collectDirectoryFiles(rootDir, fullPath);
+      Object.assign(files, nested.files);
+      assetPaths.push(...nested.assetPaths);
     } else if (entry.isFile()) {
       const relPosix = path.relative(rootDir, fullPath).split(path.sep).join("/");
       const normalized = normalizeVfsPath(relPosix);
-      result[normalized] = readFileSync(fullPath, "utf8");
+      if (artifactAssetMimeTypeForPath(normalized) !== null) {
+        assetPaths.push(normalized);
+      } else {
+        files[normalized] = readFileSync(fullPath, "utf8");
+      }
     }
   }
 
-  return result;
+  return { files, assetPaths };
+}
+
+function quoteShellArg(value: string): string {
+  const safe = value.startsWith("-") ? `./${value}` : value;
+  return /^[\w./-]+$/.test(safe) ? safe : `'${safe.replaceAll("'", `'\\''`)}'`;
+}
+
+/** Names the images a text push left out and the commands that upload them to the same paths. */
+function formatSkippedAssetsWarning(
+  artifactId: string,
+  assetPaths: readonly string[],
+  rootDir: string,
+  cwd: string,
+): string {
+  const byDirectory = new Map<string, string[]>();
+  for (const assetPath of assetPaths) {
+    const directory = path.posix.dirname(assetPath);
+    byDirectory.set(directory, [...(byDirectory.get(directory) ?? []), assetPath]);
+  }
+
+  const lines = [
+    `Warning: skipped ${assetPaths.length} image(s), which cannot be sent as text. Upload new or changed images with:`,
+  ];
+  for (const [directory, paths] of byDirectory) {
+    for (let i = 0; i < paths.length; i += MAX_ARTIFACT_ASSETS_PER_UPLOAD) {
+      const localPaths = paths
+        .slice(i, i + MAX_ARTIFACT_ASSETS_PER_UPLOAD)
+        .map((assetPath) => quoteShellArg(path.relative(cwd, path.join(rootDir, assetPath))));
+      lines.push(
+        `  arti upload ${artifactId} ${localPaths.join(" ")} --dir ${quoteShellArg(directory)}`,
+      );
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function parseAssetPath(rawPath: string): {
+  readonly assetPath: string;
+  readonly mimeType: ArtifactAssetMimeType;
+} {
+  const fail = (reason: string): never => {
+    throw new CliError(`Cannot upload to "${rawPath}": ${reason}`, {
+      exitCode: EXIT_VALIDATION_ERROR,
+      code: "INVALID_ASSET_PATH",
+    });
+  };
+  let assetPath: string;
+  try {
+    assetPath = normalizeVfsPath(rawPath);
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : String(error));
+  }
+  const mimeType =
+    artifactAssetMimeTypeForPath(assetPath) ??
+    fail("only .png, .jpg, .jpeg, .gif, .webp, and .avif images can be uploaded");
+  return { assetPath, mimeType };
+}
+
+function assertTextSource(filePath: string): void {
+  if (artifactAssetMimeTypeForPath(filePath) !== null) {
+    throw new CliError(
+      `"${filePath}" is an image and cannot be sent as text. Use "arti upload <id> <file>" on an existing artifact.`,
+      { exitCode: EXIT_VALIDATION_ERROR, code: "BINARY_FILE" },
+    );
+  }
 }
 
 function loadManifest(dir: string): {
@@ -581,6 +662,7 @@ function buildHelpText(): string {
     "  config [show|set|path]     Inspect or update stored CLI configuration",
     "  create [file|-]            Create a new artifact from file, arti.json, or --stdin",
     "  push [id] [file]           Push a new immutable version",
+    "  upload <id> <file...>      Upload images (--dir assets, or --path for one file)",
     "  pull <id> [dir]            Download an artifact version and arti.json locally",
     "  list                       List workspace artifacts",
     "  get <id>                   Fetch artifact metadata or raw entrypoint content",
@@ -903,6 +985,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
         let content: string | undefined;
         let files: Record<string, string> | undefined;
         let visibility: Visibility | undefined = visibilityFlag;
+        let skippedAssets: { readonly rootDir: string; readonly paths: string[] } | undefined;
         let tags: string[] | undefined = tagFlags.length > 0 ? [...tagFlags] : undefined;
         let manifestToUpdate:
           | { readonly path: string; readonly manifest: ArtiManifest }
@@ -921,9 +1004,11 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
           content = await readStdin(io);
         } else if (dirFlag !== undefined) {
           const resolvedDir = path.resolve(cwd, dirFlag);
-          files = collectDirectoryFiles(resolvedDir);
+          const collected = collectDirectoryFiles(resolvedDir);
+          files = collected.files;
+          skippedAssets = { rootDir: resolvedDir, paths: collected.assetPaths };
           if (Object.keys(files).length === 0) {
-            throw new CliError(`Directory "${resolvedDir}" contains no files`, {
+            throw new CliError(`Directory "${resolvedDir}" contains no text files`, {
               exitCode: EXIT_VALIDATION_ERROR,
               code: "EMPTY_DIRECTORY",
             });
@@ -953,8 +1038,11 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
             entrypoint = entrypointFlag ?? loaded.manifest.entrypoint;
             visibility = visibility ?? loaded.manifest.visibility;
             tags = tags ?? loaded.manifest.tags;
-            files = collectDirectoryFiles(manifestDir);
+            const collected = collectDirectoryFiles(manifestDir);
+            files = collected.files;
+            skippedAssets = { rootDir: manifestDir, paths: collected.assetPaths };
           } else {
+            assertTextSource(resolvedFile);
             content = readFileSync(resolvedFile, "utf8");
             mimeType =
               typeFlag !== undefined
@@ -972,7 +1060,9 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
           entrypoint = entrypointFlag ?? loaded.manifest.entrypoint;
           visibility = visibility ?? loaded.manifest.visibility;
           tags = tags ?? loaded.manifest.tags;
-          files = collectDirectoryFiles(cwd);
+          const collected = collectDirectoryFiles(cwd);
+          files = collected.files;
+          skippedAssets = { rootDir: cwd, paths: collected.assetPaths };
         }
 
         const created = await client.createArtifact({
@@ -990,6 +1080,16 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
             ...manifestToUpdate.manifest,
             artifactId: created.artifact.id,
           });
+        }
+        if (skippedAssets !== undefined && skippedAssets.paths.length > 0) {
+          writeStderr(
+            formatSkippedAssetsWarning(
+              created.artifact.id,
+              skippedAssets.paths,
+              skippedAssets.rootDir,
+              cwd,
+            ),
+          );
         }
 
         if (jsonMode) {
@@ -1023,6 +1123,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
         const filePath = fileFlag ?? args[1];
         let entrypoint: string | undefined = getFlag(parsed, "entrypoint", "entry");
         let files: Record<string, string> | undefined;
+        let assetPaths: readonly string[] = [];
         let content: string | undefined;
 
         if (artifactId === undefined) {
@@ -1038,7 +1139,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
           }
           artifactId = loaded.manifest.artifactId;
           entrypoint = entrypoint ?? loaded.manifest.entrypoint;
-          files = collectDirectoryFiles(cwd);
+          ({ files, assetPaths } = collectDirectoryFiles(cwd));
         } else if (filePath !== undefined) {
           const resolved = path.resolve(cwd, filePath);
           if (!existsSync(resolved)) {
@@ -1047,12 +1148,13 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
               code: "FILE_NOT_FOUND",
             });
           }
+          assertTextSource(resolved);
           content = readFileSync(resolved, "utf8");
           entrypoint = entrypoint ?? path.basename(resolved);
         } else if (existsSync(path.join(cwd, "arti.json"))) {
           const loaded = loadManifest(cwd);
           entrypoint = entrypoint ?? loaded.manifest.entrypoint;
-          files = collectDirectoryFiles(cwd);
+          ({ files, assetPaths } = collectDirectoryFiles(cwd));
         } else {
           throw new CliError("Provide a file path or run inside a directory with arti.json", {
             exitCode: EXIT_VALIDATION_ERROR,
@@ -1070,6 +1172,9 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
           },
           baseVersion !== undefined ? { ifMatch: baseVersion } : undefined,
         );
+        if (assetPaths.length > 0) {
+          writeStderr(formatSkippedAssetsWarning(artifactId, assetPaths, cwd, cwd));
+        }
 
         if (jsonMode) {
           emitJson({ ok: true, data: versionDetail });
@@ -1079,6 +1184,89 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
           writeStdout(
             `Pushed ${artifactId} v${versionDetail.version.versionNumber} (${versionDetail.files.length} file(s))\n`,
           );
+        }
+        return EXIT_OK;
+      }
+
+      case "upload": {
+        const [artifactId, ...fileArgs] = args;
+        const pathFlag = getFlag(parsed, "path");
+        const dirFlag = getFlag(parsed, "dir");
+        const changeSummary = getFlag(parsed, "message", "change-summary");
+        if (
+          artifactId === undefined ||
+          fileArgs.length === 0 ||
+          (pathFlag !== undefined && (fileArgs.length > 1 || dirFlag !== undefined))
+        ) {
+          throw new CliError(
+            "Usage: arti upload <id> <file...> [--dir assets] [--message <m>], or arti upload <id> <file> --path <vfsPath>",
+            { exitCode: EXIT_VALIDATION_ERROR, code: "INVALID_ARGUMENTS" },
+          );
+        }
+        if (fileArgs.length > MAX_ARTIFACT_ASSETS_PER_UPLOAD) {
+          throw new CliError(
+            `Too many files: ${fileArgs.length}. The limit is ${MAX_ARTIFACT_ASSETS_PER_UPLOAD} per upload.`,
+            { exitCode: EXIT_VALIDATION_ERROR, code: "TOO_MANY_FILES" },
+          );
+        }
+
+        const seenPaths = new Set<string>();
+        let totalBytes = 0;
+        const sources = fileArgs.map((fileArg) => {
+          const resolved = path.resolve(cwd, fileArg);
+          const stats = statSync(resolved, { throwIfNoEntry: false });
+          if (stats === undefined || !stats.isFile()) {
+            throw new CliError(`File not found: "${resolved}"`, {
+              exitCode: EXIT_VALIDATION_ERROR,
+              code: "FILE_NOT_FOUND",
+            });
+          }
+
+          const rawPath = pathFlag ?? path.posix.join(dirFlag ?? "assets", path.basename(resolved));
+          const { assetPath, mimeType } = parseAssetPath(rawPath);
+          if (seenPaths.has(assetPath.toLowerCase())) {
+            throw new CliError(`More than one file would be uploaded to "${assetPath}"`, {
+              exitCode: EXIT_VALIDATION_ERROR,
+              code: "DUPLICATE_ASSET_PATH",
+            });
+          }
+          seenPaths.add(assetPath.toLowerCase());
+
+          totalBytes += stats.size;
+          if (
+            stats.size > MAX_ARTIFACT_ASSET_BYTES ||
+            totalBytes > MAX_ARTIFACT_ASSET_UPLOAD_BYTES
+          ) {
+            throw new CliError(
+              `"${fileArg}" exceeds the upload limit (10 MiB per file, 25 MiB per upload)`,
+              { exitCode: EXIT_VALIDATION_ERROR, code: "PAYLOAD_TOO_LARGE" },
+            );
+          }
+          return { resolved, path: assetPath, mimeType };
+        });
+
+        const client = createClient();
+        const uploaded = await client.uploadAssets(
+          artifactId,
+          sources.map((source) => ({
+            path: source.path,
+            mimeType: source.mimeType,
+            bytes: new Uint8Array(readFileSync(source.resolved)),
+          })),
+          { changeSummary },
+        );
+
+        if (jsonMode) {
+          emitJson({ ok: true, data: uploaded });
+        } else if (quiet) {
+          writeStdout(`${uploaded.version.versionNumber}\n`);
+        } else {
+          writeStdout(
+            `Uploaded ${uploaded.assets.length} image(s) to ${artifactId} v${uploaded.version.versionNumber}\n`,
+          );
+          for (const asset of uploaded.assets) {
+            writeStdout(`  ${asset.path} (${asset.mimeType}, ${asset.sizeBytes} bytes)\n`);
+          }
         }
         return EXIT_OK;
       }
@@ -1345,6 +1533,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
         let entrypoint: string | undefined;
         let content: string | undefined;
         let files: Record<string, string> | undefined;
+        let assetPaths: string[] = [];
 
         if (useStdin) {
           if (typeFlag === undefined) {
@@ -1369,8 +1558,9 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
             mimeType =
               typeFlag !== undefined ? resolveMimeTypeInput(typeFlag) : loaded.manifest.mimeType;
             entrypoint = entrypointFlag ?? loaded.manifest.entrypoint;
-            files = collectDirectoryFiles(resolved);
+            ({ files, assetPaths } = collectDirectoryFiles(resolved));
           } else {
+            assertTextSource(resolved);
             content = readFileSync(resolved, "utf8");
             mimeType =
               typeFlag !== undefined
@@ -1383,13 +1573,14 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
           mimeType =
             typeFlag !== undefined ? resolveMimeTypeInput(typeFlag) : loaded.manifest.mimeType;
           entrypoint = entrypointFlag ?? loaded.manifest.entrypoint;
-          files = collectDirectoryFiles(cwd);
+          ({ files, assetPaths } = collectDirectoryFiles(cwd));
         }
 
         const result = await client.validateArtifact({
           mimeType,
           ...(entrypoint !== undefined ? { entrypoint } : {}),
           ...(files !== undefined ? { files } : { content: content ?? "" }),
+          ...(assetPaths.length > 0 ? { assetPaths } : {}),
         });
 
         if (jsonMode) {
@@ -1495,8 +1686,11 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
           changeSummary: "arti dev session",
         });
 
-        const initialFiles = collectDirectoryFiles(cwd);
-        for (const [vfsPath, fileContent] of Object.entries(initialFiles)) {
+        const initial = collectDirectoryFiles(cwd);
+        if (initial.assetPaths.length > 0) {
+          writeStderr(formatSkippedAssetsWarning(artifactId, initial.assetPaths, cwd, cwd));
+        }
+        for (const [vfsPath, fileContent] of Object.entries(initial.files)) {
           await client.pushStreamChunk(artifactId, session.id, {
             path: vfsPath,
             mode: "replace",
@@ -1529,6 +1723,10 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
                 continue;
               }
               const vfsPath = normalizeVfsPath(rel.split(path.sep).join("/"));
+              if (artifactAssetMimeTypeForPath(vfsPath) !== null) {
+                writeStderr(formatSkippedAssetsWarning(artifactId, [vfsPath], cwd, cwd));
+                continue;
+              }
               const fileContent = readFileSync(fullPath, "utf8");
               await client.pushStreamChunk(artifactId, session.id, {
                 path: vfsPath,

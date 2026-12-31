@@ -237,11 +237,20 @@ export function sanitizeSvg(rawSvg: string): string {
 }
 
 /**
+ * Escapes forbidden tags that stripForbiddenElements could not match: an unbalanced quote or a
+ * missing ">" defeats its patterns, and deep nesting outlasts its pass limit, but a browser still
+ * parses the tag.
+ */
+function escapeLeftoverForbiddenTags(input: string, tags: readonly string[]): string {
+  return input.replace(new RegExp(`<(?=\\/?(?:${tags.join("|")})(?:[\\s/>]|$))`, "gi"), "&lt;");
+}
+
+/**
  * Sanitizes an HTML fragment (such as Markdown compiler output) by removing
  * executable/embedded tags, event handler attributes, and dangerous URL schemes.
  */
 export function sanitizeHtmlFragment(rawHtml: string): string {
   let cleaned = stripForbiddenElements(rawHtml, HTML_FORBIDDEN_PAIRED_TAGS);
   cleaned = sanitizeTagAttributes(cleaned, false);
-  return cleaned;
+  return escapeLeftoverForbiddenTags(cleaned, HTML_FORBIDDEN_PAIRED_TAGS);
 }

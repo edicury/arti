@@ -6,6 +6,7 @@ import {
   compileArtifact,
   SHADCN_THEME_CSS,
 } from "@arti/compiler";
+import { buildAssetBaseTags, hasAssets } from "./asset-base.js";
 import { buildBridgeScript } from "./bridge-script.js";
 import { escapeHtml } from "./sanitize.js";
 
@@ -24,6 +25,8 @@ export interface RenderReactInput {
   readonly nonce: string;
   readonly targetOrigin: string;
   readonly allowedOrigins?: readonly string[] | undefined;
+  readonly assetBaseUrl?: string | undefined;
+  readonly assetPaths?: readonly string[] | undefined;
   readonly initialTheme?: "light" | "dark" | undefined;
   readonly cdnBaseUrl?: string | undefined;
   readonly cache?: CompileCacheOption | undefined;
@@ -32,6 +35,7 @@ export interface RenderReactInput {
 export interface RenderReactOutput {
   readonly html: string;
   readonly compileOk: boolean;
+  readonly hasAssetBase: boolean;
   readonly result: CompileResult;
 }
 
@@ -464,6 +468,7 @@ function renderSuccessHtml(
     allowedOrigins: input.allowedOrigins,
     artifactId: input.artifactId,
     versionNumber: input.versionNumber,
+    stripAssetBaseOnExport: hasAssets(input),
   });
 
   const importMapJson = serializeForInlineScript({ imports: result.importMap });
@@ -478,7 +483,7 @@ function renderSuccessHtml(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${escapedTitle}</title>
+  <title>${escapedTitle}</title>${buildAssetBaseTags(input)}
   <style data-arti-theme-css>${escapeStyleContent(SHADCN_THEME_CSS)}</style>
   <style data-arti-runtime-css>${RUNTIME_ERROR_STYLES}</style>${artifactCssBlock}
   <script nonce="${escapedNonce}" src="${TAILWIND_BROWSER_RUNTIME_URL}"></script>
@@ -514,6 +519,7 @@ export async function renderReactArtifact(input: RenderReactInput): Promise<Rend
     entrypoint: input.entrypoint,
     mimeType: input.mimeType,
     treeHash,
+    assetPaths: input.assetPaths,
     ...(input.cdnBaseUrl !== undefined ? { cdnBaseUrl: input.cdnBaseUrl } : {}),
   };
 
@@ -526,6 +532,7 @@ export async function renderReactArtifact(input: RenderReactInput): Promise<Rend
     return {
       html: renderDiagnosticOverlayHtml(input, result.diagnostics),
       compileOk: false,
+      hasAssetBase: false,
       result,
     };
   }
@@ -533,6 +540,7 @@ export async function renderReactArtifact(input: RenderReactInput): Promise<Rend
   return {
     html: renderSuccessHtml(input, result),
     compileOk: true,
+    hasAssetBase: hasAssets(input),
     result,
   };
 }

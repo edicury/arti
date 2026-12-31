@@ -1,5 +1,6 @@
 import { parseSlidesDeck } from "@arti/shared";
 import { Marked } from "marked";
+import { buildAssetBaseTags, hasAssets } from "./asset-base.js";
 import { buildBridgeScript } from "./bridge-script.js";
 import { escapeHtml, sanitizeHtmlFragment } from "./sanitize.js";
 
@@ -12,6 +13,8 @@ export interface RenderSlidesInput {
   readonly nonce: string;
   readonly targetOrigin: string;
   readonly allowedOrigins?: readonly string[] | undefined;
+  readonly assetBaseUrl?: string | undefined;
+  readonly assetPaths?: readonly string[] | undefined;
   readonly initialTheme?: "light" | "dark" | undefined;
 }
 
@@ -42,6 +45,7 @@ export function renderSlidesArtifact(input: RenderSlidesInput): string {
     allowedOrigins: input.allowedOrigins,
     artifactId: input.artifactId,
     versionNumber: input.versionNumber,
+    stripAssetBaseOnExport: hasAssets(input),
   });
 
   const theme = input.initialTheme ?? deck.frontmatter.theme ?? "light";
@@ -92,7 +96,7 @@ export function renderSlidesArtifact(input: RenderSlidesInput): string {
 <html lang="en" data-theme="${theme}">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />${buildAssetBaseTags(input)}
   <title>${escapeHtml(deckTitle)}</title>
   <style>
   :root, :root[data-theme="light"] {

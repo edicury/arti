@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,6 +14,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_API_URL, DEFAULT_WEB_URL, parseCliArgs } from "./args.js";
+import { buildAssetUploadCommand, describeUnsupportedAssetPath } from "./asset-upload.js";
 import { type FetchFn, StdioApiClient, type StdioApiError } from "./client.js";
 import { createStdioMcpServer, MCP_TOOL_NAMES, RUNTIME_CAPABILITIES_URI } from "./server.js";
 import { buildStdioMcpAppViewerHtml } from "./viewer.js";
@@ -525,8 +526,18 @@ describe("createStdioMcpServer folder tools & artifact folderId", () => {
               createdAt: now,
             },
             files: [
-              { path: "App.tsx", blobSha256: "c".repeat(64), sizeBytes: 60 },
-              { path: "spec/01-overview.md", blobSha256: "d".repeat(64), sizeBytes: 60 },
+              {
+                path: "App.tsx",
+                blobSha256: "c".repeat(64),
+                sizeBytes: 60,
+                mimeType: "text/typescript",
+              },
+              {
+                path: "spec/01-overview.md",
+                blobSha256: "d".repeat(64),
+                sizeBytes: 60,
+                mimeType: "text/markdown",
+              },
             ],
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
@@ -602,7 +613,7 @@ function resolveBinCommand(): { readonly command: string; readonly args: readonl
 }
 
 describe("stdio child-process JSON-RPC round-trip", () => {
-  it("emits strictly valid JSON-RPC frames on stdout and exposes all 32 tools plus app-only mint_preview_token", async () => {
+  it("emits strictly valid JSON-RPC frames on stdout and exposes every shared tool plus app-only mint_preview_token", async () => {
     const { command, args } = resolveBinCommand();
     const child = spawn(command, [...args], {
       cwd: PACKAGE_DIR,
@@ -1371,7 +1382,9 @@ describe("authenticated MCP inline preview & preview token minting", () => {
     createdAt: now,
   });
 
-  const sampleFiles = [{ path: "App.tsx", blobSha256: "b".repeat(64), sizeBytes: 42 }];
+  const sampleFiles = [
+    { path: "App.tsx", blobSha256: "b".repeat(64), sizeBytes: 42, mimeType: "text/typescript" },
+  ];
 
   it("StdioApiClient.mintPreviewToken calls POST /v1/artifacts/:id/preview-token", async () => {
     const calls: Array<{ method: string; url: string; body: unknown }> = [];
@@ -3449,5 +3462,202 @@ describe("createStdioMcpServer board workflow parity", () => {
       await client.close();
       await server.close();
     }
+  });
+});
+
+/** Runs the command in a real shell with a stub curl and returns the arguments curl received. */
+function parseCurlArgs(command: string): string[] {
+  const output = execFileSync("/bin/sh", ["-c", `curl() { printf '%s\\0' "$@"; }\n${command}`], {
+    encoding: "utf8",
+  });
+  return output.split("\0").slice(0, -1);
+}
+
+describe("buildAssetUploadCommand", () => {
+  const url = "http://localhost:4000/v1/artifacts/art_1/assets/upload?ticket=a.b.c";
+
+  it("builds one -F per path", () => {
+    expect(buildAssetUploadCommand(url, ["assets/hero.avif", "assets/logo.png"])).toBe(
+      `curl -sSf -X POST '${url}' -F 'assets/hero.avif=@./hero.avif' -F 'assets/logo.png=@./logo.png'`,
+    );
+  });
+
+  it("keeps shell and curl metacharacters literal", () => {
+    const command = buildAssetUploadCommand(url, [
+      "assets/my hero.png",
+      "assets/it's $(touch pwned) `id`.png",
+      "assets/a;type-x,b.png",
+      'assets/say "hi".png',
+    ]);
+    expect(parseCurlArgs(command)).toEqual([
+      "-sSf",
+      "-X",
+      "POST",
+      url,
+      "-F",
+      "assets/my hero.png=@./my hero.png",
+      "-F",
+      "assets/it's $(touch pwned) `id`.png=@./it's $(touch pwned) `id`.png",
+      "-F",
+      'assets/a;type-x,b.png=@"./a;type-x,b.png"',
+      "-F",
+      'assets/say "hi".png=@"./say \\"hi\\".png"',
+    ]);
+  });
+
+  it("uses full local paths when basenames collide", () => {
+    expect(parseCurlArgs(buildAssetUploadCommand(url, ["a/x.png", "b/x.png"]))).toEqual(
+      expect.arrayContaining(["a/x.png=@./a/x.png", "b/x.png=@./b/x.png"]),
+    );
+  });
+
+  it("reports paths that curl cannot send as a field name", () => {
+    expect(describeUnsupportedAssetPath("assets/a=b.png")).toContain("rename");
+    expect(describeUnsupportedAssetPath("assets/a%22b.png")).toContain("rename");
+    expect(describeUnsupportedAssetPath("assets/a;b, c.png")).toBeNull();
+  });
+});
+
+describe("artifact image assets (stdio)", () => {
+  const artifactId = "art_01HZX8K3J5M7N9P2Q4R6S8T0VW";
+  const now = "2026-01-15T12:00:00.000Z";
+  const uploadUrl = `http://localhost:4000/v1/artifacts/${artifactId}/assets/upload?ticket=a.b.c`;
+  const hero = { path: "assets/hero.avif", sizeBytes: 2048, mimeType: "image/avif" };
+
+  async function withClient(
+    run: (
+      callTool: (
+        name: string,
+        args: Record<string, unknown>,
+      ) => Promise<{ isError: boolean; text: string; structured: Record<string, unknown> }>,
+      requests: Array<{ path: string; body: unknown }>,
+    ) => Promise<void>,
+  ): Promise<void> {
+    const requests: Array<{ path: string; body: unknown }> = [];
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+    const fetchFn: FetchFn = async (input, init) => {
+      const { pathname } = new URL(String(input));
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      requests.push({ path: pathname, body });
+      if (pathname.endsWith("/assets/upload-ticket")) {
+        return json(
+          {
+            ticket: "a.b.c",
+            uploadUrl,
+            expiresAt: now,
+            artifactId,
+            paths: body.paths,
+            maxBytes: 25 * 1024 * 1024,
+            maxAssetBytes: 10 * 1024 * 1024,
+            allowedMimeTypes: ["image/png", "image/avif"],
+          },
+          201,
+        );
+      }
+      if (pathname === `/v1/artifacts/${artifactId}`) {
+        return json({
+          artifact: { id: artifactId, title: "App", visibility: "private", slug: null },
+          latestVersion: { id: "ver_1", versionNumber: 1 },
+          files: [{ path: "App.tsx", sizeBytes: 6, mimeType: "text/typescript" }, hero],
+        });
+      }
+      if (pathname.endsWith("/files/App.tsx")) return new Response("source");
+      if (pathname === "/v1/artifacts/validate") {
+        return json({ ok: true, durationMs: 1, diagnostics: [] });
+      }
+      return json({ error: { code: "NOT_FOUND", message: pathname } }, 404);
+    };
+
+    const server = createStdioMcpServer({
+      apiUrl: "http://localhost:4000",
+      webUrl: "http://localhost:5173",
+      fetchFn,
+    });
+    const client = new Client({ name: "test-client", version: "0.0.1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      await run(async (name, args) => {
+        const result = await client.callTool({ name, arguments: args });
+        const content = result.content as Array<{ text?: string }>;
+        return {
+          isError: result.isError === true,
+          text: content[0]?.text ?? "",
+          structured: (result.structuredContent ?? {}) as Record<string, unknown>,
+        };
+      }, requests);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }
+
+  it("mints an upload ticket and returns a ready-to-run curl command", async () => {
+    await withClient(async (callTool, requests) => {
+      const result = await callTool("create_artifact_asset_upload_ticket", {
+        artifactId,
+        paths: ["assets/hero.avif"],
+        maxBytes: 4096,
+      });
+      const command = `curl -sSf -X POST '${uploadUrl}' -F 'assets/hero.avif=@./hero.avif'`;
+      expect(result.isError).toBe(false);
+      expect(result.text).toContain(command);
+      expect(result.text).toContain(`Expires at: ${now} (single-use)`);
+      expect(result.text).toContain("Do NOT read the images or pass base64");
+      expect(result.structured).toMatchObject({ uploadUrl, uploadCommand: command });
+      expect(requests).toEqual([
+        {
+          path: `/v1/artifacts/${artifactId}/assets/upload-ticket`,
+          body: { paths: ["assets/hero.avif"], maxBytes: 4096 },
+        },
+      ]);
+    });
+  });
+
+  it("rejects invalid paths, paths curl cannot send, and SVG, without minting a ticket", async () => {
+    await withClient(async (callTool, requests) => {
+      for (const path of ["assets/a=b.png", "assets/logo.svg", "../up.png"]) {
+        const result = await callTool("create_artifact_asset_upload_ticket", {
+          artifactId,
+          paths: [path],
+        });
+        expect(result.isError).toBe(true);
+      }
+      expect(requests).toEqual([]);
+    });
+  });
+
+  it("lists assets in get_artifact without downloading them as text", async () => {
+    await withClient(async (callTool, requests) => {
+      const all = await callTool("get_artifact", { artifactId });
+      expect(all.structured.contents).toEqual({ "App.tsx": "source" });
+      expect(all.structured.files).toHaveLength(2);
+      expect(all.structured.assets).toEqual([hero]);
+      expect(all.structured.notes).toBeUndefined();
+
+      const requested = await callTool("get_artifact", {
+        artifactId,
+        paths: ["assets/hero.avif"],
+      });
+      expect(requested.structured.contents).toEqual({});
+      expect(requested.text).toContain("is a binary asset (image/avif, 2 KiB)");
+      expect(requests.some((r) => r.path.includes("/files/assets"))).toBe(false);
+    });
+  });
+
+  it("passes assetPaths to validation", async () => {
+    await withClient(async (callTool, requests) => {
+      const input = {
+        mimeType: "application/vnd.arti.react",
+        content: 'import hero from "./assets/hero.avif";',
+        assetPaths: ["assets/hero.avif"],
+      };
+      await callTool("validate_artifact", input);
+      expect(requests).toEqual([{ path: "/v1/artifacts/validate", body: input }]);
+    });
   });
 });

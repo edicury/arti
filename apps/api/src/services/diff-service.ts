@@ -1,5 +1,5 @@
 import type { ArtiDb } from "@arti/db";
-import type { ArtifactFile } from "@arti/shared";
+import { type ArtifactFile, isArtifactAssetMimeType } from "@arti/shared";
 import type { StorageAdapter } from "@arti/storage";
 import { createTwoFilesPatch } from "diff";
 import type { VersionRef, VersionService } from "./version-service.js";
@@ -35,6 +35,23 @@ export interface VersionDiffResult {
 }
 
 const textDecoder = new TextDecoder("utf-8", { fatal: false });
+
+/** Git-style patch when either side is a binary asset, or null when both sides are text. */
+function binaryPatch(
+  path: string,
+  fromFile: ArtifactFile | undefined,
+  toFile: ArtifactFile | undefined,
+): string | null {
+  const isBinary = [fromFile, toFile].some(
+    (file) => file !== undefined && isArtifactAssetMimeType(file.mimeType),
+  );
+  if (!isBinary) {
+    return null;
+  }
+  const from = fromFile !== undefined ? `a/${path}` : "/dev/null";
+  const to = toFile !== undefined ? `b/${path}` : "/dev/null";
+  return `Binary files ${from} and ${to} differ\n`;
+}
 
 export class DiffService {
   readonly db: ArtiDb;
@@ -84,6 +101,21 @@ export class DiffService {
     for (const filePath of allPaths) {
       const fromFile = fromMap.get(filePath);
       const toFile = toMap.get(filePath);
+
+      const binary = binaryPatch(filePath, fromFile, toFile);
+      if (binary !== null) {
+        if (fromFile?.blobSha256 !== toFile?.blobSha256) {
+          files.push({
+            path: filePath,
+            status:
+              fromFile === undefined ? "added" : toFile === undefined ? "removed" : "modified",
+            oldSha256: fromFile?.blobSha256 ?? null,
+            newSha256: toFile?.blobSha256 ?? null,
+            patch: binary,
+          });
+        }
+        continue;
+      }
 
       if (fromFile !== undefined && toFile !== undefined) {
         if (fromFile.blobSha256 === toFile.blobSha256) {

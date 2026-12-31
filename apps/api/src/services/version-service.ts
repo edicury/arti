@@ -9,12 +9,14 @@ import {
 } from "@arti/db";
 import {
   type Artifact,
+  type ArtifactAssetMimeType,
   type ArtifactFile,
   type ArtifactVersion,
   computeVersionTreeHash,
   createArtifactId,
   createAuditEventId,
   createVersionId,
+  isArtifactAssetMimeType,
   type Visibility,
 } from "@arti/shared";
 import type { StorageAdapter } from "@arti/storage";
@@ -86,11 +88,21 @@ export interface CreateVersionInput {
   readonly changeSummary?: string | null | undefined;
 }
 
+export interface AssetUpsert {
+  readonly bytes: Uint8Array;
+  readonly mimeType: ArtifactAssetMimeType;
+}
+
 export interface CreateVersionParams {
   readonly workspaceId: string;
   readonly actorId: string | null;
   readonly artifactId: string;
   readonly input: CreateVersionInput;
+  /**
+   * Binary files to add or replace, keyed by normalized path. Only for trusted internal callers
+   * that have already validated the bytes, so it is kept out of `input`, which holds request JSON.
+   */
+  readonly assetUpserts?: ReadonlyMap<string, AssetUpsert> | undefined;
   readonly ifMatchVersion?: number | undefined;
 }
 
@@ -309,8 +321,28 @@ export class VersionService {
     };
   }
 
+  private async loadVersionTree(versionId: string | null): Promise<Map<string, TreeFileSpec>> {
+    const tree = new Map<string, TreeFileSpec>();
+    if (versionId === null) {
+      return tree;
+    }
+    const rows = await this.db
+      .select()
+      .from(artifactFiles)
+      .where(eq(artifactFiles.versionId, versionId));
+    for (const row of rows) {
+      tree.set(row.path, {
+        path: row.path,
+        blobSha256: row.blobSha256.trim(),
+        sizeBytes: row.sizeBytes,
+        mimeType: row.mimeType,
+      });
+    }
+    return tree;
+  }
+
   async createVersion(params: CreateVersionParams): Promise<VersionWithFiles> {
-    const { workspaceId, actorId, artifactId, input, ifMatchVersion } = params;
+    const { workspaceId, actorId, artifactId, input, assetUpserts, ifMatchVersion } = params;
     const artifact = await this.getActiveArtifactRow(workspaceId, artifactId);
 
     if (
@@ -336,7 +368,10 @@ export class VersionService {
     }
 
     const isSnapshot = input.content !== undefined || input.files !== undefined;
-    const isPatch = input.upsertFiles !== undefined || input.deleteFiles !== undefined;
+    const isPatch =
+      input.upsertFiles !== undefined ||
+      input.deleteFiles !== undefined ||
+      assetUpserts !== undefined;
 
     if (isSnapshot && isPatch) {
       throw validationError(
@@ -354,7 +389,7 @@ export class VersionService {
 
     const encoder = new TextEncoder();
     const newFilesToWrite: Array<{ path: string; bytes: Uint8Array; mimeType: string }> = [];
-    const preservedFiles = new Map<string, TreeFileSpec>();
+    const preservedFiles = await this.loadVersionTree(artifact.latestVersionId);
 
     if (isSnapshot) {
       let normalizedFiles: Record<string, string>;
@@ -364,7 +399,26 @@ export class VersionService {
         normalizedFiles = validateFileMapOrThrow(input.files ?? {});
       }
 
+      // Snapshots are text-only, so uploaded assets they cannot mention are carried over.
+      const carriedByLower = new Map<string, string>();
+      for (const [existingPath, file] of preservedFiles) {
+        if (
+          isArtifactAssetMimeType(file.mimeType) &&
+          !Object.hasOwn(normalizedFiles, existingPath)
+        ) {
+          carriedByLower.set(existingPath.toLowerCase(), existingPath);
+        } else {
+          preservedFiles.delete(existingPath);
+        }
+      }
+
       for (const [filePath, content] of Object.entries(normalizedFiles)) {
+        const carriedPath = carriedByLower.get(filePath.toLowerCase());
+        if (carriedPath !== undefined) {
+          throw validationError(
+            `VFS path collision: "${filePath}" conflicts with uploaded asset "${carriedPath}"`,
+          );
+        }
         newFilesToWrite.push({
           path: filePath,
           bytes: encoder.encode(content),
@@ -373,22 +427,6 @@ export class VersionService {
       }
     } else {
       // Patch mode: start from current latest version files.
-      if (artifact.latestVersionId !== null) {
-        const existingRows = await this.db
-          .select()
-          .from(artifactFiles)
-          .where(eq(artifactFiles.versionId, artifact.latestVersionId));
-
-        for (const row of existingRows) {
-          preservedFiles.set(row.path, {
-            path: row.path,
-            blobSha256: row.blobSha256.trim(),
-            sizeBytes: row.sizeBytes,
-            mimeType: row.mimeType,
-          });
-        }
-      }
-
       if (input.deleteFiles !== undefined) {
         for (const rawDeletePath of input.deleteFiles) {
           const normalized = normalizePathOrThrow(rawDeletePath);
@@ -421,10 +459,54 @@ export class VersionService {
           });
         }
       }
+
+      if (assetUpserts !== undefined) {
+        const existingByLower = new Map(
+          Array.from(preservedFiles.values(), (file) => [file.path.toLowerCase(), file] as const),
+        );
+        for (const [assetPath, asset] of assetUpserts) {
+          const lower = assetPath.toLowerCase();
+          if (lower === artifact.entrypoint.toLowerCase()) {
+            throw validationError(
+              `Asset path "${assetPath}" conflicts with the artifact entrypoint`,
+            );
+          }
+          const existing = existingByLower.get(lower);
+          if (
+            existing !== undefined &&
+            (existing.path !== assetPath || !isArtifactAssetMimeType(existing.mimeType))
+          ) {
+            throw validationError(
+              `VFS path collision: "${assetPath}" conflicts with existing "${existing.path}"`,
+            );
+          }
+          preservedFiles.delete(assetPath);
+          newFilesToWrite.push({ path: assetPath, bytes: asset.bytes, mimeType: asset.mimeType });
+        }
+      }
+    }
+
+    let totalBytes = 0;
+    let assetBytes = 0;
+    let textFileCount = 0;
+    const countFile = (sizeBytes: number, mimeType: string): void => {
+      totalBytes += sizeBytes;
+      if (isArtifactAssetMimeType(mimeType)) {
+        assetBytes += sizeBytes;
+      } else {
+        textFileCount += 1;
+      }
+    };
+    for (const preserved of preservedFiles.values()) {
+      countFile(preserved.sizeBytes, preserved.mimeType);
+    }
+    for (const item of newFilesToWrite) {
+      countFile(item.bytes.byteLength, item.mimeType);
     }
 
     const totalFileCount = preservedFiles.size + newFilesToWrite.length;
-    if (totalFileCount === 0) {
+    // Uploaded assets are not content on their own: something must still render them.
+    if (textFileCount === 0) {
       throw validationError("Version must contain at least one file");
     }
     if (totalFileCount > this.config.maxFilesPerVersion) {
@@ -437,20 +519,23 @@ export class VersionService {
       );
     }
 
-    let totalBytes = 0;
-    for (const preserved of preservedFiles.values()) {
-      totalBytes += preserved.sizeBytes;
-    }
-    for (const item of newFilesToWrite) {
-      totalBytes += item.bytes.byteLength;
-    }
-
-    if (totalBytes > this.config.maxArtifactBytes) {
+    const textBytes = totalBytes - assetBytes;
+    if (textBytes > this.config.maxArtifactBytes) {
       throw payloadTooLarge(
-        `Version payload (${totalBytes} bytes) exceeds maximum of ${this.config.maxArtifactBytes} bytes`,
+        `Version payload (${textBytes} bytes) exceeds maximum of ${this.config.maxArtifactBytes} bytes`,
         {
-          totalBytes,
+          totalBytes: textBytes,
           maxArtifactBytes: this.config.maxArtifactBytes,
+        },
+      );
+    }
+    // Checked only when adding assets, so lowering the limit never blocks text edits.
+    if (assetUpserts !== undefined && assetBytes > this.config.maxArtifactAssetsTotalBytes) {
+      throw payloadTooLarge(
+        `Version assets (${assetBytes} bytes) exceed maximum of ${this.config.maxArtifactAssetsTotalBytes} bytes`,
+        {
+          assetBytes,
+          maxArtifactAssetsTotalBytes: this.config.maxArtifactAssetsTotalBytes,
         },
       );
     }

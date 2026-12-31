@@ -2,7 +2,7 @@ import { ARTIFACT_MIME_TYPES, BRIDGE_PROTOCOL_VERSION } from "@arti/shared";
 import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it, vi } from "vitest";
 import { createApiClient } from "./lib/api-client";
-import { buildStandaloneHtml, buildZipBytes } from "./lib/exporter";
+import { buildStandaloneHtml, buildZipBytes, embedAssetsInStandaloneHtml } from "./lib/exporter";
 import { filterBridgeEvent } from "./lib/preview-bridge";
 import { STARTER_TEMPLATES } from "./lib/starter-templates";
 
@@ -167,6 +167,34 @@ describe("@arti/web unit tests", () => {
   });
 
   describe("exporter helpers", () => {
+    it("keeps binary assets byte-identical in ZIP exports", () => {
+      const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0xff, 0x00]);
+      const unzipped = unzipSync(buildZipBytes({ "App.tsx": "x", "assets/a.png": bytes }));
+      expect(Array.from(unzipped["assets/a.png"] ?? [])).toEqual(Array.from(bytes));
+    });
+
+    it("inlines assets and drops the token-bearing base tag from exported HTML", () => {
+      const html = [
+        '<base href="/p/art_1/2/t/secret.token.value/assets/">',
+        '<img src="assets/a.png"><img src="./assets/a.png">',
+        "<style>.x{background:url(assets/a.png)}</style>",
+        '<script>var s = "x = \\"assets/a.png\\"";</script>',
+        "<p>see assets/a.png</p><img src='other/assets/a.png'>",
+      ].join("");
+      const out = embedAssetsInStandaloneHtml(html, [
+        { path: "assets/a.png", mimeType: "image/png", bytes: new Uint8Array([1, 2, 3]) },
+      ]);
+      expect(out).not.toContain("secret.token.value");
+      expect(out.split("data:image/png;base64,AQID")).toHaveLength(5);
+      expect(out).toContain("see assets/a.png");
+      expect(out).toContain("'other/assets/a.png'");
+    });
+
+    it("leaves an author's own base tag alone", () => {
+      const html = '<base href="https://example.com/">';
+      expect(embedAssetsInStandaloneHtml(html, [])).toBe(html);
+    });
+
     it("roundtrips multi-file VFS archives with buildZipBytes and fflate unzipSync", () => {
       const files = {
         "App.tsx": "export default function App() { return <div>Hello</div>; }",

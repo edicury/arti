@@ -6,6 +6,8 @@ export interface BuildCspOptions {
   readonly nonce: string;
   readonly frameAncestors: string;
   readonly cdnBaseUrl?: string | undefined;
+  /** The page has a <base> injected by a renderer. HTML artifacts always allow one. */
+  readonly hasAssetBase?: boolean | undefined;
 }
 
 function normalizeCspOrigin(rawUrl: string | undefined, fallback: string): string {
@@ -51,7 +53,7 @@ export function buildCspHeader(mimeType: ArtifactMimeType, opts: BuildCspOptions
 
   const directives = [
     "default-src 'none'",
-    isHtml ? "base-uri 'self'" : "base-uri 'none'",
+    isHtml || opts.hasAssetBase === true ? "base-uri 'self'" : "base-uri 'none'",
     "form-action 'none'",
     "object-src 'none'",
     `frame-ancestors ${opts.frameAncestors}`,

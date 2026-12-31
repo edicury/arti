@@ -78,7 +78,7 @@ Open **http://localhost:5173** in your browser to launch the Studio.
 
 ## MCP Setup
 
-Arti exposes **10 canonical MCP tools** (`list_runtime_capabilities`, `create_artifact`, `update_artifact`, `get_artifact`, `list_artifacts`, `revert_artifact`, `publish_artifact`, `delete_artifact`, `validate_artifact`, `inspect_artifact`) plus `arti://runtime/capabilities` and the inline MCP Apps viewer (`ui://arti/viewer`).
+Arti exposes MCP tools for artifacts (`list_runtime_capabilities`, `create_artifact`, `update_artifact`, `get_artifact`, `list_artifacts`, `revert_artifact`, `publish_artifact`, `delete_artifact`, `validate_artifact`, `inspect_artifact`, `create_artifact_asset_upload_ticket`), folders, boards, card attachments, and backups, plus `arti://runtime/capabilities` and the inline MCP Apps viewer (`ui://arti/viewer`).
 
 ### Option 1: Streamable HTTP (Recommended for remote or local HTTP hosts)
 
@@ -144,6 +144,9 @@ npx @arti/cli validate App.tsx --type application/vnd.arti.react --json
 # Push updates as a new immutable version, or watch & stream live via SSE
 npx @arti/cli push --message "Add quarterly filter"
 npx @arti/cli dev
+
+# Upload images to assets/ in the artifact (PNG, JPEG, GIF, WebP, AVIF)
+npx @arti/cli upload <artifact-id> hero.avif logo.png
 
 # Run headless Chromium verification and save a screenshot
 npx @arti/cli inspect <artifact-id> --viewport desktop --save-screenshot ./preview.png --json

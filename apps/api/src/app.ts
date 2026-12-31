@@ -20,6 +20,7 @@ import { InMemoryStreamBroker, type StreamBroker } from "./modules/streaming/bro
 import { registerStreamingRoutes } from "./modules/streaming/routes.js";
 import { StreamSessionService } from "./modules/streaming/service.js";
 import { registerApiKeyRoutes } from "./routes/api-keys.js";
+import { registerArtifactAssetRoutes } from "./routes/artifact-assets.js";
 import { registerArtifactRoutes } from "./routes/artifacts.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerBackupRoutes } from "./routes/backup.js";
@@ -31,6 +32,7 @@ import { registerPreviewTokenRoutes } from "./routes/preview-token.js";
 import { registerRuntimeRoutes } from "./routes/runtime.js";
 import { registerShareRoutes } from "./routes/shares.js";
 import { registerVersionRoutes } from "./routes/versions.js";
+import { ArtifactAssetService } from "./services/artifact-asset-service.js";
 import { ArtifactService } from "./services/artifact-service.js";
 import { BackupService } from "./services/backup-service.js";
 import { BoardAttachmentService } from "./services/board-attachment-service.js";
@@ -233,6 +235,11 @@ export function createApp(deps: CreateAppDeps): OpenAPIHono<ApiEnv> {
   const backupService = new BackupService({ db, storage });
   const folderService = new FolderService({ db });
   const versionService = new VersionService({ db, storage, config });
+  const artifactAssetService = new ArtifactAssetService({
+    artifactService,
+    versionService,
+    config,
+  });
   const boardService = new BoardService({ db, versionService });
   const boardAttachmentService = new BoardAttachmentService({ db, storage, config });
   const diffService = new DiffService({ db, storage, versionService });
@@ -255,6 +262,7 @@ export function createApp(deps: CreateAppDeps): OpenAPIHono<ApiEnv> {
   registerApiKeyRoutes(app, { apiKeyService });
   registerOAuthRoutes(app, { oauthService, config });
   registerArtifactRoutes(app, { artifactService });
+  registerArtifactAssetRoutes(app, { artifactAssetService, config });
   registerFolderRoutes(app, { folderService, artifactService, versionService, config });
   registerBoardRoutes(app, { boardService, boardAttachmentService, config });
   registerBackupRoutes(app, { backupService });

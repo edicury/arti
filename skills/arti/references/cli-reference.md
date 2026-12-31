@@ -46,6 +46,7 @@ Created by `arti init` and read automatically by `push`, `dev`, `validate`, `ins
 | `arti whoami` | `--json` | Show active API URL, auth mode, principal, and redacted key status |
 | `arti create <file\|->` | `--title <str>`, `--type <mime>`, `--entry <path>`, `--tag <t>`, `--json` | Create a new artifact (`v1`) from a file, directory, or stdin (`-`) |
 | `arti push` | `[file]`, `--id <artifactId>`, `--message <m>`, `--base-version <n>`, `--json` | Push local changes as a new immutable version |
+| `arti upload <id> <file...>` | `--dir <vfsDir>` (default `assets`), `--path <vfsPath>` (one file), `--message <m>`, `--json` | Upload PNG, JPEG, GIF, WebP, or AVIF images as one new version |
 | `arti pull <id> [dir]` | `--version <n>`, `--json` | Pull artifact files and write/update `arti.json` locally |
 | `arti dev` | `[dir]`, `--id <artifactId>`, `--json` | Watch local files, stream debounced live updates via SSE, and commit on `SIGINT` |
 | `arti validate [file\|-]` | `--type <mime>`, `--entry <path>`, `--json` | Run dry-run compile/schema validation without persisting |
@@ -57,6 +58,8 @@ Created by `arti init` and read automatically by `push`, `dev`, `validate`, `ins
 | `arti get <id>` | `--version <n>`, `--json` | Fetch artifact metadata, version details, and files |
 | `arti delete <id>` | `--yes`, `--json` | Soft-delete an artifact (`--yes` required in non-interactive shells) |
 | `arti mcp-config` | `--client claude-code\|cursor\|codex\|claude-desktop\|windsurf`, `--transport http\|stdio`, `--write` | Print or safely merge Arti MCP config into the target client's JSON file |
+
+`create`, `push`, and `dev` send text only. They skip images found in the project directory and print the matching `arti upload` command on `stderr`. Images already uploaded stay in the artifact. `pull` writes images as raw bytes.
 
 ---
 

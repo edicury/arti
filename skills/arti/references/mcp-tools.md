@@ -1,6 +1,6 @@
 # Arti MCP Tools & Resources Reference
 
-All 15 canonical MCP tools return both a human-readable `content` text summary (plus an `image/png` block for `inspect_artifact` when screenshots are enabled) and machine-readable `structuredContent`.
+The canonical MCP tools return both a human-readable `content` text summary (plus an `image/png` block for `inspect_artifact` when screenshots are enabled) and machine-readable `structuredContent`.
 
 ---
 
@@ -17,6 +17,7 @@ All 15 canonical MCP tools return both a human-readable `content` text summary (
 | `delete_artifact` | No | Yes | Yes | No | — |
 | `validate_artifact` | Yes | No | Yes | No | — |
 | `inspect_artifact` | Yes | No | Yes | No | — |
+| `create_artifact_asset_upload_ticket` | No | No | No | No | — |
 | `list_runtime_capabilities` | Yes | No | Yes | No | — |
 | `create_folder` | No | No | No | No | — |
 | `list_folders` | Yes | No | Yes | No | — |
@@ -48,7 +49,7 @@ Update metadata and/or create a new immutable version. Provide at least one meta
 - **Inputs:**
   - `artifactId` (`string`, required)
   - Metadata (optional): `title`, `description` (nullable), `tags`, `visibility`, `folderId` (nullable — move to a folder or `null` for root)
-  - Version mutation (optional): `content`, `files` (full snapshot), `upsertFiles` (`Record<string, string>`), `deleteFiles` (`string[]`), `entrypoint`
+  - Version mutation (optional): `content`, `files` (full snapshot), `upsertFiles` (`Record<string, string>`), `deleteFiles` (`string[]`), `entrypoint`. Uploaded images persist through all of these except `deleteFiles`.
   - Concurrency / history (optional): `baseVersion` (`number >= 1`, fails with `409 CONFLICT` on mismatch), `changeSummary`
 - **Output (`structuredContent`):** `{ artifactId, artifact?, version?, files?, workbenchUrl, studioUrl, previewUrl? }`.
 
@@ -57,8 +58,9 @@ Fetch metadata, version manifest, file contents, and URLs.
 - **Inputs:**
   - `artifactId` (`string`, required)
   - `version` (`number | string`, optional) — specific version number or version ID; defaults to head
-  - `includeContent` (`boolean`, optional, default `true`)
-- **Output (`structuredContent`):** `{ artifact, version, files, workbenchUrl, studioUrl, previewUrl }`.
+  - `includeContent` (`boolean`, optional; defaults to `true` over stdio and to omitting contents over HTTP)
+  - `paths` (`string[]`, optional) — limit the returned contents to these files
+- **Output (`structuredContent`):** `{ artifact, version, files, contents?, notes?, workbenchUrl, studioUrl, previewUrl }`. Uploaded images are listed in `files` with type and size, never in `contents`; asking for one by `paths` returns a note.
 
 ### 4. `list_artifacts`
 Search and paginate artifacts in the active workspace.
@@ -93,6 +95,7 @@ Stateless dry-run compile, TypeScript/esbuild, import, JSON, CSV, Vega-Lite, and
   - `mimeType` (`ArtifactMimeType`, required)
   - `content` (`string`, optional) or `files` (`Record<string, string>`, optional) — provide exactly one
   - `entrypoint` (`string`, optional)
+  - `assetPaths` (`string[]`, max 500, optional) — uploaded image paths that the source may import
 - **Output (`structuredContent`):** `{ valid, compileMs?, diagnostics, resolvedImports? }`. Returns `isError: true` when `valid` is `false`. Each diagnostic includes `{ severity, file?, line?, column?, message, hint? }`.
 
 ### 9. `inspect_artifact`
@@ -107,6 +110,17 @@ Render a persisted artifact in headless Playwright Chromium and check runtime he
 - **Output (`structuredContent`):** `{ status, inspectionId?, artifactId?, versionId?, version?, report?, screenshotUrl?, consoleErrors?, uncaughtExceptions?, networkErrors?, domBounds?, durationMs?, hasScreenshot }`.
   - `status` is one of `"ok" | "passed" | "issues_detected" | "failed" | "inspector_unavailable"`.
   - Check `report.layout.blankRender` for blank renders and `consoleErrors` / `uncaughtExceptions` / `networkErrors` for runtime failures.
+
+### `create_artifact_asset_upload_ticket`
+Mint a single-use URL for uploading raster images into an existing artifact with `curl`. Requires `artifacts:write`.
+- **Inputs:**
+  - `artifactId` (`string`, required)
+  - `paths` (`string[]`, 1–20, required) — destination paths ending in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, or `.avif`. Paths containing `=`, `%22`, `%0A`, or `%0D` are rejected because curl cannot send them as field names.
+  - `changeSummary` (`string`, max 500, optional)
+  - `maxBytes` (`number`, optional, max 25 MiB) — limit for the whole upload
+  - `ttlSeconds` (`30–300`, optional, default `120`)
+- **Output (`structuredContent`):** `{ ticket, uploadUrl, expiresAt, artifactId, paths, maxBytes, maxAssetBytes, allowedMimeTypes, uploadCommand }`.
+- **Upload:** run `uploadCommand` after pointing each `@` path at the local file. The multipart field name is the destination path, e.g. `-F 'assets/hero.avif=@./hero.avif'`. Send exactly the ticket's paths in one request; it creates one new version. A failed upload does not use up the ticket.
 
 ### 10. `list_runtime_capabilities`
 Return supported MIME types, prebundled libraries, limits, and sandbox CSP rules.
@@ -187,6 +201,32 @@ Publish a folder with `public` or `unlisted` visibility and return its canonical
 ### 24. `sync_board_from_spec`
 - **Annotations:** `readOnlyHint: false`, `idempotentHint: true`
 - **Purpose:** Sync board cards from a linked specification artifact.
+
+---
+
+### `get_card`
+- **Annotations:** `readOnlyHint: true`, `idempotentHint: true`
+- **Purpose:** Fetch one card (`boardId`, `cardId`) with its full description, attachments, and recent events.
+
+### `list_card_attachments`
+- **Annotations:** `readOnlyHint: true`, `idempotentHint: true`
+- **Purpose:** List attachment metadata for a card. Never returns file bytes.
+
+### `get_card_attachment`
+- **Annotations:** `readOnlyHint: true`, `idempotentHint: true`
+- **Purpose:** Fetch attachment metadata or, with `mode: "content"`, bounded inline content for images and text files.
+
+### `add_card_attachment`
+- **Annotations:** `readOnlyHint: false`, `destructiveHint: false`
+- **Purpose:** Add an attachment to a card. For larger files, use `create_card_attachment_upload_ticket`.
+
+### `create_card_attachment_upload_ticket`
+- **Annotations:** `readOnlyHint: false`, `destructiveHint: false`
+- **Purpose:** Mint a short-lived, single-use multipart upload URL for one card attachment (up to 20 MiB).
+
+### `remove_card_attachment`
+- **Annotations:** `destructiveHint: true`, `idempotentHint: true`
+- **Purpose:** Soft-delete a card attachment. Confirm user intent first.
 
 ---
 

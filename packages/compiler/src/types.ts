@@ -10,6 +10,8 @@ export interface CompilerDiagnostic {
 
 export interface CompileInput {
   readonly files: Record<string, string>;
+  /** VFS paths of binary assets. Importing one yields its path as a string, never its bytes. */
+  readonly assetPaths?: readonly string[] | undefined;
   readonly entrypoint: string;
   readonly mimeType: "application/vnd.arti.react" | "text/mdx";
   readonly treeHash: string;

@@ -8,6 +8,8 @@ export interface ComputeCacheKeyParams {
   readonly importMap: Record<string, string>;
   readonly mimeType?: string | undefined;
   readonly entrypoint?: string | undefined;
+  /** Normalized binary asset paths. Import resolution depends on them, not just on file contents. */
+  readonly assetPaths?: readonly string[] | undefined;
 }
 
 export function computeCompileCacheKey(params: ComputeCacheKeyParams): string {
@@ -23,6 +25,11 @@ export function computeCompileCacheKey(params: ComputeCacheKeyParams): string {
   }
   if (params.entrypoint !== undefined) {
     parts.push(params.entrypoint);
+  }
+  // Added only when present, so keys for asset-free versions stay unchanged.
+  if (params.assetPaths !== undefined && params.assetPaths.length > 0) {
+    const sortedPaths = Array.from(new Set(params.assetPaths)).sort();
+    parts.push(`assets:${sha256Hex(JSON.stringify(sortedPaths))}`);
   }
   return sha256Hex(parts.join("\0"));
 }

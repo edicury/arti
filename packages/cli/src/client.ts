@@ -1,5 +1,6 @@
 import type {
   ApiError,
+  ArtifactAssetUploadResponse,
   ArtifactDetailResponse,
   ArtifactFile,
   ArtifactListResponse,
@@ -191,6 +192,7 @@ export class CliApiClient {
     pathname: string,
     options?: {
       readonly body?: unknown;
+      readonly form?: FormData | undefined;
       readonly headers?: Record<string, string> | undefined;
       readonly query?: Record<string, string | number | boolean | undefined> | undefined;
     },
@@ -209,6 +211,9 @@ export class CliApiClient {
     if (options?.body !== undefined) {
       headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(options.body);
+    } else if (options?.form !== undefined) {
+      // fetch sets the multipart Content-Type, including the boundary.
+      init.body = options.form;
     }
 
     let response: Response;
@@ -356,6 +361,31 @@ export class CliApiClient {
 
     const buffer = await response.arrayBuffer();
     return new Uint8Array(buffer);
+  }
+
+  /** Uploads raster images as one new version. Each field name is the destination VFS path. */
+  async uploadAssets(
+    id: string,
+    assets: readonly {
+      readonly path: string;
+      readonly bytes: Uint8Array<ArrayBuffer>;
+      readonly mimeType: string;
+    }[],
+    options?: { readonly changeSummary?: string | undefined },
+  ): Promise<ArtifactAssetUploadResponse> {
+    const form = new FormData();
+    if (options?.changeSummary !== undefined) {
+      form.append("changeSummary", options.changeSummary);
+    }
+    for (const asset of assets) {
+      const filename = asset.path.slice(asset.path.lastIndexOf("/") + 1);
+      form.append(asset.path, new Blob([asset.bytes], { type: asset.mimeType }), filename);
+    }
+    return this.requestJson<ArtifactAssetUploadResponse>(
+      "POST",
+      `/v1/artifacts/${encodeURIComponent(id)}/assets`,
+      { form },
+    );
   }
 
   async restoreVersion(id: string, input: RestoreVersionRequest): Promise<VersionDetailResponse> {

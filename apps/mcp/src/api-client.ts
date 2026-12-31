@@ -2,6 +2,8 @@ import {
   type InspectArtifactResponse as ApiInspectArtifactResponse,
   ARTIFACT_MIME_TYPES,
   type Artifact,
+  type ArtifactAssetUploadTicketRequest,
+  type ArtifactAssetUploadTicketResponse,
   type ArtifactDetailResponse,
   type ArtifactListResponse,
   type ArtifactMimeType,
@@ -66,6 +68,7 @@ export interface ValidateArtifactInput {
   readonly content?: string | undefined;
   readonly files?: Readonly<Record<string, string>> | undefined;
   readonly entrypoint?: string | undefined;
+  readonly assetPaths?: readonly string[] | undefined;
 }
 
 export interface ValidateArtifactResponse {
@@ -522,6 +525,17 @@ export class McpApiClient {
     }
 
     return response.text();
+  }
+
+  async createArtifactAssetUploadTicket(
+    artifactId: string,
+    input: ArtifactAssetUploadTicketRequest,
+  ): Promise<ArtifactAssetUploadTicketResponse> {
+    return this.requestJson<ArtifactAssetUploadTicketResponse>(
+      this.apiOrigin,
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/assets/upload-ticket`,
+      { method: "POST", body: input },
+    );
   }
 
   async listArtifacts(params: ListArtifactsQueryInput = {}): Promise<ArtifactListResponse> {

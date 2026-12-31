@@ -243,6 +243,7 @@ export function registerShareRoutes(app: OpenAPIHono<ApiEnv>, deps: ShareRouteDe
 
     return c.body(new Uint8Array(file.bytes), 200, {
       "Content-Type": file.mimeType,
+      "X-Content-Type-Options": "nosniff",
       "Content-Length": String(file.sizeBytes),
       ETag: `"${file.sha256}"`,
       "Cache-Control": IMMUTABLE_CACHE_CONTROL,

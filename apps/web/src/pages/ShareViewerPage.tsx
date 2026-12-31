@@ -24,6 +24,8 @@ import {
   downloadBytes,
   downloadDataUrl,
   fetchRenderedStandaloneHtml,
+  loadAssets,
+  partitionVersionFiles,
 } from "../lib/exporter";
 import { type BridgeHostCapabilities, usePreviewBridge } from "../lib/preview-bridge";
 import { appendForwardedPreviewParams, isLivePreviewSearch } from "../lib/preview-query";
@@ -177,7 +179,7 @@ export function ShareViewerPage({ slug }: ShareViewerPageProps) {
   }, [bridge.lastExport, shareQuery.data?.artifact.title, slug]);
 
   const ensureFilesLoaded = useCallback(async (): Promise<Record<string, string>> => {
-    const files = shareQuery.data?.files ?? [];
+    const files = partitionVersionFiles(shareQuery.data?.files ?? []).textFiles;
     if (files.length === 0) return {};
     if (Object.keys(fileContents).length === files.length) {
       return fileContents;
@@ -224,11 +226,20 @@ export function ShareViewerPage({ slug }: ShareViewerPageProps) {
     setExportOpen(false);
   };
 
+  const loadShareAssets = () =>
+    loadAssets(partitionVersionFiles(shareQuery.data?.files ?? []).assetFiles, (path) =>
+      apiClient.getPublicShareFileBytes(slug, path),
+    );
+
   const handleDownloadZip = async (): Promise<void> => {
     const data = shareQuery.data;
     if (data === undefined) return;
     const loaded = await ensureFilesLoaded();
-    const bytes = buildZipBytes(loaded);
+    const assets = await loadShareAssets();
+    const bytes = buildZipBytes({
+      ...loaded,
+      ...Object.fromEntries(assets.map((asset) => [asset.path, asset.bytes])),
+    });
     downloadBytes(bytes, `${slug}-v${data.version.versionNumber}.zip`, "application/zip");
     setExportOpen(false);
   };
@@ -247,6 +258,7 @@ export function ShareViewerPage({ slug }: ShareViewerPageProps) {
         mimeType: data.artifact.mimeType,
         content: entryContent,
       },
+      assets: await loadShareAssets(),
     });
     downloadBytes(html, `${slug}-v${data.version.versionNumber}.html`, "text/html;charset=utf-8");
   };
@@ -275,7 +287,8 @@ export function ShareViewerPage({ slug }: ShareViewerPageProps) {
     );
   }
 
-  const { artifact, version, files } = shareQuery.data;
+  const { artifact, version } = shareQuery.data;
+  const files = partitionVersionFiles(shareQuery.data.files).textFiles;
   const selectedPath = activeFilePath ?? artifact.entrypoint;
 
   return (

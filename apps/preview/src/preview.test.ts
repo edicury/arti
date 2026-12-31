@@ -9,9 +9,15 @@ import {
   validatePreviewFrameAncestorOrigin,
 } from "./config.js";
 import { buildCspHeader, generateNonce } from "./csp.js";
-import type { PreviewArtifactPayload, PreviewAssetPayload, PreviewFetcher } from "./fetcher.js";
+import {
+  HttpPreviewFetcher,
+  type PreviewArtifactPayload,
+  type PreviewAssetPayload,
+  type PreviewFetcher,
+} from "./fetcher.js";
+import { buildBridgeScript } from "./renderers/bridge-script.js";
 import { RENDERER_REGISTRY } from "./renderers/registry.js";
-import { sanitizeSvg } from "./renderers/sanitize.js";
+import { sanitizeHtmlFragment, sanitizeSvg } from "./renderers/sanitize.js";
 import { PREVIEW_TOKEN_PURPOSE, verifyPreviewCapabilityToken } from "./token.js";
 
 const TEST_SECRET = "test-preview-jwt-secret-must-be-at-least-32-bytes-long";
@@ -1293,6 +1299,400 @@ describe("apps/preview", () => {
           "https://preview.arti.local/p/art_1/2?theme=dark&token=secret123",
         ),
       ).toBe("https://preview.arti.local/p/art_1/2?theme=dark&token=[REDACTED]");
+    });
+  });
+
+  describe("binary image assets", () => {
+    const ID = "art_img";
+    const IMAGE = new Uint8Array([0x00, 0xff, 0xfe, 0x80, 0x0a]);
+    const asset: PreviewAssetPayload = { bytes: IMAGE, mimeType: "image/avif", sha256: "f00d" };
+    const fetcherFor = (payload?: PreviewArtifactPayload): PreviewFetcher =>
+      createMockFetcher({
+        artifacts: payload === undefined ? new Map() : new Map([[`${ID}:1`, payload]]),
+        shares: payload === undefined ? new Map() : new Map([["img-share", payload]]),
+        assets: new Map([[`${ID}:1:assets/hero.avif`, asset]]),
+      });
+    const appFor = (payload?: PreviewArtifactPayload) =>
+      createPreviewApp({ config: baseConfig, fetcher: fetcherFor(payload) });
+
+    const page = (
+      mimeType: ArtifactMimeType,
+      entrypoint: string,
+      content: string,
+      assetPaths?: readonly string[],
+    ): PreviewArtifactPayload => ({
+      artifactId: ID,
+      versionNumber: 1,
+      title: "Images",
+      mimeType,
+      entrypoint,
+      content,
+      treeHash: "tree-img",
+      assetPaths,
+    });
+
+    const REACT_SOURCE = `import hero from "./assets/hero.avif";
+export default function App() { return <img src={hero} alt="" />; }`;
+
+    const BASED_CASES: ReadonlyArray<readonly [ArtifactMimeType, string, string]> = [
+      ["application/vnd.arti.react", "App.tsx", "export default () => <p>hi</p>;"],
+      ["text/mdx", "doc.mdx", "# Doc\n\n![Hero](assets/hero.avif)"],
+      ["text/markdown", "README.md", "# Doc\n\n![Hero](assets/hero.avif)"],
+      ["text/vnd.slides", "deck.md", "# One\n\n![Hero](assets/hero.avif)\n\n---\n\n# Two"],
+    ];
+
+    describe("token path route", () => {
+      it("serves raw bytes with the same headers as the query-token route", async () => {
+        const app = appFor();
+        const token = await mintPreviewToken({ artifactId: ID, versionNumber: 1 });
+        const byPath = await app.request(`/p/${ID}/1/t/${token}/assets/assets/hero.avif`);
+        const byQuery = await app.request(`/p/${ID}/1/assets/assets/hero.avif?token=${token}`);
+        expect(byPath.status).toBe(200);
+        expect(new Uint8Array(await byPath.arrayBuffer())).toEqual(IMAGE);
+        expect(byPath.headers.get("content-type")).toBe("image/avif");
+        expect(byPath.headers.get("x-content-type-options")).toBe("nosniff");
+        expect(byPath.headers.get("cache-control")).toBe("private, max-age=300");
+        expect(byPath.headers.get("referrer-policy")).toBe("no-referrer");
+        expect(Object.fromEntries(byPath.headers)).toEqual(Object.fromEntries(byQuery.headers));
+      });
+
+      it("rejects bad, expired, and mismatched tokens", async () => {
+        const app = appFor();
+        const get = async (path: string) => (await app.request(path)).status;
+        const expired = await mintPreviewToken({
+          artifactId: ID,
+          versionNumber: 1,
+          expiresIn: Math.floor(Date.now() / 1000) - 60,
+        });
+        const forged = await mintPreviewToken({
+          artifactId: ID,
+          versionNumber: 1,
+          secret: "another-secret-that-is-at-least-32-bytes-long",
+        });
+        const otherArtifact = await mintPreviewToken({ artifactId: "art_x", versionNumber: 1 });
+        const otherVersion = await mintPreviewToken({ artifactId: ID, versionNumber: 2 });
+
+        expect(await get(`/p/${ID}/1/t/nope/assets/assets/hero.avif`)).toBe(401);
+        expect(await get(`/p/${ID}/1/t/${expired}/assets/assets/hero.avif`)).toBe(401);
+        expect(await get(`/p/${ID}/1/t/${forged}/assets/assets/hero.avif`)).toBe(401);
+        expect(await get(`/p/${ID}/1/t/${otherArtifact}/assets/assets/hero.avif`)).toBe(403);
+        expect(await get(`/p/${ID}/1/t/${otherVersion}/assets/assets/hero.avif`)).toBe(403);
+        // A valid query token must not rescue a bad path token.
+        const valid = await mintPreviewToken({ artifactId: ID, versionNumber: 1 });
+        expect(await get(`/p/${ID}/1/t/nope/assets/assets/hero.avif?token=${valid}`)).toBe(401);
+      });
+
+      it("blocks path traversal", async () => {
+        const app = appFor();
+        const token = await mintPreviewToken({ artifactId: ID, versionNumber: 1 });
+        for (const path of ["%252e%252e/secret", "..%5csecret", "a%2f..%2f..%2fsecret"]) {
+          const res = await app.request(`/p/${ID}/1/t/${token}/assets/${path}`);
+          expect(res.status, path).toBe(400);
+        }
+      });
+
+      it("never logs the path token", async () => {
+        const token = await mintPreviewToken({ artifactId: ID, versionNumber: 1 });
+        const url = `http://localhost/p/${ID}/1/t/${token}/assets/assets/hero.avif`;
+        expect(redactPreviewTokenFromText(`GET ${url}?x=1`)).toBe(
+          `GET http://localhost/p/${ID}/1/t/[REDACTED]/assets/assets/hero.avif?x=1`,
+        );
+
+        const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+        try {
+          const app = createPreviewApp({
+            config: baseConfig,
+            fetcher: {
+              ...fetcherFor(),
+              async fetchAssetByToken() {
+                throw new Error(`Boom at ${url}`);
+              },
+            },
+          });
+          const res = await app.request(url);
+          expect(res.status).toBe(500);
+          expect(await res.text()).not.toContain(token);
+          const logged = errorSpy.mock.calls.flat().join("\n");
+          expect(logged).toContain("/t/[REDACTED]/assets/");
+          expect(logged).not.toContain(token);
+        } finally {
+          errorSpy.mockRestore();
+        }
+      });
+    });
+
+    describe("<base> and CSP", () => {
+      for (const [mimeType, entrypoint, content] of BASED_CASES) {
+        it(`adds them for ${mimeType} only when the version has assets`, async () => {
+          const token = await mintPreviewToken({ artifactId: ID, versionNumber: 1 });
+          const load = async (assetPaths: readonly string[] | undefined, path: string) => {
+            const res = await appFor(page(mimeType, entrypoint, content, assetPaths)).request(path);
+            expect(res.status).toBe(200);
+            return {
+              html: await res.text(),
+              csp: res.headers.get("content-security-policy") ?? "",
+            };
+          };
+
+          const privatePage = await load(["assets/hero.avif"], `/p/${ID}/1?token=${token}`);
+          const baseTag = `<base href="/p/${ID}/1/t/${token}/assets/" />`;
+          expect(privatePage.html.split("<base ").length).toBe(2);
+          expect(privatePage.html).toContain(baseTag);
+          expect(privatePage.html.indexOf(baseTag)).toBeLessThan(
+            privatePage.html.indexOf("<style"),
+          );
+          expect(privatePage.html).toContain(
+            `<script nonce="${extractCspNonce(privatePage.csp)}">(function () {\n  "use strict";\n  document.addEventListener("click"`,
+          );
+          expect(privatePage.csp).toContain("base-uri 'self'");
+          expect(privatePage.csp).toContain("img-src 'self' data: blob: https:");
+
+          for (const path of ["/s/img-share", "/embed/img-share"]) {
+            const shared = await load(["assets/hero.avif"], path);
+            expect(shared.html).toContain('<base href="/s/img-share/assets/" />');
+            expect(shared.csp).toContain("base-uri 'self'");
+          }
+
+          const stripNonce = (html: string) => html.replace(/nonce="[^"]+"/g, "");
+          const none = await load([], `/p/${ID}/1?token=${token}`);
+          const unset = await load(undefined, `/p/${ID}/1?token=${token}`);
+          expect(none.html).not.toContain("<base");
+          expect(none.html).not.toContain('a[href^="#"]');
+          expect(none.html).not.toContain("exportBases");
+          expect(none.html).not.toContain(token);
+          expect(none.csp).toContain("base-uri 'none'");
+          expect(stripNonce(none.html)).toBe(stripNonce(unset.html));
+        });
+      }
+
+      it("points the HTML renderer's base at the token path only when there are assets", async () => {
+        const token = await mintPreviewToken({ artifactId: ID, versionNumber: 1 });
+        const load = async (assetPaths: readonly string[]) => {
+          const payload = page(
+            "text/html",
+            "index.html",
+            '<img src="assets/hero.avif">',
+            assetPaths,
+          );
+          return (await appFor(payload).request(`/p/${ID}/1?token=${token}`)).text();
+        };
+        const withAssets = await load(["assets/hero.avif"]);
+        expect(withAssets).toContain(`<base href="/p/${ID}/1/t/${token}/assets/">`);
+        expect(withAssets).not.toContain('a[href^="#"]');
+        const without = await load([]);
+        expect(without).toContain(`<base href="/p/${ID}/1/assets/">`);
+        expect(without).not.toContain(token);
+      });
+
+      it("keeps base-uri 'none' for other types and for compile errors", async () => {
+        const token = await mintPreviewToken({ artifactId: ID, versionNumber: 1 });
+        for (const payload of [
+          page("application/json", "data.json", "{}", ["assets/hero.avif"]),
+          page("application/vnd.arti.react", "App.tsx", "export default (", ["assets/hero.avif"]),
+        ]) {
+          const res = await appFor(payload).request(`/p/${ID}/1?token=${token}`);
+          expect(res.headers.get("content-security-policy")).toContain("base-uri 'none'");
+          expect(await res.text()).not.toContain("<base");
+        }
+      });
+
+      it("strips author <base> tags from Markdown and slides, including malformed ones", () => {
+        const nested = `${"<ba".repeat(14)}<base>${"se>".repeat(13)}se href="/x/">`;
+        for (const html of [
+          '<base href="https://evil.example/">',
+          "<BASE/href=//evil.example>",
+          `<base x' href="/_arti/">`,
+          "<p>a</p><base href=/_arti/ ",
+          nested,
+        ]) {
+          expect(sanitizeHtmlFragment(html), html).not.toMatch(/<\/?base(?:[\s/>]|$)/i);
+        }
+        const benign = '<h1 id="a">T</h1><p><img src="assets/hero.avif" alt="x"></p>';
+        expect(sanitizeHtmlFragment(benign)).toBe(benign);
+      });
+
+      it("removes the token-bearing base from HTML exports", () => {
+        const token = "header.payload.signature";
+        const baseHtml = `<base href="/p/${ID}/1/t/${token}/assets/">`;
+        const listeners: Array<(event: unknown) => void> = [];
+        const posted: Array<Record<string, unknown>> = [];
+        const parent = { postMessage: (message: Record<string, unknown>) => posted.push(message) };
+        const documentStub = {
+          readyState: "complete",
+          documentElement: {
+            outerHTML: `<html><head>${baseHtml}</head><body>ok</body></html>`,
+            setAttribute() {},
+            getAttribute: () => null,
+            getBoundingClientRect: () => ({ width: 1, height: 1 }),
+            classList: { toggle() {} },
+          },
+          querySelector: () => null,
+          querySelectorAll: () => [{ outerHTML: baseHtml }],
+          addEventListener() {},
+        };
+        const windowStub: Record<string, unknown> = {
+          parent,
+          addEventListener: (type: string, fn: (event: unknown) => void) => {
+            if (type === "message") listeners.push(fn);
+          },
+          dispatchEvent() {},
+        };
+        const script = buildBridgeScript({
+          targetOrigin: TEST_WEB_ORIGIN,
+          artifactId: ID,
+          versionNumber: 1,
+          stripAssetBaseOnExport: true,
+        });
+        new Function("window", "document", "console", script)(windowStub, documentStub, {});
+        for (const listener of listeners) {
+          listener({
+            source: parent,
+            origin: TEST_WEB_ORIGIN,
+            data: {
+              protocol: "arti.bridge.v1",
+              type: "arti:request-export",
+              artifactId: ID,
+              versionNumber: 1,
+              requestId: "r1",
+              format: "html",
+            },
+          });
+        }
+        const result = posted.find((message) => message.type === "arti:export-result");
+        expect(result?.data).toBe("<!DOCTYPE html>\n<html><head></head><body>ok</body></html>");
+      });
+    });
+
+    describe("HttpPreviewFetcher", () => {
+      const NOW = "2026-12-11T19:00:00.000Z";
+      const files = (entrypoint: string) => [
+        { path: entrypoint, mimeType: "text/plain" },
+        { path: "assets/hero.avif", mimeType: "image/avif" },
+        { path: "notes.png.txt", mimeType: "text/plain" },
+      ];
+
+      for (const mimeType of [
+        "application/vnd.arti.react",
+        "text/mdx",
+        "text/markdown",
+        "text/html",
+      ] as const) {
+        it(`lists but never downloads assets for ${mimeType}`, async () => {
+          const requested: string[] = [];
+          const fetchFn = (async (input: string | URL | Request) => {
+            const url = String(input);
+            requested.push(url);
+            if (url.includes("/files/")) {
+              return new Response("text body", { headers: { "content-type": "text/plain" } });
+            }
+            return Response.json({
+              artifact: { id: ID, title: "T", mimeType, entrypoint: "main" },
+              version: { versionNumber: 1, treeHash: "tree" },
+              files: files("main"),
+            });
+          }) as typeof fetch;
+          const fetcher = new HttpPreviewFetcher({ apiOrigin: "http://api", fetchFn });
+          const payload = await fetcher.fetchByToken({
+            artifactId: ID,
+            versionNumber: 1,
+            token: "t",
+          });
+          expect(payload?.assetPaths).toEqual(["assets/hero.avif"]);
+          expect(Object.keys(payload?.files ?? {})).not.toContain("assets/hero.avif");
+          expect(requested.some((url) => url.includes("hero.avif"))).toBe(false);
+        });
+      }
+
+      it("does the same for public shares", async () => {
+        const sha = "a".repeat(64);
+        const ulid = "01JQ0000000000000000000000";
+        const versionId = `ver_${ulid}`;
+        const artifactId = `art_${ulid}`;
+        const requested: string[] = [];
+        const meta = {
+          share: {
+            id: `shr_${ulid}`,
+            slug: "slug",
+            artifactId,
+            pinnedVersionId: null,
+            expiresAt: null,
+            revokedAt: null,
+            createdAt: NOW,
+          },
+          artifact: {
+            id: artifactId,
+            workspaceId: `wks_${ulid}`,
+            ownerId: null,
+            title: "Shared",
+            description: null,
+            mimeType: "application/vnd.arti.react",
+            entrypoint: "App.tsx",
+            visibility: "public",
+            tags: [],
+            latestVersionNumber: 1,
+            latestVersionId: versionId,
+            forkedFromArtifactId: null,
+            forkedFromVersionId: null,
+            deletedAt: null,
+            createdAt: NOW,
+            updatedAt: NOW,
+          },
+          version: {
+            id: versionId,
+            artifactId,
+            versionNumber: 1,
+            parentVersionId: null,
+            treeHash: sha,
+            changeSummary: null,
+            totalBytes: 5,
+            fileCount: 3,
+            createdBy: null,
+            createdAt: NOW,
+          },
+          files: files("App.tsx").map((file) => ({
+            ...file,
+            versionId,
+            blobSha256: sha,
+            sizeBytes: 5,
+          })),
+        };
+        const fetchFn = (async (input: string | URL | Request) => {
+          const url = String(input);
+          requested.push(url);
+          return url.includes("/files/") ? new Response("text body") : Response.json(meta);
+        }) as typeof fetch;
+        const fetcher = new HttpPreviewFetcher({ apiOrigin: "http://api", fetchFn });
+        const payload = await fetcher.fetchByShareSlug("slug");
+        expect(payload?.assetPaths).toEqual(["assets/hero.avif"]);
+        expect(Object.keys(payload?.files ?? {}).sort()).toEqual(["App.tsx", "notes.png.txt"]);
+        expect(requested.some((url) => url.includes("hero.avif"))).toBe(false);
+      });
+    });
+
+    it("compiles React image imports to token-free relative URLs shared across viewers", async () => {
+      const app = appFor(
+        page("application/vnd.arti.react", "App.tsx", REACT_SOURCE, ["assets/hero.avif"]),
+      );
+      const scripts: string[] = [];
+      for (const workspaceId of ["ws_1", "ws_2"]) {
+        const token = await mintPreviewToken({ artifactId: ID, versionNumber: 1, workspaceId });
+        const html = await (await app.request(`/p/${ID}/1?token=${token}`)).text();
+        const script = /<script type="module"[^>]*>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+        expect(script).toContain('\\"assets/hero.avif\\"');
+        expect(script).not.toContain(token);
+        // The base tag is the only place the token appears.
+        expect(html.split(token).length).toBe(2);
+        scripts.push(script);
+      }
+      expect(scripts[0]).toBe(scripts[1]);
+    });
+
+    it("tells the author how to upload a missing image", async () => {
+      const token = await mintPreviewToken({ artifactId: ID, versionNumber: 1 });
+      const app = appFor(page("application/vnd.arti.react", "App.tsx", REACT_SOURCE, []));
+      const html = await (await app.request(`/p/${ID}/1?token=${token}`)).text();
+      expect(html).toContain("data-arti-diagnostic-overlay");
+      expect(html).toContain("create_artifact_asset_upload_ticket");
     });
   });
 });

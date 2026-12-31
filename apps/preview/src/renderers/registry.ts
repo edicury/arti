@@ -1,5 +1,6 @@
 import type { compileArtifact } from "@arti/compiler";
 import type { ArtifactMimeType } from "@arti/shared";
+import { hasAssets } from "./asset-base.js";
 import { renderCoreArtifact } from "./core.js";
 import { renderCsvArtifact, renderJsonArtifact, renderVegaLiteArtifact } from "./data.js";
 import { renderReactArtifact } from "./react.js";
@@ -21,6 +22,8 @@ export interface PreviewRenderInput {
   readonly targetOrigin: string;
   readonly allowedOrigins?: readonly string[] | undefined;
   readonly assetBaseUrl: string;
+  /** VFS paths of the version's binary assets. */
+  readonly assetPaths?: readonly string[] | undefined;
   readonly initialTheme?: "light" | "dark" | undefined;
   readonly cdnBaseUrl?: string | undefined;
   readonly cache?: CompileCacheOption | undefined;
@@ -28,6 +31,8 @@ export interface PreviewRenderInput {
 
 export interface PreviewRenderOutput {
   readonly html: string;
+  /** True when the page has an injected <base>, so its CSP must allow one. */
+  readonly hasAssetBase?: boolean | undefined;
 }
 
 export type PreviewRenderer = (
@@ -48,16 +53,21 @@ export const RENDERER_REGISTRY: Readonly<Record<ArtifactMimeType, PreviewRendere
       nonce: input.nonce,
       targetOrigin: input.targetOrigin,
       allowedOrigins: input.allowedOrigins,
+      assetBaseUrl: input.assetBaseUrl,
+      assetPaths: input.assetPaths,
       initialTheme: input.initialTheme,
       cdnBaseUrl: input.cdnBaseUrl,
       cache: input.cache,
     });
-    return { html: rendered.html };
+    return { html: rendered.html, hasAssetBase: rendered.hasAssetBase };
   },
   "text/html": (input) => ({ html: renderCoreArtifact(input).html }),
   "image/svg+xml": (input) => ({ html: renderCoreArtifact(input).html }),
   "text/vnd.mermaid": (input) => ({ html: renderCoreArtifact(input).html }),
-  "text/markdown": (input) => ({ html: renderCoreArtifact(input).html }),
+  "text/markdown": (input) => ({
+    html: renderCoreArtifact(input).html,
+    hasAssetBase: hasAssets(input),
+  }),
   "text/mdx": async (input) => {
     const rendered = await renderReactArtifact({
       artifactId: input.artifactId,
@@ -71,17 +81,22 @@ export const RENDERER_REGISTRY: Readonly<Record<ArtifactMimeType, PreviewRendere
       nonce: input.nonce,
       targetOrigin: input.targetOrigin,
       allowedOrigins: input.allowedOrigins,
+      assetBaseUrl: input.assetBaseUrl,
+      assetPaths: input.assetPaths,
       initialTheme: input.initialTheme,
       cdnBaseUrl: input.cdnBaseUrl,
       cache: input.cache,
     });
-    return { html: rendered.html };
+    return { html: rendered.html, hasAssetBase: rendered.hasAssetBase };
   },
   "text/code": (input) => ({ html: renderCoreArtifact(input).html }),
   "text/csv": (input) => ({ html: renderCsvArtifact(input) }),
   "application/json": (input) => ({ html: renderJsonArtifact(input) }),
   "application/vnd.arti.vega-lite": (input) => ({ html: renderVegaLiteArtifact(input) }),
-  "text/vnd.slides": (input) => ({ html: renderSlidesArtifact(input) }),
+  "text/vnd.slides": (input) => ({
+    html: renderSlidesArtifact(input),
+    hasAssetBase: hasAssets(input),
+  }),
 };
 
 export async function renderArtifact(input: PreviewRenderInput): Promise<PreviewRenderOutput> {

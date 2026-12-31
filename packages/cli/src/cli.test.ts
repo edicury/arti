@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -554,6 +562,186 @@ describe("CLI commands end-to-end with injectable fetch", () => {
   });
 });
 
+describe("image assets", () => {
+  // Not valid UTF-8, so any decode/encode round trip changes the bytes.
+  const imageBytes = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe,
+  ]);
+  const artifactId = createArtifactId();
+
+  interface Recorded {
+    readonly path: string;
+    readonly body: unknown;
+    readonly headers: Headers;
+  }
+
+  function setup(respond: (pathname: string) => Response | undefined) {
+    const cwd = createTempDir("arti-cli-assets-");
+    const requests: Recorded[] = [];
+    const fetchFn: FetchFn = async (input, init) => {
+      const { pathname } = new URL(String(input));
+      requests.push({ path: pathname, body: init?.body, headers: new Headers(init?.headers) });
+      return (
+        respond(pathname) ??
+        jsonResponse({ error: { code: "NOT_FOUND", message: "Not found" } }, 404)
+      );
+    };
+    const run = (...argv: string[]) =>
+      execCli(argv, {
+        cwd,
+        fetchFn,
+        configPath: path.join(cwd, ".config.json"),
+        env: { ARTI_API_KEY: "arti_test_key" },
+      });
+    return { cwd, requests, run };
+  }
+
+  const uploadResponse = (pathname: string) =>
+    pathname === `/v1/artifacts/${artifactId}/assets`
+      ? jsonResponse(
+          {
+            artifactId,
+            version: { versionNumber: 2 },
+            assets: [{ path: "assets/hero.png", mimeType: "image/png", sizeBytes: 11 }],
+          },
+          201,
+        )
+      : undefined;
+
+  function writeProject(cwd: string): void {
+    writeFileSync(
+      path.join(cwd, "arti.json"),
+      JSON.stringify({ artifactId, title: "App", mimeType: "text/html", entrypoint: "index.html" }),
+    );
+    writeFileSync(path.join(cwd, "index.html"), "<img src='img/my hero.png'>");
+    mkdirSync(path.join(cwd, "img"));
+    writeFileSync(path.join(cwd, "img", "my hero.png"), imageBytes);
+  }
+
+  it("uploads raw bytes with the destination path as the field name", async () => {
+    const { cwd, requests, run } = setup(uploadResponse);
+    writeFileSync(path.join(cwd, "hero.png"), imageBytes);
+    writeFileSync(path.join(cwd, "b.webp"), imageBytes);
+
+    const res = await run("upload", artifactId, "hero.png", "b.webp", "--message", "Add images");
+    expect(res.stderr).toBe("");
+    expect(res.code).toBe(EXIT_OK);
+    expect(res.stdout).toContain(`Uploaded 1 image(s) to ${artifactId} v2`);
+
+    const request = requests[0];
+    expect(request?.headers.get("authorization")).toBe("Bearer arti_test_key");
+    expect(request?.headers.has("content-type")).toBe(false);
+    const form = request?.body as FormData;
+    expect([...form.keys()]).toEqual(["changeSummary", "assets/hero.png", "assets/b.webp"]);
+    expect(form.get("changeSummary")).toBe("Add images");
+    const file = form.get("assets/hero.png") as File;
+    expect(file.type).toBe("image/png");
+    expect(Buffer.from(await file.arrayBuffer()).equals(imageBytes)).toBe(true);
+  });
+
+  it("maps --dir and --path to destination paths", async () => {
+    const { cwd, requests, run } = setup(uploadResponse);
+    writeFileSync(path.join(cwd, "hero.png"), imageBytes);
+
+    await run("upload", artifactId, "hero.png", "--dir", ".");
+    await run("upload", artifactId, "hero.png", "--dir", "img/icons");
+    await run("upload", artifactId, "hero.png", "--path", "cover/main.png");
+    expect(requests.map((r) => [...(r.body as FormData).keys()])).toEqual([
+      ["hero.png"],
+      ["img/icons/hero.png"],
+      ["cover/main.png"],
+    ]);
+  });
+
+  it("rejects invalid uploads before sending anything", async () => {
+    const { cwd, requests, run } = setup(uploadResponse);
+    mkdirSync(path.join(cwd, "sub"));
+    for (const name of ["logo.svg", "hero.png", "sub/hero.png"]) {
+      writeFileSync(path.join(cwd, name), imageBytes);
+    }
+    writeFileSync(path.join(cwd, "big.png"), Buffer.alloc(10 * 1024 * 1024 + 1));
+
+    for (const args of [
+      [],
+      ["logo.svg"],
+      ["missing.png"],
+      ["big.png"],
+      ["hero.png", "sub/hero.png"],
+      ["hero.png", "--dir", "../up"],
+      ["hero.png", "sub/hero.png", "--path", "a.png"],
+    ]) {
+      const res = await run("upload", artifactId, ...args);
+      expect(res.code, args.join(" ")).toBe(EXIT_VALIDATION_ERROR);
+    }
+    expect(requests).toEqual([]);
+  });
+
+  it("skips images in a directory push and prints the upload command", async () => {
+    const { cwd, requests, run } = setup((pathname) =>
+      pathname === `/v1/artifacts/${artifactId}/versions`
+        ? jsonResponse({ version: { versionNumber: 2 }, files: [] }, 201)
+        : undefined,
+    );
+    writeProject(cwd);
+
+    const res = await run("push");
+    expect(res.code).toBe(EXIT_OK);
+    expect(JSON.parse(String(requests[0]?.body)).files).toEqual({
+      "index.html": "<img src='img/my hero.png'>",
+    });
+    expect(res.stderr).toContain("skipped 1 image(s)");
+    expect(res.stderr).toContain(`arti upload ${artifactId} 'img/my hero.png' --dir img`);
+
+    const single = await run("push", artifactId, "img/my hero.png");
+    expect(single.code).toBe(EXIT_VALIDATION_ERROR);
+    expect(single.stderr).toContain("arti upload");
+    expect(requests).toHaveLength(1);
+  });
+
+  it("sends skipped images as assetPaths when validating", async () => {
+    const { cwd, requests, run } = setup((pathname) =>
+      pathname === "/v1/artifacts/validate"
+        ? jsonResponse({ ok: true, diagnostics: [], durationMs: 1 })
+        : undefined,
+    );
+    writeProject(cwd);
+
+    expect((await run("validate")).code).toBe(EXIT_OK);
+    const body = JSON.parse(String(requests[0]?.body));
+    expect(Object.keys(body.files)).toEqual(["index.html"]);
+    expect(body.assetPaths).toEqual(["img/my hero.png"]);
+  });
+
+  it("pulls images as raw bytes", async () => {
+    const { cwd, run } = setup((pathname) => {
+      if (pathname === `/v1/artifacts/${artifactId}`) {
+        return jsonResponse({
+          artifact: {
+            id: artifactId,
+            title: "App",
+            mimeType: "text/html",
+            entrypoint: "index.html",
+            visibility: "private",
+            tags: [],
+          },
+        });
+      }
+      if (pathname.endsWith("/versions/latest")) {
+        return jsonResponse({
+          version: { versionNumber: 1 },
+          files: [{ path: "assets/hero.png", mimeType: "image/png" }],
+        });
+      }
+      return pathname.endsWith("/files/assets/hero.png") ? new Response(imageBytes) : undefined;
+    });
+
+    const res = await run("pull", artifactId, "out");
+    expect(res.stderr).toBe("");
+    expect(res.code).toBe(EXIT_OK);
+    expect(readFileSync(path.join(cwd, "out/assets/hero.png")).equals(imageBytes)).toBe(true);
+  });
+});
+
 describe("mcp-config generation and safe JSON merge", () => {
   it("generates claude-code config and preserves unrelated existing MCP servers on --write", async () => {
     const workDir = createTempDir("arti-cli-mcp-");
@@ -638,7 +826,7 @@ describe("mcp-config generation and safe JSON merge", () => {
 });
 
 describe("skills/arti documentation consistency", () => {
-  it("documents all 26 MCP_TOOL_NAMES from @arti/shared in SKILL.md and references/mcp-tools.md", () => {
+  it("documents every MCP tool from @arti/shared in SKILL.md and references/mcp-tools.md", () => {
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
     const skillMdPath = path.join(repoRoot, "skills", "arti", "SKILL.md");
     const mcpToolsMdPath = path.join(repoRoot, "skills", "arti", "references", "mcp-tools.md");
@@ -646,13 +834,14 @@ describe("skills/arti documentation consistency", () => {
     const skillMd = readFileSync(skillMdPath, "utf8");
     const mcpToolsMd = readFileSync(mcpToolsMdPath, "utf8");
 
-    expect(MCP_TOOL_NAMES).toHaveLength(26);
     for (const toolName of MCP_TOOL_NAMES) {
-      expect(skillMd, `skills/arti/SKILL.md missing MCP tool "${toolName}"`).toContain(toolName);
+      expect(skillMd, `skills/arti/SKILL.md missing MCP tool "${toolName}"`).toContain(
+        `\`${toolName}\``,
+      );
       expect(
         mcpToolsMd,
         `skills/arti/references/mcp-tools.md missing MCP tool "${toolName}"`,
-      ).toContain(toolName);
+      ).toContain(`\`${toolName}\``);
     }
   });
 });

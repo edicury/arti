@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -5,6 +6,7 @@ import { createDeliveryGatedWorkflow } from "@arti/shared";
 import { describe, expect, it } from "vitest";
 import { buildDefaultRuntimeCapabilities, type FetchFn } from "./api-client.js";
 import { createMcpApp } from "./app.js";
+import { buildAssetUploadCommand, describeUnsupportedAssetPath } from "./asset-upload.js";
 import { type McpConfig, parseMcpConfig } from "./config.js";
 import { ARTI_TOOL_NAMES, RUNTIME_CAPABILITIES_URI } from "./tools.js";
 
@@ -3873,5 +3875,186 @@ describe("@arti/mcp Streamable HTTP server", () => {
     expect(deniedText).toContain("Inspect availableTransitions via get_card");
     expect(deniedText).not.toContain("Verify your token has the required scope");
     expect(recordedCalls.every((c) => c.clientHeader === "mcp")).toBe(true);
+  });
+});
+
+/** Runs the command in a real shell with a stub curl and returns the arguments curl received. */
+function parseCurlArgs(command: string): string[] {
+  const output = execFileSync("/bin/sh", ["-c", `curl() { printf '%s\\0' "$@"; }\n${command}`], {
+    encoding: "utf8",
+  });
+  return output.split("\0").slice(0, -1);
+}
+
+describe("buildAssetUploadCommand", () => {
+  const url = "http://localhost:4000/v1/artifacts/art_1/assets/upload?ticket=a.b.c";
+
+  it("builds one -F per path", () => {
+    expect(buildAssetUploadCommand(url, ["assets/hero.avif", "assets/logo.png"])).toBe(
+      `curl -sSf -X POST '${url}' -F 'assets/hero.avif=@./hero.avif' -F 'assets/logo.png=@./logo.png'`,
+    );
+  });
+
+  it("keeps shell and curl metacharacters literal", () => {
+    const command = buildAssetUploadCommand(url, [
+      "assets/my hero.png",
+      "assets/it's $(touch pwned) `id`.png",
+      "assets/a;type-x,b.png",
+      'assets/say "hi".png',
+    ]);
+    expect(parseCurlArgs(command)).toEqual([
+      "-sSf",
+      "-X",
+      "POST",
+      url,
+      "-F",
+      "assets/my hero.png=@./my hero.png",
+      "-F",
+      "assets/it's $(touch pwned) `id`.png=@./it's $(touch pwned) `id`.png",
+      "-F",
+      'assets/a;type-x,b.png=@"./a;type-x,b.png"',
+      "-F",
+      'assets/say "hi".png=@"./say \\"hi\\".png"',
+    ]);
+  });
+
+  it("uses full local paths when basenames collide", () => {
+    expect(parseCurlArgs(buildAssetUploadCommand(url, ["a/x.png", "b/x.png"]))).toEqual(
+      expect.arrayContaining(["a/x.png=@./a/x.png", "b/x.png=@./b/x.png"]),
+    );
+  });
+
+  it("reports paths that curl cannot send as a field name", () => {
+    expect(describeUnsupportedAssetPath("assets/a=b.png")).toContain("rename");
+    expect(describeUnsupportedAssetPath("assets/a%22b.png")).toContain("rename");
+    expect(describeUnsupportedAssetPath("assets/a;b, c.png")).toBeNull();
+  });
+});
+
+describe("artifact image assets", () => {
+  const uploadUrl = `http://localhost:4000/v1/artifacts/${ARTIFACT_ID}/assets/upload?ticket=a.b.c`;
+  const files = [
+    SAMPLE_FILE,
+    { ...SAMPLE_FILE, path: "assets/hero.avif", sizeBytes: 2048, mimeType: "image/avif" },
+  ];
+
+  interface ToolResult {
+    readonly isError?: boolean;
+    readonly content: Array<{ readonly text?: string }>;
+    readonly structuredContent?: Record<string, unknown>;
+  }
+
+  async function setup() {
+    const requests: Array<{ readonly path: string; readonly body: unknown }> = [];
+    const fetchFn: FetchFn = async (input, init) => {
+      const { pathname } = new URL(String(input));
+      requests.push({
+        path: pathname,
+        body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      });
+      if (pathname === `/v1/artifacts/${ARTIFACT_ID}/assets/upload-ticket`) {
+        const { paths } = JSON.parse(String(init?.body)) as { paths: string[] };
+        return jsonResponse(
+          {
+            ticket: "a.b.c",
+            uploadUrl,
+            expiresAt: NOW,
+            artifactId: ARTIFACT_ID,
+            paths,
+            maxBytes: 25 * 1024 * 1024,
+            maxAssetBytes: 10 * 1024 * 1024,
+            allowedMimeTypes: ["image/png", "image/avif"],
+          },
+          201,
+        );
+      }
+      if (pathname === `/v1/artifacts/${ARTIFACT_ID}`) {
+        return jsonResponse({ artifact: SAMPLE_ARTIFACT, latestVersion: SAMPLE_VERSION_1, files });
+      }
+      if (pathname.endsWith("/files/App.tsx")) return new Response("source");
+      if (pathname === "/v1/artifacts/validate") {
+        return jsonResponse({ ok: true, durationMs: 1, diagnostics: [] });
+      }
+      return jsonResponse({ error: { code: "NOT_FOUND", message: pathname } }, 404);
+    };
+    const app = createMcpApp({ config: makeConfig(), fetchFn });
+    const headers = { "Mcp-Session-Id": await initializeSession(app) };
+    const callTool = async (name: string, args: Record<string, unknown>) => {
+      const { json } = await mcpPost(
+        app,
+        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } },
+        headers,
+      );
+      return json?.result as unknown as ToolResult;
+    };
+    return { callTool, requests };
+  }
+
+  it("mints an upload ticket and returns a ready-to-run curl command", async () => {
+    const { callTool, requests } = await setup();
+    const result = await callTool("create_artifact_asset_upload_ticket", {
+      artifactId: ARTIFACT_ID,
+      paths: ["assets/hero.avif"],
+      changeSummary: "Add hero",
+      ttlSeconds: 60,
+    });
+
+    expect(result.isError).toBeUndefined();
+    const command = `curl -sSf -X POST '${uploadUrl}' -F 'assets/hero.avif=@./hero.avif'`;
+    const text = result.content[0]?.text ?? "";
+    expect(text).toContain(command);
+    expect(text).toContain(`Expires at: ${NOW} (single-use)`);
+    expect(text).toContain("10 MiB per file, 25 MiB for the whole upload");
+    expect(text).toContain("Do NOT read the images or pass base64");
+    expect(result.structuredContent).toMatchObject({ uploadUrl, uploadCommand: command });
+    expect(requests.find((r) => r.path.endsWith("/upload-ticket"))?.body).toEqual({
+      paths: ["assets/hero.avif"],
+      changeSummary: "Add hero",
+      ttlSeconds: 60,
+    });
+  });
+
+  it("rejects invalid paths, paths curl cannot send, and SVG, without minting a ticket", async () => {
+    const { callTool, requests } = await setup();
+    for (const path of ["assets/a=b.png", "assets/logo.svg", "../up.png"]) {
+      const result = await callTool("create_artifact_asset_upload_ticket", {
+        artifactId: ARTIFACT_ID,
+        paths: [path],
+      });
+      expect(result.isError).toBe(true);
+    }
+    expect(requests.some((r) => r.path.endsWith("/upload-ticket"))).toBe(false);
+  });
+
+  it("lists assets in get_artifact without downloading them as text", async () => {
+    const { callTool, requests } = await setup();
+    const all = await callTool("get_artifact", { artifactId: ARTIFACT_ID, includeContent: true });
+    expect(all.structuredContent?.contents).toEqual({ "App.tsx": "source" });
+    expect(all.structuredContent?.files).toHaveLength(2);
+    expect(all.structuredContent?.notes).toBeUndefined();
+    expect(all.content[0]?.text).toContain("- assets/hero.avif (image/avif, 2 KiB)");
+
+    const requested = await callTool("get_artifact", {
+      artifactId: ARTIFACT_ID,
+      includeContent: true,
+      paths: ["assets/hero.avif"],
+    });
+    expect(requested.structuredContent?.contents).toEqual({});
+    expect(requested.structuredContent?.notes).toEqual([
+      "assets/hero.avif is a binary asset (image/avif, 2 KiB); its content is not returned as text.",
+    ]);
+    expect(requested.content[0]?.text).toContain("is a binary asset");
+    expect(requests.some((r) => r.path.includes("/files/assets"))).toBe(false);
+  });
+
+  it("passes assetPaths to validation", async () => {
+    const { callTool, requests } = await setup();
+    const input = {
+      mimeType: "application/vnd.arti.react",
+      content: 'import hero from "./assets/hero.avif";',
+      assetPaths: ["assets/hero.avif"],
+    };
+    await callTool("validate_artifact", input);
+    expect(requests.at(-1)).toEqual({ path: "/v1/artifacts/validate", body: input });
   });
 });

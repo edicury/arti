@@ -11,6 +11,7 @@ export const MCP_TOOL_NAMES = [
   "delete_artifact",
   "validate_artifact",
   "inspect_artifact",
+  "create_artifact_asset_upload_ticket",
   "list_runtime_capabilities",
   "create_folder",
   "list_folders",
@@ -110,6 +111,13 @@ export const MCP_TOOL_ANNOTATIONS: Readonly<Record<McpToolName, McpToolAnnotatio
     readOnlyHint: true,
     destructiveHint: false,
     idempotentHint: true,
+    openWorldHint: false,
+  },
+  create_artifact_asset_upload_ticket: {
+    title: "Create Artifact Asset Upload Ticket",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
     openWorldHint: false,
   },
   list_runtime_capabilities: {
@@ -281,6 +289,8 @@ export const validateArtifactRequestSchema = z
     entrypoint: z.string().min(1).optional(),
     content: z.string().optional(),
     files: z.record(z.string(), z.string()).optional(),
+    /** Uploaded asset paths the source may import; only their paths are needed to validate. */
+    assetPaths: z.array(z.string().min(1).max(255)).max(500).optional(),
   })
   .superRefine((data, ctx) => {
     const hasContent = data.content !== undefined;

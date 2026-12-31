@@ -1,3 +1,4 @@
+import { artifactAssetMimeTypeForPath } from "@arti/shared";
 import { compile as compileMdx } from "@mdx-js/mdx";
 import * as esbuild from "esbuild-wasm";
 import { transform as sucraseTransform, type Transform } from "sucrase";
@@ -19,6 +20,7 @@ import type {
 } from "./types.js";
 
 const VFS_NAMESPACE = "arti-vfs";
+const ASSET_NAMESPACE = "arti-asset";
 const PROBE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js", ".mjs", ".css", ".json"] as const;
 const INDEX_FILES = ["/index.tsx", "/index.ts", "/index.jsx", "/index.js", "/index.mjs"] as const;
 
@@ -99,6 +101,76 @@ function probeVfsFile(files: ReadonlyMap<string, string>, candidate: string): st
     }
   }
   return null;
+}
+
+interface AssetReference {
+  /** VFS path of the asset, without the query or fragment. */
+  readonly path: string;
+  /** Query and fragment as written, or an empty string. */
+  readonly suffix: string;
+}
+
+function splitUrlSuffix(spec: string): AssetReference {
+  const idx = spec.search(/[?#]/);
+  return idx === -1
+    ? { path: spec, suffix: "" }
+    : { path: spec.slice(0, idx), suffix: spec.slice(idx) };
+}
+
+/** Candidate VFS paths for a specifier, in the order the text resolver tries them. */
+function assetCandidates(spec: string, importer: string): string[] {
+  if (spec.startsWith("@/")) {
+    const rest = spec.slice(2);
+    return [normalizeVfsKey(`src/${rest}`), normalizeVfsKey(rest)];
+  }
+  const candidate = resolveRelativePosix(dirnamePosix(importer), spec);
+  return candidate === null ? [] : [candidate];
+}
+
+function resolveAsset(
+  assetPaths: ReadonlySet<string>,
+  spec: string,
+  importer: string,
+): AssetReference | null {
+  if (assetPaths.size === 0) {
+    return null;
+  }
+  // A literal "?" or "#" in a file name wins over reading it as a URL suffix.
+  const split = splitUrlSuffix(spec);
+  const attempts: AssetReference[] = [{ path: spec, suffix: "" }, split];
+  try {
+    attempts.push({ path: decodeURIComponent(split.path), suffix: split.suffix });
+  } catch {
+    // Not valid percent-encoding, so only the literal spellings apply.
+  }
+  for (const attempt of attempts) {
+    for (const candidate of assetCandidates(attempt.path, importer)) {
+      if (assetPaths.has(candidate)) {
+        return { path: candidate, suffix: attempt.suffix };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * URL of an asset relative to the VFS root. The page's <base> supplies the rest: compiled output is
+ * cached and shared between viewers, so it must never hold an absolute URL or a preview token.
+ */
+function assetUrl(asset: AssetReference): string {
+  return asset.path.split("/").map(encodeURIComponent).join("/") + asset.suffix;
+}
+
+function unresolvedImportMessage(spec: string, importer: string, fallback: string): string {
+  const { path } = splitUrlSuffix(spec);
+  if (artifactAssetMimeTypeForPath(path) === null) {
+    return fallback;
+  }
+  const expected = assetCandidates(path, importer).at(-1);
+  if (expected === undefined) {
+    return fallback;
+  }
+  return `Image "${spec}" imported from "${importer}" is not in this artifact version. Upload it to "${expected}" with the create_artifact_asset_upload_ticket tool, then compile again.`;
 }
 
 function loaderForPath(filePath: string): esbuild.Loader {
@@ -303,6 +375,7 @@ function parseEsbuildErrors(
 
 function createArtiVfsPlugin(
   files: ReadonlyMap<string, string>,
+  assetPaths: ReadonlySet<string>,
   normalizedEntrypoint: string,
   externalSpecifiers: Set<string>,
 ): esbuild.Plugin {
@@ -327,6 +400,15 @@ function createArtiVfsPlugin(
           return { path: spec, external: true };
         }
 
+        // CSS url() -> VFS-root-relative URL, left for the browser to load. A bare url(a.png) is
+        // relative to the stylesheet, as in a browser.
+        if (args.kind === "url-token") {
+          const asset = resolveAsset(assetPaths, spec, args.importer);
+          if (asset !== null) {
+            return { path: assetUrl(asset), external: true };
+          }
+        }
+
         // Relative imports -> resolve strictly inside VFS
         if (isRelativeImport(spec)) {
           const importerDir = dirnamePosix(args.importer);
@@ -337,10 +419,18 @@ function createArtiVfsPlugin(
               return { path: resolved, namespace: VFS_NAMESPACE };
             }
           }
+          const asset = resolveAsset(assetPaths, spec, args.importer);
+          if (asset !== null) {
+            return { path: asset.path, namespace: ASSET_NAMESPACE };
+          }
           return {
             errors: [
               {
-                text: `Could not resolve "${spec}" from "${args.importer || normalizedEntrypoint}" in artifact VFS`,
+                text: unresolvedImportMessage(
+                  spec,
+                  args.importer || normalizedEntrypoint,
+                  `Could not resolve "${spec}" from "${args.importer || normalizedEntrypoint}" in artifact VFS`,
+                ),
               },
             ],
           };
@@ -357,10 +447,18 @@ function createArtiVfsPlugin(
           if (fromRoot !== null) {
             return { path: fromRoot, namespace: VFS_NAMESPACE };
           }
+          const asset = resolveAsset(assetPaths, spec, args.importer);
+          if (asset !== null) {
+            return { path: asset.path, namespace: ASSET_NAMESPACE };
+          }
           return {
             errors: [
               {
-                text: `Could not resolve alias "${spec}" from "${args.importer || normalizedEntrypoint}" in artifact VFS`,
+                text: unresolvedImportMessage(
+                  spec,
+                  args.importer || normalizedEntrypoint,
+                  `Could not resolve alias "${spec}" from "${args.importer || normalizedEntrypoint}" in artifact VFS`,
+                ),
               },
             ],
           };
@@ -383,6 +481,11 @@ function createArtiVfsPlugin(
           loader: loaderForPath(args.path),
         };
       });
+
+      build.onLoad({ filter: /.*/, namespace: ASSET_NAMESPACE }, (args: esbuild.OnLoadArgs) => ({
+        contents: `export default ${JSON.stringify(assetUrl({ path: args.path, suffix: "" }))};`,
+        loader: "js",
+      }));
     },
   };
 }
@@ -399,6 +502,8 @@ export async function compileArtifact(
   for (const [rawPath, content] of Object.entries(input.files)) {
     vfsFiles.set(normalizeVfsKey(rawPath), content);
   }
+
+  const assetPaths = new Set((input.assetPaths ?? []).map(normalizeVfsKey));
 
   const normalizedEntrypoint = normalizeVfsKey(input.entrypoint);
   const rawEntrySource = vfsFiles.get(normalizedEntrypoint);
@@ -502,6 +607,7 @@ export async function compileArtifact(
     importMap,
     mimeType: input.mimeType,
     entrypoint: normalizedEntrypoint,
+    assetPaths: Array.from(assetPaths),
   });
 
   if (cache !== undefined) {
@@ -574,7 +680,9 @@ export async function compileArtifact(
       target: "es2022",
       outdir: "out",
       logLevel: "silent",
-      plugins: [createArtiVfsPlugin(workingFiles, effectiveEntrypoint, discoveredExternals)],
+      plugins: [
+        createArtiVfsPlugin(workingFiles, assetPaths, effectiveEntrypoint, discoveredExternals),
+      ],
     });
 
     let js = "";

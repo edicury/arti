@@ -1,6 +1,8 @@
 import {
   type ArtifactMimeType,
+  artifactAssetMimeTypeForPath,
   artifactMimeTypeSchema,
+  isArtifactAssetMimeType,
   publicShareResponseSchema,
 } from "@arti/shared";
 import { z } from "zod";
@@ -14,6 +16,8 @@ export interface PreviewArtifactPayload {
   readonly content: string;
   readonly files?: Record<string, string> | undefined;
   readonly treeHash?: string | undefined;
+  /** VFS paths of binary assets. Their bytes are never part of `files`. */
+  readonly assetPaths?: readonly string[] | undefined;
 }
 
 export interface PreviewAssetPayload {
@@ -63,7 +67,31 @@ const previewArtifactPayloadSchema = z.object({
   content: z.string(),
   files: z.record(z.string(), z.string()).optional(),
   treeHash: z.string().min(1).optional(),
+  assetPaths: z.array(z.string().min(1)).optional(),
 });
+
+interface ManifestFile {
+  readonly path: string;
+  readonly mimeType?: string | undefined;
+}
+
+function isAssetFile(file: ManifestFile): boolean {
+  return file.mimeType !== undefined
+    ? isArtifactAssetMimeType(file.mimeType)
+    : artifactAssetMimeTypeForPath(file.path) !== null;
+}
+
+function splitManifestFiles(files: readonly ManifestFile[]): {
+  readonly textPaths: string[];
+  readonly assetPaths: string[];
+} {
+  const textPaths: string[] = [];
+  const assetPaths: string[] = [];
+  for (const file of files) {
+    (isAssetFile(file) ? assetPaths : textPaths).push(file.path);
+  }
+  return { textPaths, assetPaths };
+}
 
 function encodeVfsPathSegments(vfsPath: string): string {
   return vfsPath
@@ -135,15 +163,18 @@ export class HttpPreviewFetcher implements PreviewFetcher {
           versionNumber: z.number().int(),
           treeHash: z.string().min(1),
         }),
-        files: z.array(z.object({ path: z.string().min(1) })),
+        files: z.array(
+          z.object({ path: z.string().min(1), mimeType: z.string().min(1).optional() }),
+        ),
       })
       .parse(raw);
 
     const decoder = new TextDecoder("utf-8");
     const mimeType = manifest.artifact.mimeType;
+    const { textPaths, assetPaths } = splitManifestFiles(manifest.files);
 
     if (mimeType === "application/vnd.arti.react" || mimeType === "text/mdx") {
-      const filePaths = new Set(manifest.files.map((file) => file.path));
+      const filePaths = new Set(textPaths);
       filePaths.add(manifest.artifact.entrypoint);
 
       const fetchedEntries = await Promise.all(
@@ -182,6 +213,7 @@ export class HttpPreviewFetcher implements PreviewFetcher {
         content,
         files,
         treeHash: manifest.version.treeHash,
+        assetPaths,
       };
     }
 
@@ -203,6 +235,7 @@ export class HttpPreviewFetcher implements PreviewFetcher {
       entrypoint: manifest.artifact.entrypoint,
       content: decoder.decode(asset.bytes),
       treeHash: manifest.version.treeHash,
+      assetPaths,
     };
   }
 
@@ -259,9 +292,10 @@ export class HttpPreviewFetcher implements PreviewFetcher {
     const parsed = publicShareResponseSchema.parse(rawMeta);
     const decoder = new TextDecoder("utf-8");
     const mimeType = parsed.artifact.mimeType;
+    const { textPaths, assetPaths } = splitManifestFiles(parsed.files);
 
     if (mimeType === "application/vnd.arti.react" || mimeType === "text/mdx") {
-      const filePaths = new Set(parsed.files.map((file) => file.path));
+      const filePaths = new Set(textPaths);
       filePaths.add(parsed.artifact.entrypoint);
 
       const fetchedEntries = await Promise.all(
@@ -295,6 +329,7 @@ export class HttpPreviewFetcher implements PreviewFetcher {
         content,
         files,
         treeHash: parsed.version.treeHash,
+        assetPaths,
       };
     }
 
@@ -317,6 +352,7 @@ export class HttpPreviewFetcher implements PreviewFetcher {
       entrypoint: parsed.artifact.entrypoint,
       content,
       treeHash: parsed.version.treeHash,
+      assetPaths,
     };
   }
 

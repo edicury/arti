@@ -1,4 +1,6 @@
 import {
+  MAX_ARTIFACT_ASSET_BYTES,
+  MAX_ARTIFACT_ASSETS_TOTAL_BYTES,
   MAX_BOARD_ATTACHMENT_BYTES,
   MAX_BOARD_ATTACHMENTS_PER_CARD,
   MAX_BOARD_CARD_ATTACHMENTS_TOTAL_BYTES,
@@ -61,6 +63,11 @@ export const apiConfigSchema = z.object({
   storageLocalDir: envString("./data/blobs"),
   maxArtifactBytes: envInt(5_242_880),
   maxFilesPerVersion: envInt(100),
+  maxArtifactAssetBytes: envInt(MAX_ARTIFACT_ASSET_BYTES, MAX_ARTIFACT_ASSET_BYTES),
+  maxArtifactAssetsTotalBytes: envInt(
+    MAX_ARTIFACT_ASSETS_TOTAL_BYTES,
+    MAX_ARTIFACT_ASSETS_TOTAL_BYTES,
+  ),
   maxBoardAttachmentBytes: envInt(MAX_BOARD_ATTACHMENT_BYTES),
   maxBoardAttachmentsPerCard: envInt(MAX_BOARD_ATTACHMENTS_PER_CARD),
   maxBoardCardAttachmentsTotalBytes: envInt(MAX_BOARD_CARD_ATTACHMENTS_TOTAL_BYTES),
@@ -111,6 +118,8 @@ export function parseApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig 
     storageLocalDir: env.STORAGE_LOCAL_DIR,
     maxArtifactBytes: env.MAX_ARTIFACT_BYTES,
     maxFilesPerVersion: env.MAX_FILES_PER_VERSION,
+    maxArtifactAssetBytes: env.MAX_ARTIFACT_ASSET_BYTES,
+    maxArtifactAssetsTotalBytes: env.MAX_ARTIFACT_ASSETS_TOTAL_BYTES,
     maxBoardAttachmentBytes: env.MAX_BOARD_ATTACHMENT_BYTES,
     maxBoardAttachmentsPerCard: env.MAX_BOARD_ATTACHMENTS_PER_CARD,
     maxBoardCardAttachmentsTotalBytes: env.MAX_BOARD_CARD_ATTACHMENTS_TOTAL_BYTES,

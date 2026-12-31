@@ -198,6 +198,11 @@ export class AttachmentUploadTicketReplayGuard {
     return true;
   }
 
+  /** Makes a consumed jti usable again; call only when the upload it was reserved for failed. */
+  release(jti: string): void {
+    this.consumed.delete(jti);
+  }
+
   size(): number {
     return this.consumed.size;
   }

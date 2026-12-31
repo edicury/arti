@@ -47,6 +47,8 @@ import {
   downloadBytes,
   downloadDataUrl,
   fetchRenderedStandaloneHtml,
+  loadAssets,
+  partitionVersionFiles,
 } from "../lib/exporter";
 import {
   type BridgeHostCapabilities,
@@ -207,7 +209,7 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
   useEffect(() => {
     const detail = versionDetailQuery.data;
     if (detail === undefined) return;
-    const filesList = detail.files;
+    const filesList = partitionVersionFiles(detail.files).textFiles;
     let cancelled = false;
 
     async function loadAllFiles(): Promise<void> {
@@ -702,6 +704,53 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
     return a.localeCompare(b);
   });
 
+  const { assetFiles } = partitionVersionFiles(versionDetailQuery.data?.files ?? []);
+  const loadVersionAssets = () =>
+    loadAssets(assetFiles, (path) =>
+      apiClient.getVersionFileBytes(artifactId, activeVersion, path),
+    );
+
+  const handleDownloadZip = async (): Promise<void> => {
+    setExportMenuOpen(false);
+    try {
+      const assets = await loadVersionAssets();
+      const bytes = buildZipBytes({
+        ...draftFiles,
+        ...Object.fromEntries(assets.map((asset) => [asset.path, asset.bytes])),
+      });
+      downloadBytes(
+        bytes,
+        `${safeSlugName(artifact.title)}-v${activeVersion}.zip`,
+        "application/zip",
+      );
+    } catch (err) {
+      setSaveError(err instanceof ApiClientError ? err.message : "Failed to export ZIP archive");
+    }
+  };
+
+  const handleDownloadHtml = async (): Promise<void> => {
+    setExportMenuOpen(false);
+    try {
+      const html = await fetchRenderedStandaloneHtml({
+        previewUrl: iframeSrc,
+        theme,
+        fallback: {
+          title: artifact.title,
+          mimeType: artifact.mimeType,
+          content: draftFiles[artifact.entrypoint] ?? Object.values(draftFiles)[0] ?? "",
+        },
+        assets: await loadVersionAssets(),
+      });
+      downloadBytes(
+        html,
+        `${safeSlugName(artifact.title)}-v${activeVersion}.html`,
+        "text/html;charset=utf-8",
+      );
+    } catch (err) {
+      setSaveError(err instanceof ApiClientError ? err.message : "Failed to export HTML");
+    }
+  };
+
   const versions = [...(versionsQuery.data?.items ?? [])].sort(
     (a, b) => b.versionNumber - a.versionNumber,
   );
@@ -877,15 +926,7 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      const bytes = buildZipBytes(draftFiles);
-                      downloadBytes(
-                        bytes,
-                        `${safeSlugName(artifact.title)}-v${activeVersion}.zip`,
-                        "application/zip",
-                      );
-                      setExportMenuOpen(false);
-                    }}
+                    onClick={() => void handleDownloadZip()}
                     className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
                   >
                     <FileArchive className="h-3.5 w-3.5" />
@@ -893,26 +934,7 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setExportMenuOpen(false);
-                      const entryContent =
-                        draftFiles[artifact.entrypoint] ?? Object.values(draftFiles)[0] ?? "";
-                      void fetchRenderedStandaloneHtml({
-                        previewUrl: iframeSrc,
-                        theme,
-                        fallback: {
-                          title: artifact.title,
-                          mimeType: artifact.mimeType,
-                          content: entryContent,
-                        },
-                      }).then((html) => {
-                        downloadBytes(
-                          html,
-                          `${safeSlugName(artifact.title)}-v${activeVersion}.html`,
-                          "text/html;charset=utf-8",
-                        );
-                      });
-                    }}
+                    onClick={() => void handleDownloadHtml()}
                     className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
                   >
                     <Download className="h-3.5 w-3.5" />
@@ -1155,6 +1177,19 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
                     </div>
                   );
                 })}
+                {assetFiles.map((file) => (
+                  <div
+                    key={file.path}
+                    title={`${file.mimeType}, uploaded asset (kept when you save)`}
+                    className="flex items-center gap-1.5 px-2 py-1.5 font-mono text-xs text-zinc-500 dark:text-zinc-400"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                    <span className="min-w-0 flex-1 truncate">{file.path}</span>
+                    <span className="shrink-0 text-[10px]">
+                      {Math.max(1, Math.round(file.sizeBytes / 1024))} KB
+                    </span>
+                  </div>
+                ))}
               </div>
             </aside>
 

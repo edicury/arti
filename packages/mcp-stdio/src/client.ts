@@ -1,5 +1,7 @@
 import {
   type Artifact,
+  type ArtifactAssetUploadTicketRequest,
+  type ArtifactAssetUploadTicketResponse,
   type ArtifactDetailResponse,
   type ArtifactListResponse,
   type ArtifactMimeType,
@@ -60,6 +62,7 @@ export interface StdioValidateArtifactInput {
   readonly entrypoint?: string | undefined;
   readonly content?: string | undefined;
   readonly files?: Readonly<Record<string, string>> | undefined;
+  readonly assetPaths?: readonly string[] | undefined;
 }
 
 export interface StdioValidateArtifactResponse {
@@ -301,6 +304,17 @@ export class StdioApiClient {
       throw await this.#parseErrorResponse(response);
     }
     return response.text();
+  }
+
+  async createArtifactAssetUploadTicket(
+    artifactId: string,
+    input: ArtifactAssetUploadTicketRequest,
+  ): Promise<ArtifactAssetUploadTicketResponse> {
+    return this.#requestJson<ArtifactAssetUploadTicketResponse>(
+      "POST",
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/assets/upload-ticket`,
+      input,
+    );
   }
 
   async listArtifacts(query: Partial<ListArtifactsQueryInput> = {}): Promise<ArtifactListResponse> {

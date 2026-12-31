@@ -1,5 +1,6 @@
 import type { ArtifactMimeType } from "@arti/shared";
 import { Marked } from "marked";
+import { buildAssetBaseTags, hasAssets, normalizeAssetBaseUrl } from "./asset-base.js";
 import { buildBridgeScript } from "./bridge-script.js";
 import { escapeHtml, sanitizeHtmlFragment, sanitizeSvg } from "./sanitize.js";
 
@@ -14,6 +15,7 @@ export interface RenderCoreInput {
   readonly targetOrigin: string;
   readonly allowedOrigins?: readonly string[] | undefined;
   readonly assetBaseUrl: string;
+  readonly assetPaths?: readonly string[] | undefined;
   readonly initialTheme?: "light" | "dark" | undefined;
 }
 
@@ -164,14 +166,6 @@ const CODE_KEYWORDS: ReadonlySet<string> = new Set([
   "with",
   "yield",
 ]);
-
-function normalizeAssetBaseUrl(assetBaseUrl: string): string {
-  const trimmed = assetBaseUrl.trim();
-  if (!trimmed) {
-    return "/";
-  }
-  return trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
-}
 
 function escapeScriptText(raw: string): string {
   return raw.replace(/<\/script/gi, "<\\/script");
@@ -365,6 +359,7 @@ function renderHtmlArtifact(input: RenderCoreInput): string {
     allowedOrigins: input.allowedOrigins,
     artifactId: input.artifactId,
     versionNumber: input.versionNumber,
+    stripAssetBaseOnExport: hasAssets(input),
   });
   const escapedNonce = escapeHtml(input.nonce);
   const baseHref = escapeHtml(normalizeAssetBaseUrl(input.assetBaseUrl));
@@ -750,6 +745,7 @@ function renderMarkdownArtifact(input: RenderCoreInput): string {
     allowedOrigins: input.allowedOrigins,
     artifactId: input.artifactId,
     versionNumber: input.versionNumber,
+    stripAssetBaseOnExport: hasAssets(input),
   });
   const escapedNonce = escapeHtml(input.nonce);
   const theme = input.initialTheme ?? "light";
@@ -761,7 +757,7 @@ function renderMarkdownArtifact(input: RenderCoreInput): string {
 <html lang="en" data-theme="${theme}">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1">${buildAssetBaseTags(input)}
   <title>${escapeHtml(input.title)}</title>
   <style>${SHARED_THEME_CSS}
   .prose-shell {
