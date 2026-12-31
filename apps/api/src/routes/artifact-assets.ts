@@ -167,7 +167,7 @@ const mintAssetUploadTicketRoute = createRoute({
   method: "post",
   path: "/v1/artifacts/{id}/assets/upload-ticket",
   tags: ["Assets"],
-  summary: "Mint a short-lived, single-use signed upload ticket for artifact image assets",
+  summary: "Mint a short-lived, single-use signed upload ticket for artifact images and text files",
   request: {
     params: artifactIdParamSchema,
     body: {
@@ -194,7 +194,7 @@ const multipartBody = {
       schema: {
         type: "object" as const,
         description:
-          "Each file part's field name is the asset's path in the artifact, e.g. assets/hero.avif",
+          "Each file part's field name is the file's path in the artifact, e.g. assets/hero.avif",
         properties: {
           changeSummary: { type: "string" as const, maxLength: MAX_CHANGE_SUMMARY_LENGTH },
         },
@@ -213,7 +213,7 @@ const uploadResponses = {
   404: errorResponse("Artifact not found"),
   409: errorResponse("Concurrent version update; retry"),
   413: errorResponse("Asset, request, or version size limit exceeded"),
-  415: errorResponse("Unsupported image type, or content does not match the file extension"),
+  415: errorResponse("Neither UTF-8 text nor an image matching its file extension"),
 };
 
 export function registerArtifactAssetRoutes(
@@ -242,6 +242,7 @@ export function registerArtifactAssetRoutes(
         actorId: c.get("actorId"),
         paths,
         changeSummary: body.changeSummary?.trim() || null,
+        baseVersion: body.baseVersion ?? null,
         maxBytes,
       },
       config.jwtSecret,
@@ -276,7 +277,7 @@ export function registerArtifactAssetRoutes(
     method: "post",
     path: "/v1/artifacts/{id}/assets/upload",
     tags: ["Assets"],
-    summary: "Upload artifact image assets using a signed single-use upload ticket",
+    summary: "Upload artifact images and text files using a signed single-use upload ticket",
     request: {
       params: artifactIdParamSchema,
       query: z.object({
@@ -324,6 +325,7 @@ export function registerArtifactAssetRoutes(
         artifactId,
         files: upload.files,
         changeSummary: ticket.changeSummary ?? upload.changeSummary,
+        baseVersion: ticket.baseVersion,
       });
 
       c.header("Cache-Control", "no-store");
@@ -339,7 +341,7 @@ export function registerArtifactAssetRoutes(
     method: "post",
     path: "/v1/artifacts/{id}/assets",
     tags: ["Assets"],
-    summary: "Upload artifact image assets",
+    summary: "Upload artifact images and text files",
     request: { params: artifactIdParamSchema, body: multipartBody },
     responses: {
       ...uploadResponses,
@@ -361,6 +363,7 @@ export function registerArtifactAssetRoutes(
       artifactId,
       files: upload.files,
       changeSummary: upload.changeSummary,
+      baseVersion: null,
     });
     return c.json(result, 201);
   });

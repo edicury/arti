@@ -16,6 +16,8 @@ export interface MintArtifactAssetUploadTicketInput {
   readonly actorId: string | null;
   readonly paths: readonly string[];
   readonly changeSummary: string | null;
+  /** Version the upload must be based on, or null for whatever is latest. */
+  readonly baseVersion: number | null;
   /** Limit on the sum of asset bytes in the upload. */
   readonly maxBytes: number;
 }
@@ -60,6 +62,7 @@ export async function mintArtifactAssetUploadTicket(
     actorId: input.actorId,
     paths: [...input.paths],
     changeSummary: input.changeSummary,
+    baseVersion: input.baseVersion,
     maxBytes: input.maxBytes,
   })
     .setProtectedHeader({ alg: "HS256", typ: "JWT" })
@@ -91,6 +94,7 @@ export async function verifyArtifactAssetUploadTicket(
 
   const { purpose, workspaceId, artifactId, actorId, paths, changeSummary, maxBytes, jti, exp } =
     payload;
+  const baseVersion = payload.baseVersion ?? null;
 
   if (
     purpose !== ARTIFACT_ASSET_UPLOAD_TICKET_PURPOSE ||
@@ -102,6 +106,7 @@ export async function verifyArtifactAssetUploadTicket(
     paths.length > MAX_ARTIFACT_ASSETS_PER_UPLOAD ||
     !paths.every(isNonEmptyString) ||
     (changeSummary !== null && typeof changeSummary !== "string") ||
+    (baseVersion !== null && typeof baseVersion !== "number") ||
     typeof maxBytes !== "number" ||
     !Number.isInteger(maxBytes) ||
     maxBytes <= 0 ||
@@ -112,5 +117,15 @@ export async function verifyArtifactAssetUploadTicket(
     throw unauthorized("Invalid asset upload ticket claims");
   }
 
-  return { workspaceId, artifactId, actorId, paths, changeSummary, maxBytes, jti, exp };
+  return {
+    workspaceId,
+    artifactId,
+    actorId,
+    paths,
+    changeSummary,
+    baseVersion,
+    maxBytes,
+    jti,
+    exp,
+  };
 }

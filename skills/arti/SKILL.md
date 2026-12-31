@@ -43,7 +43,7 @@ The canonical MCP tools exposed by Arti:
 | `delete_artifact` | Soft-delete an owned artifact (destructive; confirm intent first) |
 | `validate_artifact` | Dry-run compile/schema check without creating or mutating versions |
 | `inspect_artifact` | Render in headless Chromium; return console/network errors, layout bounds, and PNG screenshot |
-| `create_artifact_asset_upload_ticket` | Mint a single-use URL and curl command for uploading images into an existing artifact |
+| `create_artifact_asset_upload_ticket` | Mint a single-use URL and curl command for uploading files from disk (code, other text, images) into an existing artifact |
 | `create_folder` | Create a new folder (optionally nested under `parentId`) to organize artifacts |
 | `list_folders` | List all workspace folders as both a flat list and a nested folder tree |
 | `update_folder` | Update a folder's `name`, `parentId`, `visibility`, or custom `slug` |
@@ -107,6 +107,14 @@ Follow this loop for every non-trivial artifact:
    - If `inspect_artifact` returns `status: "inspector_unavailable"`, rely on `validate_artifact` and note that headless visual inspection is disabled.
 5. **Publish only when asked:** Never call `publish_artifact` with `visibility: "public"` or `"unlisted"` unless the user explicitly asks to share or publish. Always return the `workbenchUrl` / `previewUrl` (and `shareUrl` if published).
 
+### Files already on disk
+When code or other text files already exist on disk, upload them instead of repeating their content in `files` or `upsertFiles`:
+1. Create the artifact if it does not exist yet. A minimal entrypoint is enough; the upload can replace it.
+2. Call `create_artifact_asset_upload_ticket` with the `artifactId` and every destination path, e.g. `["App.tsx", "src/chart.tsx", "assets/hero.avif"]`. Pass `baseVersion` to get a 409 instead of overwriting someone else's newer version.
+3. Run the returned `curl` command with each `@` path pointing at the local file.
+
+Only the given paths are added or replaced; remove files with `deleteFiles`. Text must be UTF-8. Other binary files, such as fonts and PDFs, are rejected.
+
 ### Images
 
 1. Call `create_artifact` with source that references each image by relative path:
@@ -118,7 +126,7 @@ Follow this loop for every non-trivial artifact:
 3. Run the returned `curl` command, pointing each `@` path at the local file. All files in the request become one new version.
 
 Rules:
-- PNG, JPEG, GIF, WebP, and AVIF only: up to 10 MiB per file, 25 MiB and 20 files per upload, 50 MiB per version. A server can set lower size limits.
+- PNG, JPEG, GIF, WebP, and AVIF only: up to 10 MiB per file, 25 MiB and 100 files per upload, 50 MiB per version. A server can set lower size limits.
 - SVG is text: put it in `files`.
 - Uploaded images persist across later `content` / `files` updates. Remove them with `deleteFiles`.
 - Until the upload finishes, React/MDX source that imports a missing image does not compile. Pass `assetPaths` to `validate_artifact` to check such source first.

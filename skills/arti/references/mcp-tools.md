@@ -112,11 +112,12 @@ Render a persisted artifact in headless Playwright Chromium and check runtime he
   - Check `report.layout.blankRender` for blank renders and `consoleErrors` / `uncaughtExceptions` / `networkErrors` for runtime failures.
 
 ### `create_artifact_asset_upload_ticket`
-Mint a single-use URL for uploading raster images into an existing artifact with `curl`. Requires `artifacts:write`.
+Mint a single-use URL for uploading files from disk into an existing artifact with `curl`. Accepts UTF-8 text files (code, CSS, JSON, SVG, and so on, including the entrypoint) and PNG, JPEG, GIF, WebP, or AVIF images. Only the given paths are added or replaced. Requires `artifacts:write`.
 - **Inputs:**
   - `artifactId` (`string`, required)
-  - `paths` (`string[]`, 1–20, required) — destination paths ending in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, or `.avif`. Paths containing `=`, `%22`, `%0A`, or `%0D` are rejected because curl cannot send them as field names.
+  - `paths` (`string[]`, 1–100, required) — destination paths. A path with an image extension must contain that image type; any other path must contain UTF-8 text. Paths containing `=`, `%22`, `%0A`, or `%0D` are rejected because curl cannot send them as field names.
   - `changeSummary` (`string`, max 500, optional)
+  - `baseVersion` (`number`, optional) — the upload fails with 409 unless this is still the latest version
   - `maxBytes` (`number`, optional, max 25 MiB) — limit for the whole upload
   - `ttlSeconds` (`30–300`, optional, default `120`)
 - **Output (`structuredContent`):** `{ ticket, uploadUrl, expiresAt, artifactId, paths, maxBytes, maxAssetBytes, allowedMimeTypes, uploadCommand }`.

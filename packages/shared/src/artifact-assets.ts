@@ -5,20 +5,20 @@ import { vfsPathSchema } from "./vfs.js";
 
 const MIB = 1024 * 1024;
 
-/** Largest single binary asset. */
+/** Largest single uploaded file. Text files also count towards MAX_ARTIFACT_BYTES. */
 export const MAX_ARTIFACT_ASSET_BYTES = 10 * MIB;
-/** Largest sum of asset bytes accepted by one upload request. */
+/** Largest sum of file bytes accepted by one upload request. */
 export const MAX_ARTIFACT_ASSET_UPLOAD_BYTES = 25 * MIB;
 /** Largest sum of asset bytes in one version (separate from MAX_ARTIFACT_BYTES, which covers text). */
 export const MAX_ARTIFACT_ASSETS_TOTAL_BYTES = 50 * MIB;
-export const MAX_ARTIFACT_ASSETS_PER_UPLOAD = 20;
+export const MAX_ARTIFACT_ASSETS_PER_UPLOAD = 100;
 
 export const MAX_ARTIFACT_ASSET_UPLOAD_TICKET_TTL_SECONDS = 300;
 export const DEFAULT_ARTIFACT_ASSET_UPLOAD_TICKET_TTL_SECONDS = 120;
 
 /**
- * Raster images only. SVG is text and goes through the normal `files` API; it is excluded here
- * because it can carry script.
+ * Files stored as binary. Uploads at any other extension must be UTF-8 text and become ordinary
+ * text files, exactly as if they had been sent through `files`; that includes SVG.
  */
 export const ARTIFACT_ASSET_EXTENSIONS = {
   "image/png": [".png"],
@@ -57,15 +57,11 @@ export function artifactAssetMimeTypeForPath(path: string): ArtifactAssetMimeTyp
   return null;
 }
 
-export const artifactAssetPathSchema = vfsPathSchema.refine(
-  // zod still runs refinements after vfsPathSchema's transform fails, with a non-string value.
-  (path: unknown) => typeof path !== "string" || artifactAssetMimeTypeForPath(path) !== null,
-  { message: "Asset path must end in .png, .jpg, .jpeg, .gif, .webp, or .avif" },
-);
-
 export const artifactAssetUploadTicketRequestSchema = z.object({
-  paths: z.array(artifactAssetPathSchema).min(1).max(MAX_ARTIFACT_ASSETS_PER_UPLOAD),
+  paths: z.array(vfsPathSchema).min(1).max(MAX_ARTIFACT_ASSETS_PER_UPLOAD),
   changeSummary: z.string().max(500).optional(),
+  /** Reject the upload with 409 unless this is still the latest version. */
+  baseVersion: z.number().int().min(1).optional(),
   maxBytes: z.number().int().positive().max(MAX_ARTIFACT_ASSET_UPLOAD_BYTES).optional(),
   ttlSeconds: z.number().int().min(30).max(MAX_ARTIFACT_ASSET_UPLOAD_TICKET_TTL_SECONDS).optional(),
 });
@@ -79,9 +75,10 @@ export const artifactAssetUploadTicketResponseSchema = z.object({
   uploadUrl: z.string().url(),
   expiresAt: isoTimestampSchema,
   artifactId: artifactIdSchema,
-  paths: z.array(artifactAssetPathSchema).min(1),
+  paths: z.array(vfsPathSchema).min(1),
   maxBytes: z.number().int().positive(),
   maxAssetBytes: z.number().int().positive(),
+  /** Image types; any UTF-8 text file is accepted as well. */
   allowedMimeTypes: z.array(artifactAssetMimeTypeSchema).min(1),
 });
 

@@ -40,7 +40,6 @@ import {
   inspectionViewportSchema,
   isArtifactAssetMimeType,
   type LayoutWarning,
-  MAX_ARTIFACT_ASSETS_PER_UPLOAD,
   MAX_ATTACHMENT_UPLOAD_TICKET_TTL_SECONDS,
   MAX_BOARD_ATTACHMENT_BYTES,
   MAX_BOARD_ATTACHMENT_FILENAME_LENGTH,
@@ -656,7 +655,7 @@ export function registerArtiToolsAndResources(
     {
       title: "Create Artifact",
       description:
-        "Create a new versioned artifact (v1) from single-file content or a multi-file VFS map and return workbench and preview URLs. Images: reference them with relative paths such as assets/hero.avif, then upload them with create_artifact_asset_upload_ticket.",
+        "Create a new versioned artifact (v1) from single-file content or a multi-file VFS map and return workbench and preview URLs. For images, and for code files already on disk, create the artifact first and then send them with create_artifact_asset_upload_ticket. Reference images by relative path, such as assets/hero.avif.",
       inputSchema: {
         title: z.string().min(1).max(200),
         mimeType: artifactMimeTypeSchema,
@@ -767,7 +766,7 @@ export function registerArtiToolsAndResources(
     {
       title: "Update Artifact",
       description:
-        "Update artifact metadata and/or commit a new immutable version via full snapshot (content/files) or VFS patch (upsertFiles/deleteFiles). Uploaded images persist across content/files updates; remove them only with deleteFiles.",
+        "Update artifact metadata and/or commit a new immutable version via full snapshot (content/files) or VFS patch (upsertFiles/deleteFiles). When the changed files are already on disk, create_artifact_asset_upload_ticket is much faster than sending their content here. Uploaded images persist across content/files updates; remove them only with deleteFiles.",
       inputSchema: {
         artifactId: z.string().min(1),
         title: z.string().min(1).max(200).optional(),
@@ -1525,12 +1524,10 @@ export function registerArtiToolsAndResources(
     {
       title: MCP_TOOL_ANNOTATIONS.create_artifact_asset_upload_ticket.title,
       description:
-        "Mint a short-lived, single-use URL for uploading raster images (PNG, JPEG, GIF, WebP, AVIF; up to 10 MiB each, 25 MiB and 20 files per upload) into an existing artifact with curl, without passing base64 through the model context. The upload creates one new version. SVG is text: send it in files instead.",
+        "Mint a short-lived, single-use URL for uploading files from disk into an existing artifact with curl, without passing their content through the model context. Takes code and any other UTF-8 text file (including the entrypoint and SVG) and PNG, JPEG, GIF, WebP, or AVIF images. Much faster than update_artifact when the files already exist on disk. Adds or replaces only the given paths, and creates one new version. Up to 10 MiB per file, 25 MiB and 100 files per upload.",
       inputSchema: {
         artifactId: artifactIdSchema,
         ...artifactAssetUploadTicketRequestSchema.shape,
-        // The handler checks the extension: the shared path schema throws on an invalid VFS path.
-        paths: z.array(vfsPathSchema).min(1).max(MAX_ARTIFACT_ASSETS_PER_UPLOAD),
       },
       annotations: MCP_TOOL_ANNOTATIONS.create_artifact_asset_upload_ticket,
     },

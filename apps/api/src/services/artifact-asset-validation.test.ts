@@ -89,17 +89,14 @@ describe("normalizeAssetPathsOrThrow", () => {
     expect(normalizeAssetPathsOrThrow(["assets//a.png"])).toEqual(["assets/a.png"]);
   });
 
-  it.each([
-    [["../a.png"]],
-    [["/a.png"]],
-    [["a.svg"]],
-    [["a.png", "A.png"]],
-    [["x/a.png", "x//a.png"]],
-  ])("rejects %j", (paths) => {
-    expect(() => normalizeAssetPathsOrThrow(paths)).toThrowError(
-      expect.objectContaining({ status: 400 }),
-    );
-  });
+  it.each([[["../a.png"]], [["/a.png"]], [["a.png", "A.png"]], [["x/a.png", "x//a.png"]]])(
+    "rejects %j",
+    (paths) => {
+      expect(() => normalizeAssetPathsOrThrow(paths)).toThrowError(
+        expect.objectContaining({ status: 400 }),
+      );
+    },
+  );
 });
 
 describe("defaultAssetChangeSummary", () => {

@@ -67,24 +67,34 @@ export function validateArtifactAssetBytes(path: string, bytes: Uint8Array): Art
   return detected;
 }
 
+/** Decodes a non-image upload, refusing anything that would not survive being stored as text. */
+export function decodeUploadedText(path: string, bytes: Uint8Array): string {
+  let text: string | null = null;
+  try {
+    // ignoreBOM keeps a leading byte order mark, so the stored bytes equal the uploaded ones.
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    // Reported below.
+  }
+  if (text === null || text.includes("\0")) {
+    throw unsupportedMediaType(
+      `"${path}" is neither UTF-8 text nor a supported image (.png, .jpg, .jpeg, .gif, .webp, .avif)`,
+      { path },
+    );
+  }
+  return text;
+}
+
 /**
- * Normalizes asset paths; rejects non-asset extensions and paths equal ignoring case.
- *
- * Deliberately not `artifactAssetPathSchema.parse`: this reports every bad path as a 400.
+ * Normalizes upload paths; rejects invalid paths and paths equal ignoring case.
  */
 export function normalizeAssetPathsOrThrow(rawPaths: readonly string[]): string[] {
   const seen = new Map<string, string>();
   return rawPaths.map((rawPath) => {
     const path = normalizePathOrThrow(rawPath);
-    if (artifactAssetMimeTypeForPath(path) === null) {
-      throw validationError(
-        `Asset path "${path}" must end in .png, .jpg, .jpeg, .gif, .webp, or .avif`,
-        { path },
-      );
-    }
     const existing = seen.get(path.toLowerCase());
     if (existing !== undefined) {
-      throw validationError(`Duplicate asset path: "${path}" conflicts with "${existing}"`, {
+      throw validationError(`Duplicate upload path: "${path}" conflicts with "${existing}"`, {
         path,
       });
     }

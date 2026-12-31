@@ -94,13 +94,13 @@ To render a private artifact (or to invoke `apps/inspector`), `apps/api` mints a
 - **Enforcement:** `apps/preview` strictly validates `alg: "HS256"`, `purpose === "preview"`, expiry, and claim types before fetching blobs from `apps/api`. A leaked preview token cannot read other artifacts, mutate state, or access user accounts.
 - **Uploaded images:** The preview iframe has an opaque origin and cannot use cookies, so a private preview loads its images from `/p/<artifactId>/<version>/t/<token>/assets/<path>`. The token in the path is the same capability token and gets the same checks. `apps/preview` redacts it from its error logs, `Referrer-Policy: no-referrer` keeps it out of referrers, and the HTML export removes the `<base>` element that carries it. Code inside the artifact can read the token, which grants access only to that artifact version until it expires.
 
-### Image Upload Tickets
+### File Upload Tickets
 
-`POST /v1/artifacts/{id}/assets/upload-ticket` requires `artifacts:write` and returns a signed URL, so an agent can upload images with `curl` without putting an API key in the command or image data in the model context.
+`POST /v1/artifacts/{id}/assets/upload-ticket` requires `artifacts:write` and returns a signed URL, so an agent can upload text files and images with `curl` without putting an API key in the command or file content in the model context.
 
 - **Scope:** An HS256 JWT with `purpose: "artifact_asset_upload"`, bound to one workspace, one artifact, an exact list of paths, and a byte limit. The upload must contain exactly those paths.
 - **Lifetime:** 120 seconds by default, 300 at most. A ticket works for one successful upload; a failed upload releases it. Used tickets are tracked in the memory of the API process, so this check does not span replicas or restarts.
-- **Content checks:** Only PNG, JPEG, GIF, WebP, and AVIF are accepted, and the file's leading bytes must match its extension. SVG is refused because it can carry script; it goes through the text `files` API.
+- **Content checks:** At an image extension (PNG, JPEG, GIF, WebP, AVIF) the file's leading bytes must match that type. Any other file, SVG included, must be UTF-8 text without NUL bytes and is stored exactly as if it had been sent through `files`, with the same sandboxing when rendered. Other binary formats are refused.
 
 ---
 

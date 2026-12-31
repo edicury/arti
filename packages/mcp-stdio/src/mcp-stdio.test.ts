@@ -3515,6 +3515,7 @@ describe("buildAssetUploadCommand", () => {
     expect(describeUnsupportedAssetPath("assets/a=b.png")).toContain("rename");
     expect(describeUnsupportedAssetPath("assets/a%22b.png")).toContain("rename");
     expect(describeUnsupportedAssetPath("assets/a;b, c.png")).toBeNull();
+    expect(describeUnsupportedAssetPath("src/App.tsx")).toBeNull();
   });
 });
 
@@ -3607,7 +3608,7 @@ describe("artifact image assets (stdio)", () => {
       expect(result.isError).toBe(false);
       expect(result.text).toContain(command);
       expect(result.text).toContain(`Expires at: ${now} (single-use)`);
-      expect(result.text).toContain("Do NOT read the images or pass base64");
+      expect(result.text).toContain("Do NOT read the files or repeat their content");
       expect(result.structured).toMatchObject({ uploadUrl, uploadCommand: command });
       expect(requests).toEqual([
         {
@@ -3618,9 +3619,9 @@ describe("artifact image assets (stdio)", () => {
     });
   });
 
-  it("rejects invalid paths, paths curl cannot send, and SVG, without minting a ticket", async () => {
+  it("rejects invalid paths and paths curl cannot send, without minting a ticket", async () => {
     await withClient(async (callTool, requests) => {
-      for (const path of ["assets/a=b.png", "assets/logo.svg", "../up.png"]) {
+      for (const path of ["assets/a=b.png", "../up.png"]) {
         const result = await callTool("create_artifact_asset_upload_ticket", {
           artifactId,
           paths: [path],

@@ -1,7 +1,6 @@
 import {
   type ArtifactAssetUploadTicketResponse,
   type ArtifactFile,
-  artifactAssetMimeTypeForPath,
   isArtifactAssetMimeType,
 } from "@arti/shared";
 
@@ -22,11 +21,8 @@ function shellQuote(value: string): string {
  * curl ends the field name at the first `=`, and multipart parsers decode %22, %0A and %0D in it.
  */
 export function describeUnsupportedAssetPath(path: string): string | null {
-  if (artifactAssetMimeTypeForPath(path) === null) {
-    return `Asset path "${path}" must end in .png, .jpg, .jpeg, .gif, .webp, or .avif. SVG and other text files go in files.`;
-  }
   return /=|%(?:22|0a|0d)/i.test(path)
-    ? `Asset path "${path}" cannot be uploaded with curl: rename it without "=", "%22", "%0A" or "%0D".`
+    ? `Path "${path}" cannot be uploaded with curl: rename it without "=", "%22", "%0A" or "%0D".`
     : null;
 }
 
@@ -51,13 +47,13 @@ export function formatAssetUploadTicketText(
     `Upload ticket for artifact ${ticket.artifactId}: ${ticket.paths.length} file(s)`,
     `Expires at: ${ticket.expiresAt} (single-use)`,
     `Limits: ${formatByteSize(ticket.maxAssetBytes)} per file, ${formatByteSize(ticket.maxBytes)} for the whole upload`,
-    `Allowed MIME types: ${ticket.allowedMimeTypes.join(", ")}`,
+    `Accepted: UTF-8 text files (code, CSS, JSON, SVG, Markdown, ...) and ${ticket.allowedMimeTypes.join(", ")}`,
     "",
     "Run this command, replacing each local path after '@' with the real file location:",
     uploadCommand,
     "",
     "Send exactly these paths in one request; it creates one new version. The field name before '=' is the destination path in the artifact.",
-    "Do NOT read the images or pass base64 through the model context; let curl send the files.",
+    "Do NOT read the files or repeat their content in a tool call; let curl send them.",
   ].join("\n");
 }
 

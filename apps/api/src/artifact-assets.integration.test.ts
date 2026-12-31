@@ -256,7 +256,9 @@ describe("Artifact asset uploads", () => {
         ],
       ],
       ["path traversal", 400, [["../a.png", png()]]],
-      ["an unsupported extension", 400, [["a.svg", encode("<svg/>")]]],
+      ["a binary file that is not an image", 415, [["font.woff2", new Uint8Array([0xff, 0xfe])]]],
+      ["text containing NUL", 415, [["a.ts", encode("a\0b")]]],
+      ["an image named as code", 415, [["App.tsx", png()]]],
       [
         "a long changeSummary",
         400,
@@ -265,7 +267,7 @@ describe("Artifact asset uploads", () => {
           ["changeSummary", "x".repeat(501)],
         ],
       ],
-      ["too many files", 400, Array.from({ length: 21 }, (_, i): Part => [`${i}.png`, png()])],
+      ["too many files", 400, Array.from({ length: 101 }, (_, i): Part => [`${i}.png`, png()])],
       ["png bytes named .avif", 415, [["a.avif", png()]]],
       ["svg disguised as png", 415, [["a.png", encode("<svg onload='alert(1)'/>")]]],
       ["html disguised as png", 415, [["a.png", encode("<html><script>1</script></html>")]]],
@@ -305,6 +307,54 @@ describe("Artifact asset uploads", () => {
         );
         expect([path, res.status]).toEqual([path, 400]);
       }
+    });
+  });
+
+  describe("text files", () => {
+    it("commits code, the entrypoint, and an image together, byte for byte", async () => {
+      const html = encode('\uFEFF<link href="css/a.css"><img src="a.png">');
+      const result = await uploadDirect(app, id, [
+        ["index.html", html],
+        ["css/a.css", encode("body{color:red}")],
+        ["logo.svg", encode("<svg/>")],
+        ["a.png", png()],
+      ]);
+      expect(result.version.versionNumber).toBe(2);
+      expect(result.assets.map((file) => [file.path, file.mimeType])).toEqual([
+        ["a.png", "image/png"],
+        ["css/a.css", "text/css"],
+        ["index.html", "text/html"],
+        ["logo.svg", "image/svg+xml"],
+      ]);
+      await expectFile(app, `/v1/artifacts/${id}/versions/2/files/index.html`, html, "text/html");
+    });
+
+    it("keeps files it does not mention and stays within the text limit", async () => {
+      await uploadDirect(app, id, [["b.js", encode("1")]]);
+      const result = await uploadDirect(app, id, [["c.js", encode("2")]]);
+      expect(result.version.fileCount).toBe(3);
+
+      const limited = await createTestHarness({ maxArtifactBytes: 50 });
+      const artifactId = await createArtifact(limited.app);
+      const res = await limited.app.request(
+        uploadRequest(`/v1/artifacts/${artifactId}/assets`, [["b.js", encode("x".repeat(60))]]),
+      );
+      expect(res.status).toBe(413);
+    });
+
+    it("honours a ticket's baseVersion and leaves the ticket usable", async () => {
+      const ticket = await mintTicket(app, id, { paths: ["index.html"], baseVersion: 2 });
+      const redeem = () =>
+        app.request(uploadRequest(pathOf(ticket.uploadUrl), [["index.html", encode("new")]]));
+      expect((await redeem()).status).toBe(409);
+      await createVersion(app, id, { content: "<h1>v2</h1>" });
+      expect((await redeem()).status).toBe(201);
+      const stale = await mintTicket(app, id, { paths: ["index.html"], baseVersion: 2 });
+      const late = await app.request(
+        uploadRequest(pathOf(stale.uploadUrl), [["index.html", encode("lost")]]),
+      );
+      expect(late.status).toBe(409);
+      expect(await versionCount(app, id)).toBe(3);
     });
   });
 
@@ -485,7 +535,7 @@ describe("Artifact asset uploads", () => {
       expect(onAssets.status).toBe(401);
 
       const assetTicket = await mintArtifactAssetUploadTicket(
-        { ...scope, artifactId: id, paths: ["file"], changeSummary: null },
+        { ...scope, artifactId: id, paths: ["file"], changeSummary: null, baseVersion: null },
         config.jwtSecret,
       );
       const onBoards = await app.request(
@@ -501,7 +551,6 @@ describe("Artifact asset uploads", () => {
     it.each([
       ["no paths", { paths: [] }],
       ["path traversal", { paths: ["../a.png"] }],
-      ["an unsupported extension", { paths: ["a.svg"] }],
       ["paths equal ignoring case", { paths: ["a.png", "A.PNG"] }],
       ["a ttl over the maximum", { paths: ["a.png"], ttlSeconds: 301 }],
       [

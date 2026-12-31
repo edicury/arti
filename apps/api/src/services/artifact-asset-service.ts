@@ -1,7 +1,11 @@
-import { type ArtifactAssetUploadResponse, MAX_ARTIFACT_ASSET_UPLOAD_BYTES } from "@arti/shared";
+import {
+  type ArtifactAssetUploadResponse,
+  artifactAssetMimeTypeForPath,
+  MAX_ARTIFACT_ASSET_UPLOAD_BYTES,
+} from "@arti/shared";
 import type { ApiConfig } from "../config.js";
 import { payloadTooLarge, validationError } from "../errors.js";
-import { validateArtifactAssetBytes } from "./artifact-asset-validation.js";
+import { decodeUploadedText, validateArtifactAssetBytes } from "./artifact-asset-validation.js";
 import type { ArtifactService } from "./artifact-service.js";
 import type { AssetUpsert, VersionService } from "./version-service.js";
 
@@ -18,9 +22,10 @@ export interface UploadArtifactAssetsParams {
   readonly workspaceId: string;
   readonly actorId: string | null;
   readonly artifactId: string;
-  /** Normalized, unique asset paths and their raw bytes. */
+  /** Normalized, unique paths and their raw bytes. */
   readonly files: ReadonlyMap<string, Uint8Array>;
   readonly changeSummary: string | null;
+  readonly baseVersion: number | null;
 }
 
 export function defaultAssetChangeSummary(paths: readonly string[]): string {
@@ -48,7 +53,7 @@ export class ArtifactAssetService {
     return Math.min(MAX_ARTIFACT_ASSET_UPLOAD_BYTES, this.deps.config.maxArtifactAssetsTotalBytes);
   }
 
-  /** Throws 404 unless the artifact is active in the workspace, 400 if a path is its entrypoint. */
+  /** Throws 404 unless the artifact is active in the workspace, 400 if an image is its entrypoint. */
   async assertCanUpload(
     workspaceId: string,
     artifactId: string,
@@ -61,7 +66,7 @@ export class ArtifactAssetService {
     });
     const entrypoint = artifact.entrypoint.toLowerCase();
     for (const path of paths) {
-      if (path.toLowerCase() === entrypoint) {
+      if (artifactAssetMimeTypeForPath(path) !== null && path.toLowerCase() === entrypoint) {
         throw validationError(`Asset path "${path}" conflicts with the artifact entrypoint`, {
           path,
         });
@@ -71,9 +76,10 @@ export class ArtifactAssetService {
 
   /** Validates every file, then commits all of them as one new version. */
   async uploadAssets(params: UploadArtifactAssetsParams): Promise<ArtifactAssetUploadResponse> {
-    const { workspaceId, actorId, artifactId, files, changeSummary } = params;
+    const { workspaceId, actorId, artifactId, files, changeSummary, baseVersion } = params;
     const maxAssetBytes = this.getMaxAssetBytes();
     const assetUpserts = new Map<string, AssetUpsert>();
+    const textUpserts: Array<readonly [string, string]> = [];
 
     for (const [path, bytes] of files) {
       if (bytes.byteLength > maxAssetBytes) {
@@ -82,15 +88,23 @@ export class ArtifactAssetService {
           { path, sizeBytes: bytes.byteLength, maxAssetBytes },
         );
       }
-      assetUpserts.set(path, { bytes, mimeType: validateArtifactAssetBytes(path, bytes) });
+      if (artifactAssetMimeTypeForPath(path) === null) {
+        textUpserts.push([path, decodeUploadedText(path, bytes)]);
+      } else {
+        assetUpserts.set(path, { bytes, mimeType: validateArtifactAssetBytes(path, bytes) });
+      }
     }
 
     const result = await this.deps.versionService.createVersion({
       workspaceId,
       actorId,
       artifactId,
-      input: { changeSummary: changeSummary ?? defaultAssetChangeSummary([...files.keys()]) },
-      assetUpserts,
+      input: {
+        changeSummary: changeSummary ?? defaultAssetChangeSummary([...files.keys()]),
+        ...(baseVersion !== null ? { baseVersion } : {}),
+        ...(textUpserts.length > 0 ? { upsertFiles: Object.fromEntries(textUpserts) } : {}),
+      },
+      ...(assetUpserts.size > 0 ? { assetUpserts } : {}),
     });
 
     return {
