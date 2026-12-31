@@ -11,7 +11,6 @@ export const MAX_ARTIFACT_ASSET_BYTES = 10 * MIB;
 export const MAX_ARTIFACT_ASSET_UPLOAD_BYTES = 25 * MIB;
 /** Largest sum of asset bytes in one version (separate from MAX_ARTIFACT_BYTES, which covers text). */
 export const MAX_ARTIFACT_ASSETS_TOTAL_BYTES = 50 * MIB;
-export const MAX_ARTIFACT_ASSETS_PER_UPLOAD = 100;
 
 export const MAX_ARTIFACT_ASSET_UPLOAD_TICKET_TTL_SECONDS = 300;
 export const DEFAULT_ARTIFACT_ASSET_UPLOAD_TICKET_TTL_SECONDS = 120;
@@ -58,7 +57,7 @@ export function artifactAssetMimeTypeForPath(path: string): ArtifactAssetMimeTyp
 }
 
 export const artifactAssetUploadTicketRequestSchema = z.object({
-  paths: z.array(vfsPathSchema).min(1).max(MAX_ARTIFACT_ASSETS_PER_UPLOAD),
+  paths: z.array(vfsPathSchema).min(1),
   changeSummary: z.string().max(500).optional(),
   /** Reject the upload with 409 unless this is still the latest version. */
   baseVersion: z.number().int().min(1).optional(),

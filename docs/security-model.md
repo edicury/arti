@@ -98,7 +98,7 @@ To render a private artifact (or to invoke `apps/inspector`), `apps/api` mints a
 
 `POST /v1/artifacts/{id}/assets/upload-ticket` requires `artifacts:write` and returns a signed URL, so an agent can upload text files and images with `curl` without putting an API key in the command or file content in the model context.
 
-- **Scope:** An HS256 JWT with `purpose: "artifact_asset_upload"`, bound to one workspace, one artifact, an exact list of paths, and a byte limit. The upload must contain exactly those paths.
+- **Scope:** An HS256 JWT with `purpose: "artifact_asset_upload"`, bound to one workspace, one artifact, a digest of the exact set of paths, and a byte limit. The upload must contain exactly those paths.
 - **Lifetime:** 120 seconds by default, 300 at most. A ticket works for one successful upload; a failed upload releases it. Used tickets are tracked in the memory of the API process, so this check does not span replicas or restarts.
 - **Content checks:** At an image extension (PNG, JPEG, GIF, WebP, AVIF) the file's leading bytes must match that type. Any other file, SVG included, must be UTF-8 text without NUL bytes and is stored exactly as if it had been sent through `files`, with the same sandboxing when rendered. Other binary formats are refused.
 

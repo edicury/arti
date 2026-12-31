@@ -5,11 +5,12 @@ import {
   artifactAssetUploadTicketRequestSchema,
   artifactAssetUploadTicketResponseSchema,
   artifactIdSchema,
-  MAX_ARTIFACT_ASSETS_PER_UPLOAD,
 } from "@arti/shared";
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import type { Context } from "hono";
 import {
+  type ArtifactAssetUploadTicketPayload,
+  digestUploadPaths,
   mintArtifactAssetUploadTicket,
   verifyArtifactAssetUploadTicket,
 } from "../auth/artifact-asset-upload-ticket.js";
@@ -22,10 +23,12 @@ import { normalizeAssetPathsOrThrow } from "../services/artifact-asset-validatio
 import { readBoundedRequestBytes } from "../services/board-attachment-validation.js";
 import { extractUploadTicket } from "./boards.js";
 
-const MULTIPART_OVERHEAD_BYTES = 64 * 1024;
+/** Room for multipart boundaries and headers: a fixed part plus a share for each file. */
+const MULTIPART_BASE_OVERHEAD_BYTES = 64 * 1024;
+const MULTIPART_OVERHEAD_BYTES_PER_FILE = 2 * 1024;
+/** Direct uploads do not announce their file count, so they get a fixed allowance. */
+const DIRECT_UPLOAD_ASSUMED_FILES = 2000;
 const MAX_CHANGE_SUMMARY_LENGTH = 500;
-/** Servers and proxies commonly refuse request lines past 8 KiB. */
-const MAX_UPLOAD_URL_LENGTH = 8000;
 const CHANGE_SUMMARY_FIELD = "changeSummary";
 
 export interface ArtifactAssetRouteDeps {
@@ -43,6 +46,7 @@ async function parseMultipartAssetUpload(
   c: Context<ApiEnv>,
   maxBytes: number,
   maxAssetBytes: number,
+  expectedFiles: number,
 ): Promise<ParsedAssetUpload> {
   const contentType = c.req.header("content-type") ?? "";
   if (!contentType.toLowerCase().includes("multipart/form-data")) {
@@ -51,7 +55,10 @@ async function parseMultipartAssetUpload(
     );
   }
 
-  const body = await readBoundedRequestBytes(c.req.raw, maxBytes + MULTIPART_OVERHEAD_BYTES);
+  const body = await readBoundedRequestBytes(
+    c.req.raw,
+    maxBytes + MULTIPART_BASE_OVERHEAD_BYTES + expectedFiles * MULTIPART_OVERHEAD_BYTES_PER_FILE,
+  );
 
   let formData: FormData;
   try {
@@ -84,11 +91,6 @@ async function parseMultipartAssetUpload(
     }
 
     fileFields.push([name, value]);
-    if (fileFields.length > MAX_ARTIFACT_ASSETS_PER_UPLOAD) {
-      throw validationError(
-        `Asset upload exceeds maximum of ${MAX_ARTIFACT_ASSETS_PER_UPLOAD} files`,
-      );
-    }
     if (value.size > maxAssetBytes) {
       throw payloadTooLarge(
         `Asset "${name.slice(0, 255)}" (${value.size} bytes) exceeds maximum of ${maxAssetBytes} bytes`,
@@ -124,17 +126,13 @@ async function parseMultipartAssetUpload(
 
 function assertPathsMatchTicket(
   uploaded: ReadonlyMap<string, Uint8Array>,
-  ticketPaths: readonly string[],
+  ticket: ArtifactAssetUploadTicketPayload,
 ): void {
-  const allowed = new Set(ticketPaths);
-  for (const path of uploaded.keys()) {
-    if (!allowed.has(path)) {
-      throw forbidden(`Upload ticket is not authorized for path "${path}"`, { path });
-    }
-  }
-  const missing = ticketPaths.filter((path) => !uploaded.has(path));
-  if (missing.length > 0) {
-    throw validationError("Asset upload is missing files named in the upload ticket", { missing });
+  if (digestUploadPaths(uploaded.keys()) !== ticket.pathsSha256) {
+    throw forbidden(
+      `Upload must contain exactly the ${ticket.pathCount} path(s) the ticket was created for`,
+      { expectedCount: ticket.pathCount, uploadedCount: uploaded.size },
+    );
   }
 }
 
@@ -155,7 +153,7 @@ const artifactIdParamSchema = z.object({
 
 // Paths are checked in the handler by normalizeAssetPathsOrThrow, which also finds duplicates.
 const ticketRequestBodySchema = artifactAssetUploadTicketRequestSchema.extend({
-  paths: z.array(z.string().min(1)).min(1).max(MAX_ARTIFACT_ASSETS_PER_UPLOAD),
+  paths: z.array(z.string().min(1)).min(1),
 });
 
 const errorResponse = (description: string) => ({
@@ -251,11 +249,6 @@ export function registerArtifactAssetRoutes(
 
     const apiOrigin = config.apiOrigin.replace(/\/+$/, "");
     const uploadUrl = `${apiOrigin}/v1/artifacts/${encodeURIComponent(id)}/assets/upload?ticket=${encodeURIComponent(ticket)}`;
-    if (uploadUrl.length > MAX_UPLOAD_URL_LENGTH) {
-      throw validationError(
-        "Asset paths and changeSummary are too long for one upload ticket; request fewer paths per ticket",
-      );
-    }
 
     c.header("Cache-Control", "no-store");
     return c.json(
@@ -316,8 +309,9 @@ export function registerArtifactAssetRoutes(
         c,
         Math.min(ticket.maxBytes, artifactAssetService.getMaxUploadBytes()),
         artifactAssetService.getMaxAssetBytes(),
+        ticket.pathCount,
       );
-      assertPathsMatchTicket(upload.files, ticket.paths);
+      assertPathsMatchTicket(upload.files, ticket);
 
       const result = await artifactAssetService.uploadAssets({
         workspaceId: ticket.workspaceId,
@@ -356,6 +350,7 @@ export function registerArtifactAssetRoutes(
       c,
       artifactAssetService.getMaxUploadBytes(),
       artifactAssetService.getMaxAssetBytes(),
+      DIRECT_UPLOAD_ASSUMED_FILES,
     );
     const result = await artifactAssetService.uploadAssets({
       workspaceId: c.get("workspaceId"),

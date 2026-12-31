@@ -62,7 +62,6 @@ export const apiConfigSchema = z.object({
   storageDriver: z.preprocess(emptyToUndefined, z.enum(["local", "s3"]).default("local")),
   storageLocalDir: envString("./data/blobs"),
   maxArtifactBytes: envInt(5_242_880),
-  maxFilesPerVersion: envInt(100),
   maxArtifactAssetBytes: envInt(MAX_ARTIFACT_ASSET_BYTES, MAX_ARTIFACT_ASSET_BYTES),
   maxArtifactAssetsTotalBytes: envInt(
     MAX_ARTIFACT_ASSETS_TOTAL_BYTES,
@@ -117,7 +116,6 @@ export function parseApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig 
     storageDriver: env.STORAGE_DRIVER,
     storageLocalDir: env.STORAGE_LOCAL_DIR,
     maxArtifactBytes: env.MAX_ARTIFACT_BYTES,
-    maxFilesPerVersion: env.MAX_FILES_PER_VERSION,
     maxArtifactAssetBytes: env.MAX_ARTIFACT_ASSET_BYTES,
     maxArtifactAssetsTotalBytes: env.MAX_ARTIFACT_ASSETS_TOTAL_BYTES,
     maxBoardAttachmentBytes: env.MAX_BOARD_ATTACHMENT_BYTES,

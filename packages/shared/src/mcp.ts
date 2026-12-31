@@ -290,7 +290,7 @@ export const validateArtifactRequestSchema = z
     content: z.string().optional(),
     files: z.record(z.string(), z.string()).optional(),
     /** Uploaded asset paths the source may import; only their paths are needed to validate. */
-    assetPaths: z.array(z.string().min(1).max(255)).max(500).optional(),
+    assetPaths: z.array(z.string().min(1).max(255)).optional(),
   })
   .superRefine((data, ctx) => {
     const hasContent = data.content !== undefined;
@@ -362,7 +362,6 @@ export const runtimeCapabilitiesSchema = z.object({
   pinnedPackages: z.record(z.string(), z.string()),
   limits: z.object({
     maxArtifactBytes: z.number().int().positive(),
-    maxFilesPerVersion: z.number().int().positive(),
   }),
   sandbox: z.object({
     isolatedPreviewOrigin: z.boolean(),

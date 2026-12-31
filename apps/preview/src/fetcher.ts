@@ -93,6 +93,21 @@ function splitManifestFiles(files: readonly ManifestFile[]): {
   return { textPaths, assetPaths };
 }
 
+const FILE_FETCH_CONCURRENCY = 16;
+
+/** Promise.all over a map, running a bounded number at once: a version can hold many files. */
+async function mapWithLimit<T, R>(items: readonly T[], run: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  const queue = items.entries();
+  const worker = async (): Promise<void> => {
+    for (const [index, item] of queue) {
+      results[index] = await run(item);
+    }
+  };
+  await Promise.all(Array.from({ length: FILE_FETCH_CONCURRENCY }, worker));
+  return results;
+}
+
 function encodeVfsPathSegments(vfsPath: string): string {
   return vfsPath
     .split("/")
@@ -177,20 +192,18 @@ export class HttpPreviewFetcher implements PreviewFetcher {
       const filePaths = new Set(textPaths);
       filePaths.add(manifest.artifact.entrypoint);
 
-      const fetchedEntries = await Promise.all(
-        Array.from(filePaths).map(async (filePath) => {
-          const asset = await this.fetchAssetByToken({
-            artifactId: params.artifactId,
-            versionNumber: params.versionNumber,
-            path: filePath,
-            token: params.token,
-          });
-          if (asset === null) {
-            return null;
-          }
-          return [filePath, decoder.decode(asset.bytes)] as const;
-        }),
-      );
+      const fetchedEntries = await mapWithLimit(Array.from(filePaths), async (filePath) => {
+        const asset = await this.fetchAssetByToken({
+          artifactId: params.artifactId,
+          versionNumber: params.versionNumber,
+          path: filePath,
+          token: params.token,
+        });
+        if (asset === null) {
+          return null;
+        }
+        return [filePath, decoder.decode(asset.bytes)] as const;
+      });
 
       const files: Record<string, string> = {};
       for (const entry of fetchedEntries) {
@@ -298,15 +311,13 @@ export class HttpPreviewFetcher implements PreviewFetcher {
       const filePaths = new Set(textPaths);
       filePaths.add(parsed.artifact.entrypoint);
 
-      const fetchedEntries = await Promise.all(
-        Array.from(filePaths).map(async (filePath) => {
-          const asset = await this.fetchAssetByShareSlug({ slug, path: filePath });
-          if (asset === null) {
-            return null;
-          }
-          return [filePath, decoder.decode(asset.bytes)] as const;
-        }),
-      );
+      const fetchedEntries = await mapWithLimit(Array.from(filePaths), async (filePath) => {
+        const asset = await this.fetchAssetByShareSlug({ slug, path: filePath });
+        if (asset === null) {
+          return null;
+        }
+        return [filePath, decoder.decode(asset.bytes)] as const;
+      });
 
       const files: Record<string, string> = {};
       for (const entry of fetchedEntries) {

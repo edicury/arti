@@ -126,7 +126,7 @@ Only the given paths are added or replaced; remove files with `deleteFiles`. Tex
 3. Run the returned `curl` command, pointing each `@` path at the local file. All files in the request become one new version.
 
 Rules:
-- PNG, JPEG, GIF, WebP, and AVIF only: up to 10 MiB per file, 25 MiB and 100 files per upload, 50 MiB per version. A server can set lower size limits.
+- PNG, JPEG, GIF, WebP, and AVIF only: up to 10 MiB per file, 25 MiB per upload, 50 MiB per version. A server can set lower size limits.
 - SVG is text: put it in `files`.
 - Uploaded images persist across later `content` / `files` updates. Remove them with `deleteFiles`.
 - Until the upload finishes, React/MDX source that imports a missing image does not compile. Pass `assetPaths` to `validate_artifact` to check such source first.

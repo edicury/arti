@@ -61,6 +61,7 @@ import {
   detectAndValidateAttachmentMimeType,
   sanitizeAttachmentFilename,
 } from "./board-attachment-validation.js";
+import { insertArtifactFileRows, insertBlobRows } from "./file-rows.js";
 
 export interface BackupServiceDeps {
   readonly db: ArtiDb;
@@ -1260,11 +1261,11 @@ export class BackupService {
         }
 
         if (uniqueBlobRows.size > 0) {
-          await tx.insert(blobs).values(Array.from(uniqueBlobRows.values())).onConflictDoNothing();
+          await insertBlobRows(tx, Array.from(uniqueBlobRows.values()));
         }
 
         if (fileRows.length > 0) {
-          await tx.insert(artifactFiles).values(fileRows);
+          await insertArtifactFileRows(tx, fileRows);
         }
 
         const treeHash = computeVersionTreeHash(

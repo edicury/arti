@@ -175,7 +175,6 @@ export interface RuntimeCapabilities {
   readonly pinnedLibraries: Readonly<Record<string, string>>;
   readonly limits: {
     readonly maxVfsPathLength: number;
-    readonly maxFilesPerVersion: number;
   };
   readonly sandbox: {
     readonly iframeSandbox: string;
@@ -212,7 +211,6 @@ export function getRuntimeCapabilities(): RuntimeCapabilities {
     },
     limits: {
       maxVfsPathLength: MAX_VFS_PATH_LENGTH,
-      maxFilesPerVersion: 200,
     },
     sandbox: {
       iframeSandbox: "allow-scripts allow-forms allow-downloads",
@@ -985,7 +983,7 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
     {
       title: MCP_TOOL_ANNOTATIONS.create_artifact_asset_upload_ticket.title,
       description:
-        "Mint a short-lived, single-use URL for uploading files from disk into an existing artifact with curl, without passing their content through the model context. Takes code and any other UTF-8 text file (including the entrypoint and SVG) and PNG, JPEG, GIF, WebP, or AVIF images. Much faster than update_artifact when the files already exist on disk. Adds or replaces only the given paths, and creates one new version. Up to 10 MiB per file, 25 MiB and 100 files per upload.",
+        "Mint a short-lived, single-use URL for uploading files from disk into an existing artifact with curl, without passing their content through the model context. Takes code and any other UTF-8 text file (including the entrypoint and SVG) and PNG, JPEG, GIF, WebP, or AVIF images. Much faster than update_artifact when the files already exist on disk. Adds or replaces only the given paths, and creates one new version. Up to 10 MiB per file, 25 MiB per upload, any number of files.",
       inputSchema: {
         artifactId: artifactIdSchema,
         ...artifactAssetUploadTicketRequestSchema.shape,

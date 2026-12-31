@@ -20,7 +20,6 @@ import {
   isArtifactMimeType,
   MAX_ARTIFACT_ASSET_BYTES,
   MAX_ARTIFACT_ASSET_UPLOAD_BYTES,
-  MAX_ARTIFACT_ASSETS_PER_UPLOAD,
   normalizeVfsPath,
   parseViewport,
   type Visibility,
@@ -483,14 +482,12 @@ function formatSkippedAssetsWarning(
     `Warning: skipped ${assetPaths.length} image(s), which cannot be sent as text. Upload new or changed images with:`,
   ];
   for (const [directory, paths] of byDirectory) {
-    for (let i = 0; i < paths.length; i += MAX_ARTIFACT_ASSETS_PER_UPLOAD) {
-      const localPaths = paths
-        .slice(i, i + MAX_ARTIFACT_ASSETS_PER_UPLOAD)
-        .map((assetPath) => quoteShellArg(path.relative(cwd, path.join(rootDir, assetPath))));
-      lines.push(
-        `  arti upload ${artifactId} ${localPaths.join(" ")} --dir ${quoteShellArg(directory)}`,
-      );
-    }
+    const localPaths = paths.map((assetPath) =>
+      quoteShellArg(path.relative(cwd, path.join(rootDir, assetPath))),
+    );
+    lines.push(
+      `  arti upload ${artifactId} ${localPaths.join(" ")} --dir ${quoteShellArg(directory)}`,
+    );
   }
   return `${lines.join("\n")}\n`;
 }
@@ -1202,12 +1199,6 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
           throw new CliError(
             "Usage: arti upload <id> <file...> [--dir assets] [--message <m>], or arti upload <id> <file> --path <vfsPath>",
             { exitCode: EXIT_VALIDATION_ERROR, code: "INVALID_ARGUMENTS" },
-          );
-        }
-        if (fileArgs.length > MAX_ARTIFACT_ASSETS_PER_UPLOAD) {
-          throw new CliError(
-            `Too many files: ${fileArgs.length}. The limit is ${MAX_ARTIFACT_ASSETS_PER_UPLOAD} per upload.`,
-            { exitCode: EXIT_VALIDATION_ERROR, code: "TOO_MANY_FILES" },
           );
         }
 

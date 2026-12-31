@@ -1,8 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   DEFAULT_ARTIFACT_ASSET_UPLOAD_TICKET_TTL_SECONDS,
   MAX_ARTIFACT_ASSET_UPLOAD_TICKET_TTL_SECONDS,
-  MAX_ARTIFACT_ASSETS_PER_UPLOAD,
 } from "@arti/shared";
 import { jwtVerify, SignJWT } from "jose";
 import { unauthorized } from "../errors.js";
@@ -22,7 +21,11 @@ export interface MintArtifactAssetUploadTicketInput {
   readonly maxBytes: number;
 }
 
-export interface ArtifactAssetUploadTicketPayload extends MintArtifactAssetUploadTicketInput {
+/** The ticket travels in a URL, so it carries a digest of the paths instead of the list. */
+export interface ArtifactAssetUploadTicketPayload
+  extends Omit<MintArtifactAssetUploadTicketInput, "paths"> {
+  readonly pathsSha256: string;
+  readonly pathCount: number;
   readonly jti: string;
   readonly exp: number;
 }
@@ -31,6 +34,13 @@ export interface MintedArtifactAssetUploadTicket {
   readonly ticket: string;
   readonly expiresAt: string;
   readonly jti: string;
+}
+
+/** Digest of a set of normalized paths, independent of their order. */
+export function digestUploadPaths(paths: Iterable<string>): string {
+  return createHash("sha256")
+    .update(JSON.stringify(Array.from(paths).sort()))
+    .digest("hex");
 }
 
 export async function mintArtifactAssetUploadTicket(
@@ -60,7 +70,8 @@ export async function mintArtifactAssetUploadTicket(
     workspaceId: input.workspaceId,
     artifactId: input.artifactId,
     actorId: input.actorId,
-    paths: [...input.paths],
+    pathsSha256: digestUploadPaths(input.paths),
+    pathCount: input.paths.length,
     changeSummary: input.changeSummary,
     baseVersion: input.baseVersion,
     maxBytes: input.maxBytes,
@@ -92,8 +103,8 @@ export async function verifyArtifactAssetUploadTicket(
     throw unauthorized("Invalid or expired asset upload ticket");
   }
 
-  const { purpose, workspaceId, artifactId, actorId, paths, changeSummary, maxBytes, jti, exp } =
-    payload;
+  const { purpose, workspaceId, artifactId, actorId, changeSummary, maxBytes, jti, exp } = payload;
+  const { pathsSha256, pathCount } = payload;
   const baseVersion = payload.baseVersion ?? null;
 
   if (
@@ -101,10 +112,8 @@ export async function verifyArtifactAssetUploadTicket(
     !isNonEmptyString(workspaceId) ||
     !isNonEmptyString(artifactId) ||
     (actorId !== null && !isNonEmptyString(actorId)) ||
-    !Array.isArray(paths) ||
-    paths.length === 0 ||
-    paths.length > MAX_ARTIFACT_ASSETS_PER_UPLOAD ||
-    !paths.every(isNonEmptyString) ||
+    !isNonEmptyString(pathsSha256) ||
+    typeof pathCount !== "number" ||
     (changeSummary !== null && typeof changeSummary !== "string") ||
     (baseVersion !== null && typeof baseVersion !== "number") ||
     typeof maxBytes !== "number" ||
@@ -121,7 +130,8 @@ export async function verifyArtifactAssetUploadTicket(
     workspaceId,
     artifactId,
     actorId,
-    paths,
+    pathsSha256,
+    pathCount,
     changeSummary,
     baseVersion,
     maxBytes,

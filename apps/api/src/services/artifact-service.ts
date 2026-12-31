@@ -7,7 +7,6 @@ import {
   artifacts,
   artifactVersions,
   auditEvents,
-  blobs,
   folders,
 } from "@arti/db";
 import {
@@ -30,6 +29,7 @@ import type { StorageAdapter } from "@arti/storage";
 import { and, asc, desc, eq, gt, ilike, isNull, lt, or, type SQL, sql } from "drizzle-orm";
 import type { ApiConfig } from "../config.js";
 import { notFound, payloadTooLarge, validationError } from "../errors.js";
+import { insertArtifactFileRows, insertBlobRows } from "./file-rows.js";
 
 const EXTENSION_MIME_TYPES: Readonly<Record<string, string>> = {
   ".tsx": "text/tsx",
@@ -352,16 +352,6 @@ export class ArtifactService {
       a < b ? -1 : a > b ? 1 : 0,
     );
 
-    if (entries.length > this.config.maxFilesPerVersion) {
-      throw payloadTooLarge(
-        `Artifact exceeds maximum of ${this.config.maxFilesPerVersion} files per version`,
-        {
-          fileCount: entries.length,
-          maxFilesPerVersion: this.config.maxFilesPerVersion,
-        },
-      );
-    }
-
     const encoder = new TextEncoder();
     const encodedEntries: Array<{
       path: string;
@@ -427,9 +417,7 @@ export class ArtifactService {
     const changeSummary = input.changeSummary ?? "Initial version";
 
     const result = await this.db.transaction(async (tx) => {
-      if (uniqueBlobs.size > 0) {
-        await tx.insert(blobs).values(Array.from(uniqueBlobs.values())).onConflictDoNothing();
-      }
+      await insertBlobRows(tx, Array.from(uniqueBlobs.values()));
 
       const [artifactRow] = await tx
         .insert(artifacts)
@@ -467,18 +455,16 @@ export class ArtifactService {
         })
         .returning();
 
-      const fileRows = await tx
-        .insert(artifactFiles)
-        .values(
-          preparedFiles.map((file) => ({
-            versionId,
-            path: file.path,
-            blobSha256: file.blobSha256,
-            sizeBytes: file.sizeBytes,
-            mimeType: file.mimeType,
-          })),
-        )
-        .returning();
+      const fileRows = await insertArtifactFileRows(
+        tx,
+        preparedFiles.map((file) => ({
+          versionId,
+          path: file.path,
+          blobSha256: file.blobSha256,
+          sizeBytes: file.sizeBytes,
+          mimeType: file.mimeType,
+        })),
+      );
 
       await tx.insert(auditEvents).values({
         id: createAuditEventId(),

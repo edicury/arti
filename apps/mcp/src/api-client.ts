@@ -92,7 +92,6 @@ export interface RuntimeCapabilitiesResponse {
   readonly prebundledLibraries: Readonly<Record<string, string>>;
   readonly limits: {
     readonly maxArtifactBytes: number;
-    readonly maxFilesPerVersion: number;
   };
   readonly sandboxCsp: {
     readonly defaultSrc: readonly string[];
@@ -188,7 +187,6 @@ export function buildDefaultRuntimeCapabilities(): RuntimeCapabilitiesResponse {
     },
     limits: {
       maxArtifactBytes: 5_242_880,
-      maxFilesPerVersion: 100,
     },
     sandboxCsp: {
       defaultSrc: ["'none'"],

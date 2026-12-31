@@ -112,7 +112,6 @@ function buildRuntimeCapabilities(config: ApiConfig): RuntimeCapabilities {
     pinnedPackages: { ...PINNED_PACKAGES },
     limits: {
       maxArtifactBytes: config.maxArtifactBytes,
-      maxFilesPerVersion: config.maxFilesPerVersion,
     },
     sandbox: {
       isolatedPreviewOrigin: previewOrigin !== apiOrigin && previewOrigin !== webOrigin,
@@ -203,16 +202,6 @@ export function registerRuntimeRoutes(app: OpenAPIHono<ApiEnv>, deps: RuntimeRou
     }
 
     const fileEntries = Object.entries(normalizedFiles);
-    if (fileEntries.length > deps.config.maxFilesPerVersion) {
-      diagnostics.push({
-        file: normalizedEntrypoint ?? defaultEntrypoint,
-        line: 0,
-        column: 0,
-        message: `Artifact contains ${fileEntries.length} files, exceeding maximum of ${deps.config.maxFilesPerVersion}`,
-        severity: "error",
-      });
-    }
-
     let totalBytes = 0;
     for (const [, content] of fileEntries) {
       totalBytes += Buffer.byteLength(content, "utf8");

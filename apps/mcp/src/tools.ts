@@ -1524,7 +1524,7 @@ export function registerArtiToolsAndResources(
     {
       title: MCP_TOOL_ANNOTATIONS.create_artifact_asset_upload_ticket.title,
       description:
-        "Mint a short-lived, single-use URL for uploading files from disk into an existing artifact with curl, without passing their content through the model context. Takes code and any other UTF-8 text file (including the entrypoint and SVG) and PNG, JPEG, GIF, WebP, or AVIF images. Much faster than update_artifact when the files already exist on disk. Adds or replaces only the given paths, and creates one new version. Up to 10 MiB per file, 25 MiB and 100 files per upload.",
+        "Mint a short-lived, single-use URL for uploading files from disk into an existing artifact with curl, without passing their content through the model context. Takes code and any other UTF-8 text file (including the entrypoint and SVG) and PNG, JPEG, GIF, WebP, or AVIF images. Much faster than update_artifact when the files already exist on disk. Adds or replaces only the given paths, and creates one new version. Up to 10 MiB per file, 25 MiB per upload, any number of files.",
       inputSchema: {
         artifactId: artifactIdSchema,
         ...artifactAssetUploadTicketRequestSchema.shape,
@@ -1576,7 +1576,7 @@ export function registerArtiToolsAndResources(
               type: "text",
               text: [
                 `Arti runtime supports ${capabilities.supportedMimeTypes.length} artifact MIME types: ${mimeList}`,
-                `Max artifact size: ${capabilities.limits.maxArtifactBytes} bytes | Max files per version: ${capabilities.limits.maxFilesPerVersion}`,
+                `Max artifact size: ${capabilities.limits.maxArtifactBytes} bytes (text, all files together)`,
               ].join("\n"),
             },
           ],

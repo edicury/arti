@@ -267,7 +267,6 @@ describe("Artifact asset uploads", () => {
           ["changeSummary", "x".repeat(501)],
         ],
       ],
-      ["too many files", 400, Array.from({ length: 101 }, (_, i): Part => [`${i}.png`, png()])],
       ["png bytes named .avif", 415, [["a.avif", png()]]],
       ["svg disguised as png", 415, [["a.png", encode("<svg onload='alert(1)'/>")]]],
       ["html disguised as png", 415, [["a.png", encode("<html><script>1</script></html>")]]],
@@ -449,6 +448,23 @@ describe("Artifact asset uploads", () => {
       expect(await versionCount(app, id)).toBe(2);
     });
 
+    it("takes thousands of files in one upload, with a short URL", async () => {
+      const names = Array.from({ length: 6000 }, (_, i) => `src/components/file-${i}.ts`);
+      const ticket = await mintTicket(app, id, { paths: names });
+      expect(ticket.uploadUrl.length).toBeLessThan(1500);
+      const res = await app.request(
+        uploadRequest(
+          pathOf(ticket.uploadUrl),
+          names.map((name, i): Part => [name, encode(`export const n = ${i};`)]).reverse(),
+        ),
+      );
+      expect(res.status).toBe(201);
+      const { version } = (await res.json()) as ArtifactAssetUploadResponse;
+      expect(version.fileCount).toBe(6001);
+      const fork = await app.request(jsonRequest(`/v1/artifacts/${id}/fork`, {}));
+      expect(fork.status).toBe(201);
+    }, 60_000);
+
     it("lets only one of several simultaneous redemptions through", async () => {
       const ticket = await mintTicket(app, id, { paths: ["a.png"] });
       const statuses = await Promise.all(
@@ -472,7 +488,7 @@ describe("Artifact asset uploads", () => {
 
       expect(await attempt(["a.png", png()], ["b.png", encode("nope")])).toBe(415);
       expect(await attempt(["a.png", png(1, 150)], ["b.png", png(1, 51)])).toBe(413);
-      expect(await attempt(["a.png", png()])).toBe(400);
+      expect(await attempt(["a.png", png()])).toBe(403);
       expect(await attempt(["a.png", png()], ["b.png", png()], ["c.png", png()])).toBe(403);
       expect(await versionCount(app, id)).toBe(1);
       expect(await attempt(["a.png", png()], ["b.png", png()])).toBe(201);
@@ -553,10 +569,6 @@ describe("Artifact asset uploads", () => {
       ["path traversal", { paths: ["../a.png"] }],
       ["paths equal ignoring case", { paths: ["a.png", "A.PNG"] }],
       ["a ttl over the maximum", { paths: ["a.png"], ttlSeconds: 301 }],
-      [
-        "a url too long to send",
-        { paths: Array.from({ length: 20 }, (_, i) => `${i}${"é".repeat(200)}.png`) },
-      ],
     ])("refuses to mint for %s", async (_name, body) => {
       const res = await app.request(jsonRequest(`/v1/artifacts/${id}/assets/upload-ticket`, body));
       expect(res.status).toBe(400);

@@ -95,7 +95,7 @@ Stateless dry-run compile, TypeScript/esbuild, import, JSON, CSV, Vega-Lite, and
   - `mimeType` (`ArtifactMimeType`, required)
   - `content` (`string`, optional) or `files` (`Record<string, string>`, optional) — provide exactly one
   - `entrypoint` (`string`, optional)
-  - `assetPaths` (`string[]`, max 500, optional) — uploaded image paths that the source may import
+  - `assetPaths` (`string[]`, optional) — uploaded image paths that the source may import
 - **Output (`structuredContent`):** `{ valid, compileMs?, diagnostics, resolvedImports? }`. Returns `isError: true` when `valid` is `false`. Each diagnostic includes `{ severity, file?, line?, column?, message, hint? }`.
 
 ### 9. `inspect_artifact`
@@ -115,7 +115,7 @@ Render a persisted artifact in headless Playwright Chromium and check runtime he
 Mint a single-use URL for uploading files from disk into an existing artifact with `curl`. Accepts UTF-8 text files (code, CSS, JSON, SVG, and so on, including the entrypoint) and PNG, JPEG, GIF, WebP, or AVIF images. Only the given paths are added or replaced. Requires `artifacts:write`.
 - **Inputs:**
   - `artifactId` (`string`, required)
-  - `paths` (`string[]`, 1–100, required) — destination paths. A path with an image extension must contain that image type; any other path must contain UTF-8 text. Paths containing `=`, `%22`, `%0A`, or `%0D` are rejected because curl cannot send them as field names.
+  - `paths` (`string[]`, at least 1, required) — destination paths. A path with an image extension must contain that image type; any other path must contain UTF-8 text. Paths containing `=`, `%22`, `%0A`, or `%0D` are rejected because curl cannot send them as field names.
   - `changeSummary` (`string`, max 500, optional)
   - `baseVersion` (`number`, optional) — the upload fails with 409 unless this is still the latest version
   - `maxBytes` (`number`, optional, max 25 MiB) — limit for the whole upload

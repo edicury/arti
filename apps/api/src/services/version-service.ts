@@ -5,7 +5,6 @@ import {
   artifacts,
   artifactVersions,
   auditEvents,
-  blobs,
 } from "@arti/db";
 import {
   type Artifact,
@@ -31,6 +30,7 @@ import {
   normalizePathOrThrow,
   validateFileMapOrThrow,
 } from "./artifact-service.js";
+import { insertArtifactFileRows, insertBlobRows } from "./file-rows.js";
 
 const VERSION_NUMBER_RE = /^v?(\d+)$/i;
 
@@ -504,19 +504,9 @@ export class VersionService {
       countFile(item.bytes.byteLength, item.mimeType);
     }
 
-    const totalFileCount = preservedFiles.size + newFilesToWrite.length;
     // Uploaded assets are not content on their own: something must still render them.
     if (textFileCount === 0) {
       throw validationError("Version must contain at least one file");
-    }
-    if (totalFileCount > this.config.maxFilesPerVersion) {
-      throw payloadTooLarge(
-        `Version exceeds maximum of ${this.config.maxFilesPerVersion} files per version`,
-        {
-          fileCount: totalFileCount,
-          maxFilesPerVersion: this.config.maxFilesPerVersion,
-        },
-      );
     }
 
     const textBytes = totalBytes - assetBytes;
@@ -598,9 +588,7 @@ export class VersionService {
         });
       }
 
-      if (uniqueNewBlobs.size > 0) {
-        await tx.insert(blobs).values(Array.from(uniqueNewBlobs.values())).onConflictDoNothing();
-      }
+      await insertBlobRows(tx, Array.from(uniqueNewBlobs.values()));
 
       const [versionRow] = await tx
         .insert(artifactVersions)
@@ -618,18 +606,16 @@ export class VersionService {
         })
         .returning();
 
-      const fileRows = await tx
-        .insert(artifactFiles)
-        .values(
-          finalTreeFiles.map((file) => ({
-            versionId: newVersionId,
-            path: file.path,
-            blobSha256: file.blobSha256,
-            sizeBytes: file.sizeBytes,
-            mimeType: file.mimeType,
-          })),
-        )
-        .returning();
+      const fileRows = await insertArtifactFileRows(
+        tx,
+        finalTreeFiles.map((file) => ({
+          versionId: newVersionId,
+          path: file.path,
+          blobSha256: file.blobSha256,
+          sizeBytes: file.sizeBytes,
+          mimeType: file.mimeType,
+        })),
+      );
 
       await tx.insert(auditEvents).values({
         id: createAuditEventId(),
@@ -714,21 +700,16 @@ export class VersionService {
         })
         .returning();
 
-      const fileRows =
-        targetFiles.length > 0
-          ? await tx
-              .insert(artifactFiles)
-              .values(
-                targetFiles.map((file) => ({
-                  versionId: newVersionId,
-                  path: file.path,
-                  blobSha256: file.blobSha256,
-                  sizeBytes: file.sizeBytes,
-                  mimeType: file.mimeType,
-                })),
-              )
-              .returning()
-          : [];
+      const fileRows = await insertArtifactFileRows(
+        tx,
+        targetFiles.map((file) => ({
+          versionId: newVersionId,
+          path: file.path,
+          blobSha256: file.blobSha256,
+          sizeBytes: file.sizeBytes,
+          mimeType: file.mimeType,
+        })),
+      );
 
       await tx.insert(auditEvents).values({
         id: createAuditEventId(),
@@ -814,21 +795,16 @@ export class VersionService {
         })
         .returning();
 
-      const fileRows =
-        sourceFiles.length > 0
-          ? await tx
-              .insert(artifactFiles)
-              .values(
-                sourceFiles.map((file) => ({
-                  versionId: newVersionId,
-                  path: file.path,
-                  blobSha256: file.blobSha256,
-                  sizeBytes: file.sizeBytes,
-                  mimeType: file.mimeType,
-                })),
-              )
-              .returning()
-          : [];
+      const fileRows = await insertArtifactFileRows(
+        tx,
+        sourceFiles.map((file) => ({
+          versionId: newVersionId,
+          path: file.path,
+          blobSha256: file.blobSha256,
+          sizeBytes: file.sizeBytes,
+          mimeType: file.mimeType,
+        })),
+      );
 
       await tx
         .update(artifacts)
