@@ -16,13 +16,14 @@ import {
   artifactAssetMimeTypeForPath,
   artiManifestSchema,
   DEFAULT_ENTRYPOINTS,
+  formatViewport,
   isArtifactMimeType,
   MAX_ARTIFACT_ASSET_BYTES,
   MAX_ARTIFACT_ASSET_UPLOAD_BYTES,
   MAX_ARTIFACT_ASSETS_PER_UPLOAD,
   normalizeVfsPath,
+  parseViewport,
   type Visibility,
-  viewportPresetSchema,
   visibilitySchema,
 } from "@arti/shared";
 import {
@@ -1606,12 +1607,15 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
       case "inspect": {
         const artifactId = resolveArtifactIdFromArgOrManifest(args[0], cwd);
         const viewportRaw = getFlag(parsed, "viewport") ?? "desktop";
-        const viewportParsed = viewportPresetSchema.safeParse(viewportRaw);
-        if (!viewportParsed.success) {
-          throw new CliError(`Invalid viewport "${viewportRaw}". Expected "desktop" or "mobile".`, {
-            exitCode: EXIT_VALIDATION_ERROR,
-            code: "INVALID_VIEWPORT",
-          });
+        const viewport = parseViewport(viewportRaw);
+        if (viewport === null) {
+          throw new CliError(
+            `Invalid viewport "${viewportRaw}". Expected "desktop", "mobile", or WIDTHxHEIGHT from 320x240 to 3840x2160.`,
+            {
+              exitCode: EXIT_VALIDATION_ERROR,
+              code: "INVALID_VIEWPORT",
+            },
+          );
         }
         const waitMsRaw = getFlag(parsed, "wait-ms");
         const waitMs = waitMsRaw !== undefined ? Number.parseInt(waitMsRaw, 10) : undefined;
@@ -1626,7 +1630,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
 
         const client = createClient();
         const response = await client.inspectArtifact(artifactId, {
-          viewport: viewportParsed.data,
+          viewport,
           ...(versionRef !== undefined ? { version: versionRef } : {}),
           ...(waitMs !== undefined ? { waitMs } : {}),
           includeScreenshot,
@@ -1654,7 +1658,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
         } else if (!quiet) {
           writeStdout(`Inspection ${response.inspectionId}: ${response.report.status}\n`);
           writeStdout(
-            `  Viewport: ${response.report.viewport} (${response.report.layout.rootWidth}x${response.report.layout.rootHeight}, overflowX=${String(response.report.layout.hasHorizontalOverflow)}, blank=${String(response.report.layout.blankRender)})\n`,
+            `  Viewport: ${formatViewport(response.report.viewport)} (${response.report.layout.rootWidth}x${response.report.layout.rootHeight}, overflowX=${String(response.report.layout.hasHorizontalOverflow)}, blank=${String(response.report.layout.blankRender)})\n`,
           );
           if (response.report.pageErrors.length > 0) {
             writeStdout(`  Page errors: ${response.report.pageErrors.length}\n`);

@@ -103,7 +103,7 @@ Render a persisted artifact in headless Playwright Chromium and check runtime he
 - **Inputs:**
   - `artifactId` (`string`, required)
   - `version` (`number | string`, optional)
-  - `viewport` (`"desktop" | "mobile" | "tablet" | { width: 320..3840, height: 240..2160 }`, optional)
+  - `viewport` (`"desktop" | "mobile" | { width: 320..3840, height: 240..2160 }`, optional)
   - `waitMs` (`0–30000`, optional)
   - `includeScreenshot` (`boolean`, optional; defaults to attaching PNG image block when available)
   - `fullPage` (`boolean`, optional)

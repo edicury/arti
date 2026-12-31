@@ -597,6 +597,28 @@ describe("PlaywrightInspectionRunner idle auto-close", () => {
     expect(runner.isReady()).toBe(false);
   });
 
+  it("opens the page at an exact custom viewport and reports it", async () => {
+    const browser = createFakeBrowser();
+    const runner = new PlaywrightInspectionRunner({
+      previewOrigin: TEST_PREVIEW_ORIGIN,
+      idleCloseMs: 0,
+      launchBrowser: async () => browser,
+    });
+    const viewport = { width: 640, height: 400 };
+    const result = await runner.inspect(
+      {
+        previewUrl: "http://localhost:4001/p/art_1/1",
+        viewport,
+        waitMs: 0,
+        captureScreenshot: false,
+      },
+      { timeoutMs: 2_000 },
+    );
+    expect(browser.newContext).toHaveBeenCalledWith(expect.objectContaining({ viewport }));
+    expect(result.report.viewport).toEqual(viewport);
+    await runner.close();
+  });
+
   it("keeps Chromium open when idleCloseMs is 0", async () => {
     let closes = 0;
     const runner = new PlaywrightInspectionRunner({

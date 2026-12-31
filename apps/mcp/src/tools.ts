@@ -37,6 +37,7 @@ import {
   detectLayoutWarnings,
   type FolderTreeNode,
   folderIdSchema,
+  inspectionViewportSchema,
   isArtifactAssetMimeType,
   type LayoutWarning,
   MAX_ARTIFACT_ASSETS_PER_UPLOAD,
@@ -53,7 +54,6 @@ import {
   type VersionDetailResponse,
   versionRefSchema,
   vfsPathSchema,
-  viewportPresetSchema,
   visibilitySchema,
   workflowPresetIdSchema,
 } from "@arti/shared";
@@ -1410,15 +1410,7 @@ export function registerArtiToolsAndResources(
       inputSchema: {
         artifactId: z.string().min(1),
         version: versionRefSchema.optional(),
-        viewport: z
-          .union([
-            viewportPresetSchema,
-            z.object({
-              width: z.number().int().min(320).max(3840),
-              height: z.number().int().min(240).max(2160),
-            }),
-          ])
-          .optional(),
+        viewport: inspectionViewportSchema.optional(),
         waitMs: z.number().int().min(0).max(30_000).optional(),
         includeScreenshot: z.boolean().optional(),
         fullPage: z.boolean().optional(),

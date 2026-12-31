@@ -190,6 +190,7 @@ describe("CLI commands end-to-end with injectable fetch", () => {
     );
     const pngBase64 = pngBytes.toString("base64");
 
+    const inspectViewports: unknown[] = [];
     const fetchFn: FetchFn = async (input, init) => {
       const url = new URL(typeof input === "string" ? input : input.toString());
       const method = init?.method ?? "GET";
@@ -291,6 +292,7 @@ describe("CLI commands end-to-end with injectable fetch", () => {
       }
 
       if (method === "POST" && url.pathname === `/v1/artifacts/${artifactId}/inspect`) {
+        inspectViewports.push((JSON.parse(String(init?.body)) as { viewport?: unknown }).viewport);
         const inspected: InspectArtifactResponse = {
           inspectionId,
           artifactId,
@@ -412,6 +414,14 @@ describe("CLI commands end-to-end with injectable fetch", () => {
     expect(inspectJson.data.savedScreenshot).toBe(screenshotOut);
     expect(existsSync(screenshotOut)).toBe(true);
     expect(readFileSync(screenshotOut).equals(pngBytes)).toBe(true);
+
+    const customRes = await execCli(["inspect", "--viewport", "640x400", "--json"], {
+      cwd: workDir,
+      configPath,
+      fetchFn,
+    });
+    expect(customRes.code).toBe(EXIT_OK);
+    expect(inspectViewports).toEqual(["mobile", { width: 640, height: 400 }]);
 
     // 7. whoami redacts API key
     const whoamiRes = await execCli(["whoami", "--json"], {

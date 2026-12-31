@@ -6,7 +6,7 @@ import {
   type InspectionStatus,
   type InternalInspectRequest,
   type InternalThumbnailRequest,
-  VIEWPORT_PRESETS,
+  resolveViewportSize,
 } from "@arti/shared";
 import { type Browser, type BrowserContext, chromium, type Request } from "playwright-core";
 import { isAllowedInspectorRequestUrl } from "./ssrf.js";
@@ -196,7 +196,7 @@ export class PlaywrightInspectionRunner implements InspectionRunner {
     const startedAt = Date.now();
     const deadline = startedAt + opts.timeoutMs;
     const remainingMs = (): number => Math.max(100, deadline - Date.now());
-    const viewport = VIEWPORT_PRESETS[input.viewport];
+    const viewport = resolveViewportSize(input.viewport);
 
     let context: BrowserContext | null = null;
 

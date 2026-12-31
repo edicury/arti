@@ -28,6 +28,7 @@ import {
   type Folder,
   type HeartbeatCardRequest,
   type InspectionReport,
+  type InspectionViewport,
   type ListArtifactsQueryInput,
   type ListBoardCardAttachmentsResponse,
   type ListBoardsResponse,
@@ -48,7 +49,6 @@ import {
   type UpdateFolderRequest,
   type VersionDetailResponse,
   type VersionRef,
-  type ViewportPreset,
 } from "@arti/shared";
 
 export type FetchFn = typeof globalThis.fetch;
@@ -113,13 +113,7 @@ export interface PreviewTokenResponse {
 export interface InspectArtifactInput {
   readonly artifactId: string;
   readonly version?: VersionRef | undefined;
-  readonly viewport?:
-    | ViewportPreset
-    | {
-        readonly width: number;
-        readonly height: number;
-      }
-    | undefined;
+  readonly viewport?: InspectionViewport | undefined;
   readonly waitMs?: number | undefined;
   readonly includeScreenshot?: boolean | undefined;
   readonly fullPage?: boolean | undefined;
@@ -1102,13 +1096,6 @@ export class McpApiClient {
       });
     }
 
-    const viewportPreset: ViewportPreset =
-      typeof input.viewport === "string"
-        ? input.viewport
-        : input.viewport !== undefined && input.viewport.width <= 500
-          ? "mobile"
-          : "desktop";
-
     try {
       const apiRes = await this.requestJson<ApiInspectArtifactResponse>(
         this.apiOrigin,
@@ -1117,7 +1104,7 @@ export class McpApiClient {
           method: "POST",
           body: {
             ...(input.version !== undefined ? { version: input.version } : {}),
-            viewport: viewportPreset,
+            ...(input.viewport !== undefined ? { viewport: input.viewport } : {}),
             ...(input.waitMs !== undefined ? { waitMs: Math.min(input.waitMs, 10_000) } : {}),
             ...(input.includeScreenshot !== undefined
               ? { includeScreenshot: input.includeScreenshot }

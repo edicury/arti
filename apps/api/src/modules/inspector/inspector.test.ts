@@ -332,6 +332,128 @@ describe("Phase 12 inspector & thumbnail routes", () => {
     expect(downloadedBytes).toEqual(SAMPLE_PNG_BYTES);
   });
 
+  it("passes an exact custom viewport to the inspector and stores it", async () => {
+    const captured: {
+      token: string | null;
+      body: Record<string, unknown> | null;
+    } = {
+      token: null,
+      body: null,
+    };
+
+    const mockInspectorFetch: InspectorFetchFn = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      expect(url).toBe("http://localhost:4003/internal/inspect");
+      const headers = new Headers(init?.headers);
+      captured.token = headers.get("x-inspector-token");
+      captured.body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+
+      return new Response(
+        JSON.stringify({
+          report: {
+            status: "issues_detected",
+            viewport: { width: 640, height: 400 },
+            consoleEntries: [
+              { level: "info", text: "Mounted app" },
+              { level: "error", text: "TypeError: Cannot read properties of undefined" },
+            ],
+            pageErrors: ["Uncaught TypeError: Cannot read properties of undefined"],
+            failedRequests: [
+              {
+                url: "http://169.254.169.254/latest/meta-data/",
+                status: null,
+                reason: "Blocked by SSRF policy",
+                blocked: true,
+              },
+            ],
+            layout: {
+              rootWidth: 390,
+              rootHeight: 640,
+              hasHorizontalOverflow: false,
+              elementCount: 14,
+              blankRender: false,
+            },
+            a11ySummary: "main > heading 'Revenue'",
+            durationMs: 312,
+          },
+          screenshotBase64: SAMPLE_PNG_BASE64,
+        }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
+    };
+
+    const { app, dbClient } = await createTestHarness({
+      configOverrides: {
+        inspectorUrl: "http://localhost:4003",
+        inspectorInternalToken: "super-secret-inspector-token",
+      },
+      inspectorFetchFn: mockInspectorFetch,
+    });
+
+    const created = await createSampleArtifact(app);
+
+    const inspectRes = await app.fetch(
+      jsonRequest(`/v1/artifacts/${created.artifact.id}/inspect`, {
+        method: "POST",
+        body: {
+          viewport: { width: 640, height: 400 },
+          waitMs: 250,
+          includeScreenshot: true,
+        },
+      }),
+    );
+
+    expect(inspectRes.status).toBe(200);
+    expect(captured.token).toBe("super-secret-inspector-token");
+    expect(typeof captured.body?.previewUrl).toBe("string");
+    expect(String(captured.body?.previewUrl)).toContain(
+      `http://localhost:4001/p/${created.artifact.id}/1?token=`,
+    );
+    expect(captured.body?.viewport).toEqual({ width: 640, height: 400 });
+    expect(captured.body?.waitMs).toBe(250);
+    expect(captured.body?.captureScreenshot).toBe(true);
+
+    const payload = (await inspectRes.json()) as InspectArtifactResponse;
+    expect(payload.inspectionId).toMatch(/^ins_/);
+    expect(payload.artifactId).toBe(created.artifact.id);
+    expect(payload.versionId).toBe(created.latestVersion.id);
+    expect(payload.report.status).toBe("issues_detected");
+    expect(payload.report.viewport).toEqual({ width: 640, height: 400 });
+    expect(payload.screenshotBase64).toBe(SAMPLE_PNG_BASE64);
+    expect(payload.screenshotUrl).toBe(
+      `http://localhost:4000/v1/artifacts/${created.artifact.id}/inspections/${payload.inspectionId}/screenshot`,
+    );
+
+    // Verify DB persistence
+    const persistedRows = await dbClient.db
+      .select()
+      .from(artifactInspections)
+      .where(eq(artifactInspections.id, payload.inspectionId));
+    expect(persistedRows).toHaveLength(1);
+    const row = persistedRows[0];
+    expect(row?.viewport).toBe("640x400");
+    expect(row?.consoleErrorsCount).toBe(1);
+    expect(row?.pageErrorsCount).toBe(1);
+    expect(row?.blankRender).toBe(false);
+    expect(row?.durationMs).toBe(312);
+    expect(row?.screenshotStorageKey).toMatch(/^[0-9a-f]{64}$/);
+
+    // Download stored screenshot
+    const screenshotRes = await app.fetch(
+      new Request(
+        `http://localhost/v1/artifacts/${created.artifact.id}/inspections/${payload.inspectionId}/screenshot`,
+      ),
+    );
+    expect(screenshotRes.status).toBe(200);
+    expect(screenshotRes.headers.get("content-type")).toBe("image/png");
+    expect(screenshotRes.headers.get("etag")).toBe(`"${row?.screenshotStorageKey}"`);
+    const downloadedBytes = new Uint8Array(await screenshotRes.arrayBuffer());
+    expect(downloadedBytes).toEqual(SAMPLE_PNG_BYTES);
+  });
+
   it("enforces thumbnail auth isolation (404 for User B on User A's private artifact)", async () => {
     const { app } = await createTestHarness({
       configOverrides: { authMode: "multi-user" },
