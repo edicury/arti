@@ -7,12 +7,16 @@ import {
   publicSiteResponseSchema,
   publishArtifactRequestSchema,
   publishArtifactResponseSchema,
+  SITE_ACCESS_HEADER,
+  unlockSiteRequestSchema,
+  unlockSiteResponseSchema,
   updateVisibilityRequestSchema,
   updateWorkspaceRequestSchema,
   workspaceResponseSchema,
 } from "@arti/shared";
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import { type ApiEnv, requireScope } from "../../middleware/auth.js";
+import { extractClientIp } from "../../routes/auth.js";
 import type { SharingService } from "./service.js";
 
 export interface SharingRouteDeps {
@@ -212,6 +216,26 @@ const getPublicSiteRoute = createRoute({
   },
 });
 
+const unlockSiteRoute = createRoute({
+  method: "post",
+  path: "/v1/public/sites/{label}/unlock",
+  tags: ["Sharing"],
+  summary: "Exchange a private site's password for an access token",
+  request: {
+    params: z.object({ label: z.string().min(1).max(63) }),
+    body: { required: true, content: { "application/json": { schema: unlockSiteRequestSchema } } },
+  },
+  responses: {
+    200: {
+      description: "Access token for the site",
+      content: { "application/json": { schema: unlockSiteResponseSchema } },
+    },
+    401: errorResponse("Incorrect password"),
+    404: errorResponse("No artifact has this address"),
+    429: errorResponse("Too many attempts"),
+  },
+});
+
 export function registerSharingRoutes(app: OpenAPIHono<ApiEnv>, deps: SharingRouteDeps): void {
   app.on("GET", "/v1/workspace", requireScope("artifacts:read"));
   app.openapi(getWorkspaceRoute, async (c) =>
@@ -230,9 +254,24 @@ export function registerSharingRoutes(app: OpenAPIHono<ApiEnv>, deps: SharingRou
     ),
   );
 
-  app.openapi(getPublicSiteRoute, async (c) =>
-    c.json(await deps.sharingService.resolvePublicSite(c.req.valid("param").label), 200),
-  );
+  app.openapi(getPublicSiteRoute, async (c) => {
+    const site = await deps.sharingService.resolvePublicSite(
+      c.req.valid("param").label,
+      c.req.header(SITE_ACCESS_HEADER),
+    );
+    c.header("Cache-Control", "no-store");
+    return c.json(site, 200);
+  });
+
+  app.openapi(unlockSiteRoute, async (c) => {
+    const unlocked = await deps.sharingService.unlockSite(
+      c.req.valid("param").label,
+      c.req.valid("json").password,
+      extractClientIp(c),
+    );
+    c.header("Cache-Control", "no-store");
+    return c.json(unlocked, 200);
+  });
 
   app.on("POST", "/v1/artifacts/:id/publish", requireScope("shares:write"));
   app.openapi(publishArtifactRoute, async (c) => {
@@ -247,6 +286,7 @@ export function registerSharingRoutes(app: OpenAPIHono<ApiEnv>, deps: SharingRou
       versionRef: body?.version,
       slug: body?.slug,
       siteName: body?.siteName,
+      sitePassword: body?.sitePassword,
     });
 
     return c.json(published, 200);

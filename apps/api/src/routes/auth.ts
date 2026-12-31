@@ -32,7 +32,7 @@ export interface AuthRouteDeps {
   readonly sessionService: SessionService;
 }
 
-function extractClientIp(c: Context<ApiEnv>): string | undefined {
+export function extractClientIp(c: Context<ApiEnv>): string | undefined {
   const forwarded = c.req.header("x-forwarded-for");
   if (forwarded !== undefined && forwarded.trim().length > 0) {
     const first = forwarded.split(",")[0]?.trim();

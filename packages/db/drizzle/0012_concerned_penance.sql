@@ -1,0 +1,1 @@
+ALTER TABLE "artifacts" ADD COLUMN "site_password_hash" text;

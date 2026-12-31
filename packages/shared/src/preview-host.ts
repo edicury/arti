@@ -46,11 +46,36 @@ export type WorkspaceResponse = z.infer<typeof workspaceResponseSchema>;
 
 export const updateWorkspaceRequestSchema = z.object({ alias: workspaceAliasSchema });
 
-export const publicSiteResponseSchema = z.object({
-  artifactId: artifactIdSchema,
-  slug: z.string(),
-  title: artifactSchema.shape.title,
+export const sitePasswordSchema = z.string().min(8).max(128);
+
+/** What a site address may show the caller. A locked site reveals nothing about its artifact. */
+export const publicSiteResponseSchema = z.discriminatedUnion("access", [
+  z.object({
+    access: z.literal("open"),
+    artifactId: artifactIdSchema,
+    slug: z.string(),
+    title: artifactSchema.shape.title,
+  }),
+  z.object({ access: z.literal("locked"), hasPassword: z.boolean() }),
+  z.object({
+    access: z.literal("granted"),
+    title: artifactSchema.shape.title,
+    /** Short-lived private preview URL on the artifact's own origin. */
+    previewUrl: z.string().url(),
+  }),
+]);
+
+/** Carries the token from unlockSiteResponseSchema when resolving a site. */
+export const SITE_ACCESS_HEADER = "X-Site-Access";
+
+export const unlockSiteRequestSchema = z.object({ password: z.string().min(1).max(128) });
+
+export const unlockSiteResponseSchema = z.object({
+  accessToken: z.string().min(1),
+  maxAgeSeconds: z.number().int().positive(),
 });
+
+export type UnlockSiteResponse = z.infer<typeof unlockSiteResponseSchema>;
 
 export type PublicSiteResponse = z.infer<typeof publicSiteResponseSchema>;
 

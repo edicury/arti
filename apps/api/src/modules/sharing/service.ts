@@ -21,13 +21,23 @@ import {
   type PublicSiteResponse,
   type PublishArtifactResponse,
   parseSiteLabel,
+  type UnlockSiteResponse,
   type Visibility,
   type WorkspaceResponse,
   workspaceAliasSchema,
 } from "@arti/shared";
 import { and, asc, desc, eq, inArray, isNull, ne } from "drizzle-orm";
+import { hashPassword, verifyPassword } from "../../auth/password.js";
+import { mintPreviewToken } from "../../auth/preview-token.js";
+import { LoginRateLimiter } from "../../auth/rate-limiter.js";
+import {
+  isSiteAccessTokenValid,
+  mintSiteAccessToken,
+  SITE_ACCESS_MAX_AGE_SECONDS,
+} from "../../auth/site-access-token.js";
 import type { ApiConfig } from "../../config.js";
-import { conflict, notFound, validationError } from "../../errors.js";
+import { conflict, notFound, unauthorized, validationError } from "../../errors.js";
+import { buildPreviewUrl } from "../../preview-url.js";
 import { mapArtifactRow, mapFileRow, mapVersionRow } from "../../services/artifact-service.js";
 import type { VersionRef, VersionService } from "../../services/version-service.js";
 
@@ -53,10 +63,11 @@ export interface PublishArtifactParams {
   readonly workspaceId: string;
   readonly actorId: string | null;
   readonly artifactId: string;
-  readonly visibility?: "public" | "unlisted" | undefined;
+  readonly visibility?: "public" | "unlisted" | "private" | undefined;
   readonly versionRef?: VersionRef | undefined;
   readonly slug?: string | undefined;
   readonly siteName?: string | null | undefined;
+  readonly sitePassword?: string | undefined;
 }
 
 export interface SetVisibilityParams {
@@ -78,6 +89,7 @@ export interface ResolvePublicArtifactParams {
 export class SharingService {
   private readonly db: ArtiDb;
   private readonly config: ApiConfig;
+  private readonly sitePasswordLimiter = new LoginRateLimiter();
   private readonly versionService: VersionService;
 
   constructor(deps: SharingServiceDeps) {
@@ -224,29 +236,86 @@ export class SharingService {
     return this.getWorkspace(workspaceId);
   }
 
-  async resolvePublicSite(label: string): Promise<PublicSiteResponse> {
+  private async findSite(label: string) {
     const parsed = parseSiteLabel(label);
     const rows =
       parsed === null
         ? []
         : await this.db
-            .select({ id: artifacts.id, slug: artifacts.slug, title: artifacts.title })
+            .select({ artifact: artifacts })
             .from(artifacts)
             .innerJoin(workspaces, eq(workspaces.id, artifacts.workspaceId))
             .where(
               and(
                 eq(workspaces.slug, parsed.alias),
                 eq(artifacts.siteName, parsed.name),
-                inArray(artifacts.visibility, ["public", "unlisted"]),
                 isNull(artifacts.deletedAt),
               ),
             )
             .limit(1);
-    const row = rows[0];
-    if (row === undefined || row.slug === null) {
+    const artifact = rows[0]?.artifact;
+    if (artifact === undefined) {
       throw notFound("Site not found");
     }
-    return { artifactId: row.id, slug: row.slug, title: row.title };
+    return artifact;
+  }
+
+  async resolvePublicSite(label: string, accessToken?: string): Promise<PublicSiteResponse> {
+    const site = await this.findSite(label);
+    if (site.visibility !== "private" && site.slug !== null) {
+      return { access: "open", artifactId: site.id, slug: site.slug, title: site.title };
+    }
+
+    const { sitePasswordHash } = site;
+    const versionId = site.publishedVersionId ?? site.latestVersionId;
+    if (
+      accessToken === undefined ||
+      sitePasswordHash === null ||
+      versionId === null ||
+      !(await isSiteAccessTokenValid(accessToken, site.id, sitePasswordHash, this.config.jwtSecret))
+    ) {
+      return { access: "locked", hasPassword: sitePasswordHash !== null };
+    }
+
+    const { versionNumber } = await this.versionService.resolveVersion({
+      workspaceId: site.workspaceId,
+      artifactId: site.id,
+      versionRef: versionId,
+    });
+    const { token } = await mintPreviewToken(
+      { artifactId: site.id, versionNumber, workspaceId: site.workspaceId },
+      this.config.jwtSecret,
+    );
+    return {
+      access: "granted",
+      title: site.title,
+      previewUrl: buildPreviewUrl(this.config, site.id, versionNumber, token),
+    };
+  }
+
+  async unlockSite(
+    label: string,
+    password: string,
+    ipAddress: string | undefined,
+  ): Promise<UnlockSiteResponse> {
+    const site = await this.findSite(label);
+    if (site.visibility !== "private" || site.sitePasswordHash === null) {
+      throw unauthorized("Incorrect password");
+    }
+
+    const key = { email: `${site.id}|${ipAddress ?? "unknown"}` };
+    this.sitePasswordLimiter.check(key);
+    // Counted before the slow check, so that parallel guesses cannot slip past the limit.
+    this.sitePasswordLimiter.recordFailure(key);
+    if (!(await verifyPassword(site.sitePasswordHash, password))) {
+      throw unauthorized("Incorrect password");
+    }
+    this.sitePasswordLimiter.recordSuccess(key);
+
+    return {
+      accessToken: await mintSiteAccessToken(site.id, site.sitePasswordHash, this.config.jwtSecret),
+      maxAgeSeconds: SITE_ACCESS_MAX_AGE_SECONDS,
+    };
   }
 
   async publish(params: PublishArtifactParams): Promise<PublishArtifactResponse> {
@@ -258,6 +327,7 @@ export class SharingService {
       versionRef,
       slug,
       siteName,
+      sitePassword,
     } = params;
 
     const existing = await this.getActiveArtifactRow(workspaceId, artifactId);
@@ -274,6 +344,19 @@ export class SharingService {
       }
       await this.assertSiteNameFree(workspaceId, artifactId, siteName);
     }
+
+    if (visibility === "private") {
+      if (siteName === null || (siteName === undefined && existing.siteName === null)) {
+        throw validationError("A private artifact can only be published to a site address");
+      }
+      if (sitePassword === undefined && existing.sitePasswordHash === null) {
+        throw validationError("A private site needs a password");
+      }
+    } else if (sitePassword !== undefined) {
+      throw validationError("Only private sites can have a password");
+    }
+    const sitePasswordHash =
+      sitePassword === undefined ? undefined : await hashPassword(sitePassword);
 
     const resolvedVersion = await this.versionService.resolveVersion({
       workspaceId,
@@ -316,6 +399,7 @@ export class SharingService {
             visibility,
             slug: finalSlug,
             ...(siteName !== undefined ? { siteName } : {}),
+            ...(sitePasswordHash !== undefined ? { sitePasswordHash } : {}),
             publishedVersionId: resolvedVersion.id,
             updatedAt: now,
           })

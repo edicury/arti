@@ -95,6 +95,14 @@ To render a private artifact (or to invoke `apps/inspector`), `apps/api` mints a
 - **Enforcement:** `apps/preview` strictly validates `alg: "HS256"`, `purpose === "preview"`, expiry, and claim types before fetching blobs from `apps/api`. A leaked preview token cannot read other artifacts, mutate state, or access user accounts.
 - **Uploaded images:** The preview iframe has an opaque origin and cannot use cookies, so a private preview loads its images from `/p/<artifactId>/<version>/t/<token>/assets/<path>`. The token in the path is a separate `purpose: "preview_asset"` JWT, minted by `apps/preview` only while serving a page whose own preview token was valid. It cannot open the page or call the API, and outside HTML artifacts it opens only images. It stays the same for a 12-hour window so that browsers can reuse cached images, and therefore remains valid for 12 to 24 hours. Every request still checks with the API that the artifact exists. `apps/preview` redacts it from its error logs, `Referrer-Policy: no-referrer` keeps it out of referrers, and the HTML export removes the `<base>` element that carries it. Code inside the artifact can read the token, which grants access only to that artifact version until it expires.
 
+### Private Site Passwords
+
+A private artifact with a site address shows a password page there. The page and its API response reveal neither the title nor the ID, but they do confirm that the address is in use.
+
+- **Storage and guessing:** passwords have at least 8 characters and are stored as Argon2id hashes. Five wrong guesses from one IP address within 15 minutes lock that address out of the site. Attempts are counted in the memory of the API process.
+- **Session:** a correct password sets an `HttpOnly`, `__Host-` cookie on the site address, valid for 7 days. It holds a signed token tied to the artifact and the current password, so changing the password signs every visitor out.
+- **Access:** each visit exchanges the cookie for a 5-minute preview token for the published version. Removing the site name, changing the password, or deleting the artifact stops new visits; images already loaded can be fetched again for up to 24 hours by whoever holds their URLs.
+
 ### File Upload Tickets
 
 `POST /v1/artifacts/{id}/assets/upload-ticket` requires `artifacts:write` and returns a signed URL, so an agent can upload text files and images with `curl` without putting an API key in the command or file content in the model context.

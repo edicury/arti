@@ -6,6 +6,9 @@ import {
   type PublicSiteResponse,
   publicShareResponseSchema,
   publicSiteResponseSchema,
+  SITE_ACCESS_HEADER,
+  type UnlockSiteResponse,
+  unlockSiteResponseSchema,
 } from "@arti/shared";
 import { z } from "zod";
 
@@ -47,8 +50,15 @@ export interface PreviewFetcher {
   /** ID of the artifact a share slug belongs to, without loading its files. */
   fetchShareArtifactId(slug: string): Promise<string | null>;
 
-  /** Published artifact behind a site address label such as "storefront-acme". */
-  fetchSite(label: string): Promise<PublicSiteResponse | null>;
+  /** What a site address label such as "storefront-acme" may show the holder of accessToken. */
+  fetchSite(label: string, accessToken?: string): Promise<PublicSiteResponse | null>;
+
+  /** Exchanges a site password for an access token; a string says why it was refused. */
+  unlockSite(
+    label: string,
+    password: string,
+    forwardedFor: string | undefined,
+  ): Promise<UnlockSiteResponse | "incorrect" | "rate-limited">;
 
   fetchAssetByShareSlug(params: {
     readonly slug: string;
@@ -292,9 +302,12 @@ export class HttpPreviewFetcher implements PreviewFetcher {
     return { bytes, mimeType, sha256 };
   }
 
-  private async fetchPublicJson(path: string): Promise<unknown> {
+  private async fetchPublicJson(
+    path: string,
+    headers: Record<string, string> = {},
+  ): Promise<unknown> {
     const response = await this.fetchFn(`${this.apiOrigin}/v1/public/${path}`, {
-      headers: { Accept: "application/json" },
+      headers: { Accept: "application/json", ...headers },
     });
     if (response.status === 404) {
       return null;
@@ -313,9 +326,41 @@ export class HttpPreviewFetcher implements PreviewFetcher {
     return raw === null ? null : publicShareResponseSchema.parse(raw).artifact.id;
   }
 
-  async fetchSite(label: string): Promise<PublicSiteResponse | null> {
-    const raw = await this.fetchPublicJson(`sites/${encodeURIComponent(label)}`);
+  async fetchSite(label: string, accessToken?: string): Promise<PublicSiteResponse | null> {
+    const raw = await this.fetchPublicJson(
+      `sites/${encodeURIComponent(label)}`,
+      accessToken === undefined ? {} : { [SITE_ACCESS_HEADER]: accessToken },
+    );
     return raw === null ? null : publicSiteResponseSchema.parse(raw);
+  }
+
+  async unlockSite(
+    label: string,
+    password: string,
+    forwardedFor: string | undefined,
+  ): Promise<UnlockSiteResponse | "incorrect" | "rate-limited"> {
+    const response = await this.fetchFn(
+      `${this.apiOrigin}/v1/public/sites/${encodeURIComponent(label)}/unlock`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          // The API limits guesses per visitor, so it has to see the visitor's address.
+          ...(forwardedFor === undefined ? {} : { "X-Forwarded-For": forwardedFor }),
+        },
+        body: JSON.stringify({ password }),
+      },
+    );
+    if (response.status === 429) {
+      return "rate-limited";
+    }
+    if (response.status === 400 || response.status === 401 || response.status === 404) {
+      return "incorrect";
+    }
+    if (!response.ok) {
+      throw new PreviewFetchError(`Failed to unlock site (${response.status})`, response.status);
+    }
+    return unlockSiteResponseSchema.parse(await response.json());
   }
 
   async fetchByShareSlug(slug: string): Promise<PreviewArtifactPayload | null> {

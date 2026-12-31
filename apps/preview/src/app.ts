@@ -131,7 +131,13 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
 
   const normalizedWebOrigin = config.webOrigin.replace(/\/+$/, "");
   const privateFrameAncestorList = buildPrivateFrameAncestors(config);
-  const privateFrameAncestors = privateFrameAncestorList.join(" ");
+  // Private sites frame private previews from their own address.
+  const privateFrameAncestors = [
+    ...privateFrameAncestorList,
+    ...(config.previewIsolation && config.sitesOrigin !== undefined
+      ? [config.sitesOrigin.replace("://", "://*.")]
+      : []),
+  ].join(" ");
 
   app.onError((err, c) => {
     const safeUrl = redactPreviewTokenFromText(c.req.url);

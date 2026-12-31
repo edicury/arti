@@ -85,6 +85,9 @@ function createMockFetcher(options: {
     async fetchSite() {
       return null;
     },
+    async unlockSite() {
+      return "incorrect";
+    },
     async fetchAssetByShareSlug({ slug, path }) {
       return assets.get(`share:${slug}:${path}`) ?? null;
     },

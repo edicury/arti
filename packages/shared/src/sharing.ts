@@ -7,7 +7,7 @@ import {
   isoTimestampSchema,
   visibilitySchema,
 } from "./domain.js";
-import { siteNameSchema } from "./preview-host.js";
+import { siteNameSchema, sitePasswordSchema } from "./preview-host.js";
 
 export const RESERVED_SLUGS = [
   "api",
@@ -38,11 +38,14 @@ export const customSlugSchema = z
   });
 
 export const publishArtifactRequestSchema = z.object({
-  visibility: z.enum(["public", "unlisted"]).default("public"),
+  /** "private" publishes to the site address only, behind sitePassword. */
+  visibility: z.enum(["public", "unlisted", "private"]).default("public"),
   version: versionRefSchema.optional(),
   slug: customSlugSchema.optional(),
   /** Readable site address within the workspace; null removes it. */
   siteName: siteNameSchema.nullable().optional(),
+  /** Password for a private site. Omit to keep the current one. */
+  sitePassword: sitePasswordSchema.optional(),
 });
 
 export type PublishArtifactRequest = z.infer<typeof publishArtifactRequestSchema>;

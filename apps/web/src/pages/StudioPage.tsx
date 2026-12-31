@@ -4,6 +4,7 @@ import {
   MIME_REGISTRY,
   type PreviewSaveFileMessage,
   siteNameSchema,
+  sitePasswordSchema,
   siteUrl,
   VISIBILITIES,
   type Visibility,
@@ -593,15 +594,25 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
     enabled: shareOpen,
   });
   const [siteName, setSiteName] = useState<string | null>(null);
+  const [siteIsPrivateDraft, setSiteIsPrivateDraft] = useState<boolean | null>(null);
+  const siteIsPrivate = siteIsPrivateDraft ?? artifact?.visibility === "private";
+  const [sitePassword, setSitePassword] = useState("");
   const publishSiteMutation = useMutation({
     mutationFn: () =>
       apiClient.publishArtifact(artifactId, {
         siteName: siteName ?? artifact?.siteName ?? "",
-        visibility: artifact?.visibility === "public" ? "public" : "unlisted",
+        visibility: siteIsPrivate
+          ? "private"
+          : artifact?.visibility === "public"
+            ? "public"
+            : "unlisted",
+        ...(siteIsPrivate && sitePassword.length > 0 ? { sitePassword } : {}),
         version: activeVersion,
       }),
     onSuccess: () => {
       setSiteName(null);
+      setSiteIsPrivateDraft(null);
+      setSitePassword("");
       void queryClient.invalidateQueries({ queryKey: ["artifact", artifactId] });
     },
   });
@@ -778,8 +789,7 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
   const publishedSiteUrl =
     workspace?.sitesHost != null &&
     workspace.alias !== null &&
-    typeof artifact.siteName === "string" &&
-    artifact.visibility !== "private"
+    typeof artifact.siteName === "string"
       ? siteUrl(
           `${window.location.protocol}//${workspace.sitesHost}`,
           artifact.siteName,
@@ -1575,12 +1585,39 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
                       size="sm"
                       disabled={
                         publishSiteMutation.isPending ||
-                        !siteNameSchema.safeParse(siteNameValue).success
+                        !siteNameSchema.safeParse(siteNameValue).success ||
+                        (siteIsPrivate &&
+                          !sitePasswordSchema.safeParse(sitePassword).success &&
+                          !(sitePassword === "" && artifact.hasSitePassword === true))
                       }
                     >
                       {publishSiteMutation.isPending ? "Publishing…" : "Publish"}
                     </Button>
                   </div>
+                  <Select
+                    aria-label="Who can open the site"
+                    value={siteIsPrivate ? "password" : "open"}
+                    onChange={(e) => setSiteIsPrivateDraft(e.target.value === "password")}
+                  >
+                    <option value="open">Anyone with the address</option>
+                    <option value="password">Anyone with the password</option>
+                  </Select>
+                  {siteIsPrivate && (
+                    <Input
+                      type="password"
+                      aria-label="Site password"
+                      autoComplete="new-password"
+                      maxLength={128}
+                      value={sitePassword}
+                      onChange={(e) => setSitePassword(e.target.value)}
+                      placeholder={
+                        artifact.hasSitePassword === true
+                          ? "New password (leave empty to keep the current one)"
+                          : "Password, at least 8 characters"
+                      }
+                      className="h-8 text-xs"
+                    />
+                  )}
                   {publishSiteMutation.isError && (
                     <p role="alert" className="text-xs text-red-600 dark:text-red-400">
                       {publishSiteMutation.error instanceof ApiClientError
@@ -1599,8 +1636,9 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
                     </a>
                   )}
                   <p className="text-xs text-zinc-500">
-                    Anyone with the address can open it. It shows the version you published, until
-                    you publish again.
+                    The site shows the version you published, until you publish again.
+                    {siteIsPrivate &&
+                      " Visitors stay signed in for 7 days. A new password signs everyone out."}
                   </p>
                 </>
               )}

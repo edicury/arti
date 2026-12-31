@@ -27,8 +27,21 @@ const fetcher: PreviewFetcher = {
   fetchAssetByToken: async () => asset,
   fetchByShareSlug: async (slug) => (SLUGS[slug] === undefined ? null : payload(SLUGS[slug])),
   fetchShareArtifactId: async (slug) => SLUGS[slug] ?? null,
-  fetchSite: async (label) =>
-    label === "my-store-acme" ? { artifactId: A, slug: "storefront", title: "Store <1>" } : null,
+  fetchSite: async (label, accessToken) => {
+    if (label === "my-store-acme") {
+      return { access: "open", artifactId: A, slug: "storefront", title: "Store <1>" };
+    }
+    if (label === "locked-acme") {
+      return accessToken === "good"
+        ? { access: "granted", title: "Secret", previewUrl: `${HOST_A}/p/${A}/1?token=t` }
+        : { access: "locked", hasPassword: true };
+    }
+    return label === "owneronly-acme" ? { access: "locked", hasPassword: false } : null;
+  },
+  unlockSite: async (_label, password, forwardedFor) => {
+    if (forwardedFor === "203.0.113.9") return "rate-limited";
+    return password === "p&ss wörd" ? { accessToken: "good", maxAgeSeconds: 60 } : "incorrect";
+  },
   fetchAssetByShareSlug: async () => asset,
 };
 
@@ -133,6 +146,72 @@ describe("per-artifact origins", () => {
     ]) {
       expect((await app.request(url)).status, url).toBe(404);
     }
+  });
+
+  describe("private sites", () => {
+    const URL_LOCKED = "http://locked-acme.test/?screen=cart";
+    const submit = (password: string, target = app, url = URL_LOCKED, ip = "203.0.113.1") => {
+      const body = new URLSearchParams({ password }).toString();
+      return target.request(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "Content-Length": String(body.length),
+          "X-Forwarded-For": ip,
+        },
+        body,
+      });
+    };
+
+    it("shows a password page that names nothing about the artifact", async () => {
+      const res = await app.request(URL_LOCKED);
+      expect(res.status).toBe(401);
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+      const csp = res.headers.get("content-security-policy") ?? "";
+      expect(csp).toContain("frame-ancestors 'none'");
+      expect(csp).not.toContain("script-src");
+      const html = await res.text();
+      expect(html).toContain('type="password"');
+      expect(html).not.toMatch(/Secret|art_/);
+
+      const ownerOnly = await (await app.request("http://owneronly-acme.test/")).text();
+      expect(ownerOnly).toContain("Only its owner can open it.");
+      expect(ownerOnly).not.toContain("<form");
+    });
+
+    it("sets a session cookie for the right password and then frames the artifact", async () => {
+      const res = await submit("p&ss wörd");
+      expect(res.status).toBe(303);
+      expect(res.headers.get("location")).toBe("/?screen=cart");
+      const cookie = res.headers.get("set-cookie") ?? "";
+      expect(cookie).toContain("arti_site=good");
+      expect(cookie).toContain("HttpOnly");
+
+      const page = await app.request(URL_LOCKED, { headers: { Cookie: "arti_site=good" } });
+      expect(page.status).toBe(200);
+      expect(page.headers.get("cache-control")).toBe("private, no-store");
+      expect(await page.text()).toContain(`"${HOST_A}/p/${A}/1?token=t"`);
+      expect((await submit("x", app, "http://my-store-acme.test/")).status).toBe(303);
+    });
+
+    it("uses a cookie that artifact origins cannot override when served over https", async () => {
+      const secure = appWith({
+        PREVIEW_ORIGIN: "https://preview.test",
+        SITES_ORIGIN: "https://test",
+      });
+      const res = await submit("p&ss wörd", secure, "https://locked-acme.test/");
+      expect(res.headers.get("set-cookie")).toMatch(/^__Host-arti_site=good;.*Path=\/;.*Secure/);
+    });
+
+    it("explains wrong passwords and lockouts without a cookie", async () => {
+      const wrong = await submit("nope");
+      expect(wrong.status).toBe(401);
+      expect(await wrong.text()).toContain("Incorrect password.");
+      expect(wrong.headers.get("set-cookie")).toBeNull();
+      const limited = await submit("p&ss wörd", app, URL_LOCKED, "203.0.113.9");
+      expect(limited.status).toBe(429);
+      expect((await submit("x".repeat(5000))).status).toBe(401);
+    });
   });
 
   it("lets site addresses frame their artifact when public embeds are off", async () => {

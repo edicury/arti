@@ -22,6 +22,7 @@ export const artifacts = pgTable(
     latestVersionId: text("latest_version_id"),
     slug: text("slug").unique(),
     siteName: text("site_name"),
+    sitePasswordHash: text("site_password_hash"),
     publishedVersionId: text("published_version_id"),
     forkCount: integer("fork_count").notNull().default(0),
     forkedFromArtifactId: text("forked_from_artifact_id"),
