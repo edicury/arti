@@ -1,0 +1,2 @@
+ALTER TABLE "artifacts" ADD COLUMN "site_name" text;--> statement-breakpoint
+CREATE UNIQUE INDEX "artifacts_workspace_site_name_idx" ON "artifacts" USING btree ("workspace_id","site_name") WHERE "artifacts"."deleted_at" is null;

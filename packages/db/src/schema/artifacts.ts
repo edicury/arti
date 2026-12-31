@@ -1,4 +1,5 @@
-import { index, integer, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { index, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 import { folders } from "./folders.js";
 import { workspaces } from "./workspaces.js";
 
@@ -20,6 +21,7 @@ export const artifacts = pgTable(
     latestVersionNumber: integer("latest_version_number").notNull().default(0),
     latestVersionId: text("latest_version_id"),
     slug: text("slug").unique(),
+    siteName: text("site_name"),
     publishedVersionId: text("published_version_id"),
     forkCount: integer("fork_count").notNull().default(0),
     forkedFromArtifactId: text("forked_from_artifact_id"),
@@ -34,6 +36,10 @@ export const artifacts = pgTable(
       table.deletedAt,
       table.updatedAt,
     ),
+    // Unique per workspace; deleting an artifact frees its name.
+    uniqueIndex("artifacts_workspace_site_name_idx")
+      .on(table.workspaceId, table.siteName)
+      .where(sql`${table.deletedAt} is null`),
     index("artifacts_visibility_idx").on(table.visibility),
     index("artifacts_workspace_folder_idx").on(table.workspaceId, table.folderId),
   ],

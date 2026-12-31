@@ -95,6 +95,7 @@ const VALUE_FLAGS = new Set([
   "to",
   "base-version",
   "slug",
+  "site",
   "viewport",
   "wait-ms",
   "save-screenshot",
@@ -1450,11 +1451,13 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
             ? Number.parseInt(versionFlag, 10)
             : versionFlag;
         const slug = getFlag(parsed, "slug");
+        const siteName = getFlag(parsed, "site");
         const client = createClient();
         const published = await client.publishArtifact(artifactId, {
           visibility: rawVisibility,
           ...(versionRef !== undefined ? { version: versionRef } : {}),
           ...(slug !== undefined ? { slug } : {}),
+          ...(siteName !== undefined ? { siteName } : {}),
         });
 
         if (jsonMode) {
@@ -1465,6 +1468,9 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<C
           writeStdout(`Published ${published.artifact.id} (${published.artifact.visibility})\n`);
           writeStdout(`  Public URL: ${published.publicUrl}\n`);
           writeStdout(`  Embed URL:  ${published.embedUrl}\n`);
+          if (published.siteUrl !== undefined) {
+            writeStdout(`  Site URL:   ${published.siteUrl}\n`);
+          }
         }
         return EXIT_OK;
       }

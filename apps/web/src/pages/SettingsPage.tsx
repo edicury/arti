@@ -1,4 +1,4 @@
-import { API_SCOPES, type ApiKeySummary, type ApiScope } from "@arti/shared";
+import { API_SCOPES, type ApiKeySummary, type ApiScope, workspaceAliasSchema } from "@arti/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Check, Copy, KeyRound, LogOut, Plug, Plus, Shield, Terminal, Trash2 } from "lucide-react";
@@ -200,6 +200,21 @@ export function SettingsPage() {
     queryKey: ["api-keys"],
     queryFn: () => apiClient.listApiKeys(),
     enabled: isAuthenticated,
+  });
+
+  const workspaceQuery = useQuery({
+    queryKey: ["workspace"],
+    queryFn: () => apiClient.getWorkspace(),
+  });
+  const workspace = workspaceQuery.data;
+  const [aliasDraft, setAliasDraft] = useState<string | null>(null);
+  const alias = aliasDraft ?? workspace?.alias ?? "";
+  const aliasMutation = useMutation({
+    mutationFn: () => apiClient.setWorkspaceAlias(alias),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(["workspace"], updated);
+      setAliasDraft(null);
+    },
   });
 
   const createKeyMutation = useMutation({
@@ -445,6 +460,51 @@ npx @arti/cli create --title "Hello" --type text/markdown --file README.md`;
               </dd>
             </div>
           </dl>
+
+          {workspace !== undefined && workspace.sitesHost !== null && (
+            <form
+              className="mt-5 space-y-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                aliasMutation.mutate();
+              }}
+            >
+              <label htmlFor="workspace-alias" className="block text-sm font-medium">
+                Workspace alias
+              </label>
+              <div className="flex items-center gap-2">
+                <Input
+                  id="workspace-alias"
+                  value={alias}
+                  onChange={(e) => setAliasDraft(e.target.value.trim().toLowerCase())}
+                  placeholder="medicamenta"
+                  className="h-8 max-w-xs font-mono text-xs"
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={
+                    aliasMutation.isPending ||
+                    alias === workspace.alias ||
+                    !workspaceAliasSchema.safeParse(alias).success
+                  }
+                >
+                  Save
+                </Button>
+              </div>
+              {aliasMutation.isError && (
+                <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                  {aliasMutation.error instanceof ApiClientError
+                    ? aliasMutation.error.message
+                    : "Failed to save alias"}
+                </p>
+              )}
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Ends your site addresses: storefront-{alias || "medicamenta"}.{workspace.sitesHost}.
+                2-30 lowercase letters or digits. Changing it changes every site address.
+              </p>
+            </form>
+          )}
         </Card>
 
         {/* Connect AI Agents (MCP) Hero Card */}

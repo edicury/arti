@@ -24,12 +24,14 @@ import { useEffect, useMemo, useState } from "react";
 import { ArtiLogoMark } from "../components/ArtiLogo";
 import { Badge, Button, Card, cn } from "../components/ui";
 import { apiClient } from "../lib/api-client";
+import { useAuth } from "../lib/auth";
 import {
   buildPublicFolderPreviewUrl,
   getAncestorFolderIds,
   getFolderBreadcrumb,
   publicFoldersToSummaries,
 } from "../lib/folders";
+import { previewSandbox } from "../lib/preview-isolation";
 import { useTheme } from "../lib/theme";
 
 export interface PublicFolderPageProps {
@@ -127,6 +129,7 @@ function ReadOnlyTreeNode({
 
 export function PublicFolderPage({ slug }: PublicFolderPageProps) {
   const { theme, toggleTheme } = useTheme();
+  const { config } = useAuth();
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
@@ -510,7 +513,10 @@ export function PublicFolderPage({ slug }: PublicFolderPageProps) {
                     key={`${selectedArtifact.id}-${refreshNonce}`}
                     title={selectedArtifact.title}
                     src={iframeSrc}
-                    sandbox="allow-scripts allow-forms allow-downloads allow-popups"
+                    sandbox={previewSandbox(
+                      config,
+                      "allow-scripts allow-forms allow-downloads allow-popups",
+                    )}
                     className="h-full w-full border-0"
                   />
                 )}

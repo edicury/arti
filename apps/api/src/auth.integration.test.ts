@@ -117,11 +117,11 @@ function extractRefreshCookie(res: Response): { rawHeader: string; cookiePair: s
   const rawHeader = res.headers.get("set-cookie");
   expect(rawHeader).toBeTruthy();
   const headerStr = rawHeader ?? "";
-  const match = /arti_refresh=([^;]+)/.exec(headerStr);
+  const match = /((?:__Host-)?arti_refresh)=([^;]+)/.exec(headerStr);
   expect(match?.[1]).toBeTruthy();
   return {
     rawHeader: headerStr,
-    cookiePair: `arti_refresh=${match?.[1] ?? ""}`,
+    cookiePair: `${match?.[1] ?? ""}=${match?.[2] ?? ""}`,
   };
 }
 
@@ -153,6 +153,7 @@ describe("Phase 03 Auth, API Keys, and OAuth 2.1 integration", () => {
         authMode: "local",
         registrationEnabled: true,
         previewOrigin: "http://localhost:4001",
+        previewIsolation: false,
       });
 
       const meRes = await app.request("/v1/auth/me");
@@ -241,7 +242,7 @@ describe("Phase 03 Auth, API Keys, and OAuth 2.1 integration", () => {
       const regCookie = extractRefreshCookie(registerRes);
       expect(regCookie.rawHeader).toContain("HttpOnly");
       expect(regCookie.rawHeader).toContain("SameSite=Lax");
-      expect(regCookie.rawHeader).toContain("Path=/v1/auth");
+      expect(regCookie.rawHeader).toContain("Path=/;");
       expect(regCookie.rawHeader).not.toContain("Secure");
 
       const registered = (await registerRes.json()) as AuthSessionResponse;
@@ -313,7 +314,10 @@ describe("Phase 03 Auth, API Keys, and OAuth 2.1 integration", () => {
       const cookie = extractRefreshCookie(registerRes);
       expect(cookie.rawHeader).toContain("HttpOnly");
       expect(cookie.rawHeader).toContain("SameSite=Lax");
-      expect(cookie.rawHeader).toContain("Path=/v1/auth");
+      // Browsers accept a __Host- cookie only with Secure, Path=/ and no Domain.
+      expect(cookie.rawHeader).toMatch(/^__Host-arti_refresh=/);
+      expect(cookie.rawHeader).toContain("Path=/;");
+      expect(cookie.rawHeader).not.toContain("Domain");
       expect(cookie.rawHeader).toContain("Secure");
 
       const logoutRes = await app.request("/v1/auth/logout", {

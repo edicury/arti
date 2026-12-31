@@ -11,10 +11,18 @@ import { type Context, Hono } from "hono";
 import { buildPrivateFrameAncestors, type PreviewConfig } from "./config.js";
 import { applySecurityHeaders, buildCspHeader, generateNonce } from "./csp.js";
 import { PreviewFetchError, type PreviewFetcher } from "./fetcher.js";
+import { createIsolationMiddleware, shareFrameAncestors } from "./isolation.js";
 import { buildBridgeScript } from "./renderers/bridge-script.js";
 import { renderErrorDocument } from "./renderers/core.js";
 import { renderArtifact } from "./renderers/registry.js";
-import { PreviewTokenError, verifyPreviewCapabilityToken } from "./token.js";
+import {
+  type AssetTokenClaims,
+  mintAssetToken,
+  mintUpstreamPreviewToken,
+  PreviewTokenError,
+  verifyAssetToken,
+  verifyPreviewCapabilityToken,
+} from "./token.js";
 
 export interface CreatePreviewAppOptions {
   readonly config: PreviewConfig;
@@ -193,6 +201,10 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
     );
   });
 
+  if (config.previewIsolation) {
+    app.use("*", createIsolationMiddleware(config, fetcher));
+  }
+
   app.get("/health", (c) => {
     return c.json({ status: "ok", service: "preview" }, 200);
   });
@@ -268,9 +280,10 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
       readonly version: string;
       readonly rawPath: string;
       readonly token: string | undefined;
+      readonly tokenKind: "preview" | "asset";
     },
   ): Promise<Response> => {
-    const { artifactId, rawPath, token } = params;
+    const { artifactId, rawPath, token, tokenKind } = params;
     const versionNumber = parseVersionParam(params.version);
 
     if (versionNumber === null) {
@@ -284,9 +297,12 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
       return c.json({ error: { code: "UNAUTHORIZED", message: "Missing preview token" } }, 401);
     }
 
-    let claims: Awaited<ReturnType<typeof verifyPreviewCapabilityToken>>;
+    let claims: AssetTokenClaims;
     try {
-      claims = await verifyPreviewCapabilityToken(token, config.jwtSecret);
+      claims =
+        tokenKind === "asset"
+          ? await verifyAssetToken(token, config.jwtSecret)
+          : { ...(await verifyPreviewCapabilityToken(token, config.jwtSecret)), allFiles: true };
     } catch (err) {
       const message = err instanceof PreviewTokenError ? err.message : "Invalid preview token";
       return c.json({ error: { code: "UNAUTHORIZED", message } }, 401);
@@ -318,7 +334,8 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
         artifactId,
         versionNumber,
         path: normalizedPath,
-        token,
+        token:
+          tokenKind === "asset" ? await mintUpstreamPreviewToken(claims, config.jwtSecret) : token,
       });
     } catch (err) {
       if (err instanceof PreviewFetchError) {
@@ -331,13 +348,22 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
       return c.json({ error: { code: "NOT_FOUND", message: "Asset not found" } }, 404);
     }
 
+    if (!claims.allFiles && !asset.mimeType.toLowerCase().startsWith("image/")) {
+      return c.json(
+        { error: { code: "FORBIDDEN", message: "Asset token only grants access to images" } },
+        403,
+      );
+    }
+
     const headers: Record<string, string> = {
       "Content-Type": asset.mimeType,
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "no-referrer",
       "Cross-Origin-Resource-Policy": "cross-origin",
       "X-Robots-Tag": "noindex, nofollow",
-      "Cache-Control": "private, max-age=300",
+      // Versions never change, and "private" keeps the bytes out of shared caches.
+      "Cache-Control":
+        tokenKind === "asset" ? "private, max-age=31536000, immutable" : "private, max-age=300",
     };
 
     if (asset.sha256.length > 0) {
@@ -353,6 +379,7 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
       version: c.req.param("version"),
       rawPath: c.req.param("path"),
       token: c.req.query("token") ?? c.req.header("x-preview-token"),
+      tokenKind: "preview",
     }),
   );
 
@@ -364,6 +391,7 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
       version: c.req.param("version"),
       rawPath: c.req.param("path"),
       token: c.req.param("token"),
+      tokenKind: "asset",
     }),
   );
 
@@ -456,10 +484,15 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
 
     // Put the token in the page only when there are images that need it.
     const previewPath = `/p/${encodeURIComponent(artifactId)}/${versionNumber}`;
-    const assetBaseUrl =
-      (payload.assetPaths?.length ?? 0) > 0
-        ? `${previewPath}/t/${encodeURIComponent(token)}/assets`
-        : `${previewPath}/assets`;
+    let assetBaseUrl = `${previewPath}/assets`;
+    if ((payload.assetPaths?.length ?? 0) > 0) {
+      // Only HTML pages load text files, such as stylesheets, by URL.
+      const assetToken = await mintAssetToken(
+        { ...claims, allFiles: payload.mimeType === "text/html" },
+        config.jwtSecret,
+      );
+      assetBaseUrl = `${previewPath}/t/${assetToken}/assets`;
+    }
 
     const nonce = generateNonce();
     const rendered = await renderArtifact({
@@ -536,7 +569,7 @@ export function createPreviewApp(options: CreatePreviewAppOptions): Hono {
 
   app.get("/s/:slug", async (c) => {
     const slug = c.req.param("slug");
-    const frameAncestors = config.allowPublicEmbeds ? "*" : config.webOrigin;
+    const frameAncestors = shareFrameAncestors(config);
     const targetOrigin = config.allowPublicEmbeds ? "*" : config.webOrigin;
 
     let payload: Awaited<ReturnType<PreviewFetcher["fetchByShareSlug"]>>;

@@ -82,6 +82,7 @@ Publish an artifact and return canonical share and embed URLs. Only call when ex
   - `visibility` (`"public" | "unlisted"`, optional)
   - `version` (`number | string`, optional) — pin a specific version
   - `slug` (`string`, optional) — URL-safe slug (`^[a-z0-9][a-z0-9-]{2,63}$`)
+  - `siteName` (`string | null`, optional) — readable address `https://<siteName>-<workspace alias>.<domain>`, returned as `siteUrl`. Unique within the workspace; `null` removes it. Needs sites enabled on the server and an alias set in Settings.
 - **Output (`structuredContent`):** `{ artifact, publishedVersionId, slug, shareUrl, publicUrl, embedUrl, visibility }`.
 
 ### 7. `delete_artifact`

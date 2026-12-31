@@ -41,7 +41,9 @@ import {
   MIME_REGISTRY,
   RENDERER_FAMILIES,
   MCP_TOOL_NAMES as SHARED_MCP_TOOL_NAMES,
+  siteNameSchema,
   sortOrderSchema,
+  toOpaquePreviewUrl,
   versionRefSchema,
   vfsPathSchema,
   visibilitySchema,
@@ -366,7 +368,7 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
       const minted = await client.mintPreviewToken(artifactId, version);
       return {
         artiPreview: {
-          previewUrl: minted.previewUrl,
+          previewUrl: toOpaquePreviewUrl(minted.previewUrl, previewOrigin),
           expiresAt: minted.expiresAt,
           artifactId: minted.artifactId,
           versionNumber: minted.versionNumber,
@@ -773,12 +775,13 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
     {
       title: "Publish Artifact",
       description:
-        "Publish an artifact with public or unlisted visibility and return canonical share/embed URLs.",
+        "Publish an artifact with public or unlisted visibility and return canonical share/embed URLs. siteName gives it a readable address, https://<siteName>-<workspace alias>.<domain>, unique within the workspace; null removes it.",
       inputSchema: {
         artifactId: artifactIdSchema,
         visibility: z.enum(["public", "unlisted"]).optional(),
         version: versionRefSchema.optional(),
         slug: customSlugSchema.optional(),
+        siteName: siteNameSchema.nullable().optional(),
       },
       annotations: {
         title: "Publish Artifact",
@@ -795,6 +798,7 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
           ...(args.visibility !== undefined ? { visibility: args.visibility } : {}),
           ...(args.version !== undefined ? { version: args.version } : {}),
           ...(args.slug !== undefined ? { slug: args.slug } : {}),
+          ...(args.siteName !== undefined ? { siteName: args.siteName } : {}),
         });
         const requestedVersion = args.version ?? published.artifact.latestVersionNumber;
         const previewMeta = await tryMintPreviewMeta(published.artifact.id, requestedVersion);
@@ -2231,7 +2235,7 @@ export function createStdioMcpServer(options: CreateStdioMcpServerOptions): McpS
           },
           _meta: {
             artiPreview: {
-              previewUrl: minted.previewUrl,
+              previewUrl: toOpaquePreviewUrl(minted.previewUrl, previewOrigin),
               expiresAt: minted.expiresAt,
               artifactId: minted.artifactId,
               versionNumber: minted.versionNumber,

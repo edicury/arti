@@ -7,6 +7,7 @@ import {
   isoTimestampSchema,
   visibilitySchema,
 } from "./domain.js";
+import { siteNameSchema } from "./preview-host.js";
 
 export const RESERVED_SLUGS = [
   "api",
@@ -40,6 +41,8 @@ export const publishArtifactRequestSchema = z.object({
   visibility: z.enum(["public", "unlisted"]).default("public"),
   version: versionRefSchema.optional(),
   slug: customSlugSchema.optional(),
+  /** Readable site address within the workspace; null removes it. */
+  siteName: siteNameSchema.nullable().optional(),
 });
 
 export type PublishArtifactRequest = z.infer<typeof publishArtifactRequestSchema>;
@@ -51,6 +54,8 @@ export const publishArtifactResponseSchema = z.object({
   slug: z.string(),
   publicUrl: z.string(),
   embedUrl: z.string(),
+  /** Readable address, when the artifact has a site name and sites are enabled. */
+  siteUrl: z.string().optional(),
 });
 
 export type PublishArtifactResponse = z.infer<typeof publishArtifactResponseSchema>;

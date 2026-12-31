@@ -1,0 +1,24 @@
+# Adds per-artifact origins and site addresses to the default Caddyfile.
+# Used through docker-compose.wildcard.yml. See "Per-artifact origins" in docs/self-hosting.md.
+import /etc/caddy/Caddyfile
+
+# Names that have their own block in the default Caddyfile, such as mcp. and preview., win over
+# these wildcards. The preview server refuses any other name it does not know.
+*.{$ARTI_DOMAIN}, *.preview.{$ARTI_DOMAIN} {
+	tls {
+		dns route53 {
+			access_key_id {$ACME_AWS_ACCESS_KEY_ID}
+			secret_access_key {$ACME_AWS_SECRET_ACCESS_KEY}
+			hosted_zone_id {$ACME_ROUTE53_ZONE_ID}
+		}
+	}
+
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+
+	reverse_proxy preview:4001
+}

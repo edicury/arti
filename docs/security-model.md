@@ -37,6 +37,7 @@ In `NODE_ENV=production` or `AUTH_MODE=multi-user`, Arti performs a **fail-fast 
   sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox"
   ```
 - `allow-same-origin` is **never** combined with `allow-scripts` on any iframe sharing the Studio origin, and is omitted by default on the preview origin so each iframe receives a unique opaque origin.
+- **Exception, `PREVIEW_ISOLATION=true`:** each artifact renders on its own origin, a subdomain named after its ID, and Studio adds `allow-same-origin`. The preview server enforces the separation whatever the iframe allows: an artifact origin serves only that artifact, pages requested on the shared origin are redirected or forced into an opaque origin with a CSP `sandbox` directive, and unknown subdomains get a 404. Readable site addresses only frame the artifact's own origin, so an artifact that takes over a name does not inherit stored data.
 - Communication between Studio and preview uses a typed, origin-checked `postMessage` bridge (ready, resize, console capture, runtime errors, theme sync).
 
 ---
@@ -92,7 +93,7 @@ To render a private artifact (or to invoke `apps/inspector`), `apps/api` mints a
   - `versionNumber` (bound to an exact immutable version)
   - `workspaceId` (bound to the owning workspace)
 - **Enforcement:** `apps/preview` strictly validates `alg: "HS256"`, `purpose === "preview"`, expiry, and claim types before fetching blobs from `apps/api`. A leaked preview token cannot read other artifacts, mutate state, or access user accounts.
-- **Uploaded images:** The preview iframe has an opaque origin and cannot use cookies, so a private preview loads its images from `/p/<artifactId>/<version>/t/<token>/assets/<path>`. The token in the path is the same capability token and gets the same checks. `apps/preview` redacts it from its error logs, `Referrer-Policy: no-referrer` keeps it out of referrers, and the HTML export removes the `<base>` element that carries it. Code inside the artifact can read the token, which grants access only to that artifact version until it expires.
+- **Uploaded images:** The preview iframe has an opaque origin and cannot use cookies, so a private preview loads its images from `/p/<artifactId>/<version>/t/<token>/assets/<path>`. The token in the path is a separate `purpose: "preview_asset"` JWT, minted by `apps/preview` only while serving a page whose own preview token was valid. It cannot open the page or call the API, and outside HTML artifacts it opens only images. It stays the same for a 12-hour window so that browsers can reuse cached images, and therefore remains valid for 12 to 24 hours. Every request still checks with the API that the artifact exists. `apps/preview` redacts it from its error logs, `Referrer-Policy: no-referrer` keeps it out of referrers, and the HTML export removes the `<base>` element that carries it. Code inside the artifact can read the token, which grants access only to that artifact version until it expires.
 
 ### File Upload Tickets
 

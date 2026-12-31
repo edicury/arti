@@ -49,7 +49,9 @@ import {
   MCP_APP_RESOURCE_URI,
   MCP_TOOL_ANNOTATIONS,
   MCP_TOOL_NAMES,
+  siteNameSchema,
   sortOrderSchema,
+  toOpaquePreviewUrl,
   type VersionDetailResponse,
   versionRefSchema,
   vfsPathSchema,
@@ -141,7 +143,7 @@ async function tryBuildPreviewMeta(
     }
     return {
       artiPreview: {
-        previewUrl: minted.previewUrl,
+        previewUrl: toOpaquePreviewUrl(minted.previewUrl, config.previewOrigin),
         expiresAt: minted.expiresAt,
         artifactId: minted.artifactId || artifactId,
         versionNumber: resolvedVersionNumber,
@@ -1222,12 +1224,13 @@ export function registerArtiToolsAndResources(
     {
       title: "Publish Artifact",
       description:
-        "Publish an artifact with public or unlisted visibility and return canonical share and embed URLs.",
+        "Publish an artifact with public or unlisted visibility and return canonical share and embed URLs. siteName gives it a readable address, https://<siteName>-<workspace alias>.<domain>, unique within the workspace; null removes it.",
       inputSchema: {
         artifactId: z.string().min(1),
         visibility: z.enum(["public", "unlisted"]).optional(),
         version: versionRefSchema.optional(),
         slug: customSlugSchema.optional(),
+        siteName: siteNameSchema.nullable().optional(),
       },
       annotations: {
         readOnlyHint: false,
@@ -1243,6 +1246,7 @@ export function registerArtiToolsAndResources(
           ...(args.visibility !== undefined ? { visibility: args.visibility } : {}),
           ...(args.version !== undefined ? { version: args.version } : {}),
           ...(args.slug !== undefined ? { slug: args.slug } : {}),
+          ...(args.siteName !== undefined ? { siteName: args.siteName } : {}),
         });
 
         const versionNumber = published.artifact.latestVersionNumber;
@@ -1259,6 +1263,7 @@ export function registerArtiToolsAndResources(
           `Visibility: ${published.artifact.visibility} | Slug: ${published.slug}`,
           `Workbench: ${workbenchUrl}`,
           `Share URL: ${published.publicUrl}`,
+          ...(published.siteUrl !== undefined ? [`Site URL: ${published.siteUrl}`] : []),
           `Embed URL: ${published.embedUrl}`,
         ].join("\n");
 
@@ -3048,7 +3053,7 @@ export function registerArtiToolsAndResources(
           },
           _meta: {
             artiPreview: {
-              previewUrl: minted.previewUrl,
+              previewUrl: toOpaquePreviewUrl(minted.previewUrl, config.previewOrigin),
               expiresAt: minted.expiresAt,
               artifactId,
               versionNumber,

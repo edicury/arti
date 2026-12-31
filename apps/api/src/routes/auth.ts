@@ -17,8 +17,14 @@ import { notFound, unauthorized } from "../errors.js";
 import type { ApiEnv } from "../middleware/auth.js";
 import { LOCAL_ACTOR_ID } from "../middleware/local-context.js";
 
-export const REFRESH_COOKIE_NAME = "arti_refresh" as const;
-const REFRESH_COOKIE_PATH = "/v1/auth" as const;
+/**
+ * In production the __Host- prefix makes browsers refuse a cookie of this name set from another
+ * subdomain, such as an artifact's. It requires Secure and Path=/, so plain-http development keeps
+ * the bare name.
+ */
+export function refreshCookieName(config: Pick<ApiConfig, "nodeEnv">): string {
+  return config.nodeEnv === "production" ? "__Host-arti_refresh" : "arti_refresh";
+}
 const REFRESH_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
 export interface AuthRouteDeps {
@@ -39,20 +45,20 @@ function extractClientIp(c: Context<ApiEnv>): string | undefined {
 }
 
 function setRefreshCookie(c: Context<ApiEnv>, config: ApiConfig, refreshToken: string): void {
-  setCookie(c, REFRESH_COOKIE_NAME, refreshToken, {
+  setCookie(c, refreshCookieName(config), refreshToken, {
     httpOnly: true,
     sameSite: "Lax",
-    path: REFRESH_COOKIE_PATH,
+    path: "/",
     secure: config.nodeEnv === "production",
     maxAge: REFRESH_COOKIE_MAX_AGE_SECONDS,
   });
 }
 
 function clearRefreshCookie(c: Context<ApiEnv>, config: ApiConfig): void {
-  deleteCookie(c, REFRESH_COOKIE_NAME, {
+  deleteCookie(c, refreshCookieName(config), {
     httpOnly: true,
     sameSite: "Lax",
-    path: REFRESH_COOKIE_PATH,
+    path: "/",
     secure: config.nodeEnv === "production",
   });
 }
@@ -227,6 +233,7 @@ export function registerAuthRoutes(app: OpenAPIHono<ApiEnv>, deps: AuthRouteDeps
         authMode: config.authMode,
         registrationEnabled: config.allowRegistration,
         previewOrigin: config.previewOrigin,
+        previewIsolation: config.previewIsolation,
       },
       200,
     );
@@ -288,7 +295,7 @@ export function registerAuthRoutes(app: OpenAPIHono<ApiEnv>, deps: AuthRouteDeps
       throw notFound("Session refresh is not available in local auth mode");
     }
 
-    const rawRefreshToken = getCookie(c, REFRESH_COOKIE_NAME) ?? "";
+    const rawRefreshToken = getCookie(c, refreshCookieName(config)) ?? "";
     if (rawRefreshToken.length === 0) {
       throw unauthorized("Refresh token cookie is required");
     }
@@ -312,7 +319,7 @@ export function registerAuthRoutes(app: OpenAPIHono<ApiEnv>, deps: AuthRouteDeps
   });
 
   app.openapi(logoutRoute, async (c) => {
-    const rawRefreshToken = getCookie(c, REFRESH_COOKIE_NAME) ?? "";
+    const rawRefreshToken = getCookie(c, refreshCookieName(config)) ?? "";
     if (rawRefreshToken.length > 0) {
       await sessionService.logout({ rawRefreshToken });
     }

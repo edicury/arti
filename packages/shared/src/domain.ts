@@ -52,6 +52,7 @@ export const artifactSchema = artifactMetadataSchema.extend({
   latestVersionNumber: z.number().int().nonnegative(),
   latestVersionId: versionIdSchema.nullable(),
   slug: z.string().nullable().default(null),
+  siteName: z.string().nullable().optional(),
   publishedVersionId: z.string().nullable().default(null),
   forkCount: z.number().int().min(0).default(0),
   forkedFromArtifactId: artifactIdSchema.nullable(),

@@ -1,0 +1,15 @@
+# Per-artifact origins and site addresses behind Caddy, with wildcard certificates from Route 53.
+# Enable with COMPOSE_FILE=docker-compose.yml:docker-compose.wildcard.yml in .env.
+services:
+  caddy:
+    image: arti-caddy
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.caddy
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.wildcard", "--adapter", "caddyfile"]
+    environment:
+      ACME_AWS_ACCESS_KEY_ID: ${ACME_AWS_ACCESS_KEY_ID:?set in .env}
+      ACME_AWS_SECRET_ACCESS_KEY: ${ACME_AWS_SECRET_ACCESS_KEY:?set in .env}
+      ACME_ROUTE53_ZONE_ID: ${ACME_ROUTE53_ZONE_ID:?set in .env}
+    volumes:
+      - ./docker/Caddyfile.wildcard:/etc/caddy/Caddyfile.wildcard:ro

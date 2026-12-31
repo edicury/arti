@@ -115,6 +115,7 @@ export function mapArtifactRow(row: ArtifactRow): Artifact {
     latestVersionNumber: row.latestVersionNumber,
     latestVersionId: row.latestVersionId,
     slug: row.slug,
+    siteName: row.siteName,
     publishedVersionId: row.publishedVersionId,
     forkCount: row.forkCount,
     forkedFromArtifactId: row.forkedFromArtifactId,

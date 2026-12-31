@@ -28,6 +28,7 @@ import {
   partitionVersionFiles,
 } from "../lib/exporter";
 import { type BridgeHostCapabilities, usePreviewBridge } from "../lib/preview-bridge";
+import { previewSandbox, resolvePreviewOrigin } from "../lib/preview-isolation";
 import { appendForwardedPreviewParams, isLivePreviewSearch } from "../lib/preview-query";
 import { useTheme } from "../lib/theme";
 
@@ -56,13 +57,7 @@ export function ShareViewerPage({ slug }: ShareViewerPageProps) {
     queryFn: () => apiClient.getPublicShare(slug),
   });
 
-  const previewOrigin = useMemo(() => {
-    const raw = config?.previewOrigin?.trim();
-    if (raw !== undefined && raw.length > 0) {
-      return raw.replace(/\/+$/, "");
-    }
-    return "http://localhost:4001";
-  }, [config?.previewOrigin]);
+  const previewOrigin = resolvePreviewOrigin(config, shareQuery.data?.artifact.id);
 
   const previewSrc = useMemo(() => {
     const params = new URLSearchParams();
@@ -448,7 +443,10 @@ export function ShareViewerPage({ slug }: ShareViewerPageProps) {
             ref={iframeRef}
             title={artifact.title}
             src={previewSrc}
-            sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-modals"
+            sandbox={previewSandbox(
+              config,
+              "allow-scripts allow-forms allow-downloads allow-popups allow-modals",
+            )}
             className="h-full w-full border-0"
           />
         </div>

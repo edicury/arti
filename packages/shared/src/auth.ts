@@ -20,6 +20,8 @@ export const publicConfigResponseSchema = z.object({
   authMode: authModeSchema,
   registrationEnabled: z.boolean(),
   previewOrigin: z.string(),
+  /** Whether each artifact renders on its own subdomain of previewOrigin. */
+  previewIsolation: z.boolean(),
 });
 
 export type PublicConfigResponse = z.infer<typeof publicConfigResponseSchema>;

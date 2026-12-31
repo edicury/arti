@@ -153,6 +153,11 @@ export const previewConfigSchema = z.object({
   previewPort: envInt(4001, 65535),
   apiOrigin: envString("http://localhost:4000"),
   webOrigin: envString("http://localhost:5173"),
+  previewOrigin: envString("http://localhost:4001"),
+  /** Render every artifact on its own subdomain of previewOrigin. */
+  previewIsolation: envBoolean(false),
+  /** Parent origin of readable site addresses, e.g. https://example.com for <site>.example.com. */
+  sitesOrigin: z.string().url().optional(),
   jwtSecret: envString("arti-dev-jwt-secret-change-in-production-32bytes"),
   allowPublicEmbeds: envBoolean(true),
   embedFrameAncestors: envString("*"),
@@ -210,6 +215,9 @@ export function parsePreviewConfig(env: NodeJS.ProcessEnv = process.env): Previe
     previewPort: env.PREVIEW_PORT,
     apiOrigin: originFromPort(env.API_ORIGIN, env.API_PORT),
     webOrigin: originFromPort(env.WEB_ORIGIN, env.WEB_PORT),
+    previewOrigin: originFromPort(env.PREVIEW_ORIGIN, env.PREVIEW_PORT),
+    previewIsolation: env.PREVIEW_ISOLATION,
+    sitesOrigin: nonEmpty(env.SITES_ORIGIN),
     jwtSecret: env.JWT_SECRET,
     allowPublicEmbeds: env.ALLOW_PUBLIC_EMBEDS,
     embedFrameAncestors: env.EMBED_FRAME_ANCESTORS,

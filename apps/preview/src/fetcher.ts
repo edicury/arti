@@ -3,7 +3,9 @@ import {
   artifactAssetMimeTypeForPath,
   artifactMimeTypeSchema,
   isArtifactAssetMimeType,
+  type PublicSiteResponse,
   publicShareResponseSchema,
+  publicSiteResponseSchema,
 } from "@arti/shared";
 import { z } from "zod";
 
@@ -41,6 +43,12 @@ export interface PreviewFetcher {
   }): Promise<PreviewAssetPayload | null>;
 
   fetchByShareSlug(slug: string): Promise<PreviewArtifactPayload | null>;
+
+  /** ID of the artifact a share slug belongs to, without loading its files. */
+  fetchShareArtifactId(slug: string): Promise<string | null>;
+
+  /** Published artifact behind a site address label such as "storefront-acme". */
+  fetchSite(label: string): Promise<PublicSiteResponse | null>;
 
   fetchAssetByShareSlug(params: {
     readonly slug: string;
@@ -282,6 +290,32 @@ export class HttpPreviewFetcher implements PreviewFetcher {
     const sha256 = extractEtagSha256(response.headers.get("etag"));
 
     return { bytes, mimeType, sha256 };
+  }
+
+  private async fetchPublicJson(path: string): Promise<unknown> {
+    const response = await this.fetchFn(`${this.apiOrigin}/v1/public/${path}`, {
+      headers: { Accept: "application/json" },
+    });
+    if (response.status === 404) {
+      return null;
+    }
+    if (!response.ok) {
+      throw new PreviewFetchError(
+        `Failed to resolve ${path} (${response.status})`,
+        response.status,
+      );
+    }
+    return response.json();
+  }
+
+  async fetchShareArtifactId(slug: string): Promise<string | null> {
+    const raw = await this.fetchPublicJson(`shares/${encodeURIComponent(slug)}`);
+    return raw === null ? null : publicShareResponseSchema.parse(raw).artifact.id;
+  }
+
+  async fetchSite(label: string): Promise<PublicSiteResponse | null> {
+    const raw = await this.fetchPublicJson(`sites/${encodeURIComponent(label)}`);
+    return raw === null ? null : publicSiteResponseSchema.parse(raw);
   }
 
   async fetchByShareSlug(slug: string): Promise<PreviewArtifactPayload | null> {

@@ -3,6 +3,8 @@ import {
   type HostToPreviewMessage,
   MIME_REGISTRY,
   type PreviewSaveFileMessage,
+  siteNameSchema,
+  siteUrl,
   VISIBILITIES,
   type Visibility,
 } from "@arti/shared";
@@ -55,6 +57,7 @@ import {
   type BridgeSaveFileResult,
   usePreviewBridge,
 } from "../lib/preview-bridge";
+import { previewSandbox } from "../lib/preview-isolation";
 import { appendForwardedPreviewParams, isLivePreviewSearch } from "../lib/preview-query";
 import { useTheme } from "../lib/theme";
 
@@ -584,6 +587,25 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
     },
   });
 
+  const workspaceQuery = useQuery({
+    queryKey: ["workspace"],
+    queryFn: () => apiClient.getWorkspace(),
+    enabled: shareOpen,
+  });
+  const [siteName, setSiteName] = useState<string | null>(null);
+  const publishSiteMutation = useMutation({
+    mutationFn: () =>
+      apiClient.publishArtifact(artifactId, {
+        siteName: siteName ?? artifact?.siteName ?? "",
+        visibility: artifact?.visibility === "public" ? "public" : "unlisted",
+        version: activeVersion,
+      }),
+    onSuccess: () => {
+      setSiteName(null);
+      void queryClient.invalidateQueries({ queryKey: ["artifact", artifactId] });
+    },
+  });
+
   const revokeShareMutation = useMutation({
     mutationFn: (shareId: string) => apiClient.revokeShare(shareId),
     onSuccess: () => {
@@ -750,6 +772,20 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
       setSaveError(err instanceof ApiClientError ? err.message : "Failed to export HTML");
     }
   };
+
+  const workspace = workspaceQuery.data;
+  const siteNameValue = siteName ?? artifact.siteName ?? "";
+  const publishedSiteUrl =
+    workspace?.sitesHost != null &&
+    workspace.alias !== null &&
+    typeof artifact.siteName === "string" &&
+    artifact.visibility !== "private"
+      ? siteUrl(
+          `${window.location.protocol}//${workspace.sitesHost}`,
+          artifact.siteName,
+          workspace.alias,
+        )
+      : null;
 
   const versions = [...(versionsQuery.data?.items ?? [])].sort(
     (a, b) => b.versionNumber - a.versionNumber,
@@ -1389,7 +1425,10 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
                   ref={iframeRef}
                   title={`Preview of ${artifact.title}`}
                   src={iframeSrc}
-                  sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-modals"
+                  sandbox={previewSandbox(
+                    config,
+                    "allow-scripts allow-forms allow-downloads allow-popups allow-modals",
+                  )}
                   style={{ width: fullscreenPreview ? "100%" : viewportMaxWidth }}
                   className={cn(
                     "h-full max-w-full bg-white dark:bg-zinc-950",
@@ -1498,6 +1537,76 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
             </Select>
           </div>
 
+          {workspace !== undefined && workspace.sitesHost !== null && (
+            <form
+              className="space-y-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                publishSiteMutation.mutate();
+              }}
+            >
+              <label htmlFor="site-name" className="block text-sm font-medium">
+                Site Address
+              </label>
+              {workspace.alias === null ? (
+                <p className="text-xs text-zinc-500">
+                  Choose a workspace alias in{" "}
+                  <Link to="/settings" className="text-blue-600 hover:underline dark:text-blue-400">
+                    Settings
+                  </Link>{" "}
+                  first.
+                </p>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      id="site-name"
+                      value={siteNameValue}
+                      onChange={(e) => setSiteName(e.target.value.trim().toLowerCase())}
+                      placeholder="storefront"
+                      className="h-8 font-mono text-xs"
+                    />
+                    <span className="shrink-0 font-mono text-xs text-zinc-500">
+                      -{workspace.alias}.{workspace.sitesHost}
+                    </span>
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="sm"
+                      disabled={
+                        publishSiteMutation.isPending ||
+                        !siteNameSchema.safeParse(siteNameValue).success
+                      }
+                    >
+                      {publishSiteMutation.isPending ? "Publishing…" : "Publish"}
+                    </Button>
+                  </div>
+                  {publishSiteMutation.isError && (
+                    <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                      {publishSiteMutation.error instanceof ApiClientError
+                        ? publishSiteMutation.error.message
+                        : "Failed to publish"}
+                    </p>
+                  )}
+                  {publishedSiteUrl !== null && (
+                    <a
+                      href={publishedSiteUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-block font-mono text-xs text-blue-600 hover:underline dark:text-blue-400"
+                    >
+                      {publishedSiteUrl}
+                    </a>
+                  )}
+                  <p className="text-xs text-zinc-500">
+                    Anyone with the address can open it. It shows the version you published, until
+                    you publish again.
+                  </p>
+                </>
+              )}
+            </form>
+          )}
+
           <div className="space-y-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="flex cursor-pointer items-center gap-2 text-xs font-medium">
@@ -1542,7 +1651,7 @@ export function StudioPage({ artifactId, pinnedVersion }: StudioPageProps) {
                   .filter((s) => s.revokedAt === null)
                   .map((share) => {
                     const shareUrl = `${window.location.origin}/s/${share.slug}`;
-                    const embedCode = `<iframe src="${previewOrigin}/s/${share.slug}" width="100%" height="600" style="border:0" sandbox="allow-scripts allow-forms allow-downloads allow-popups"></iframe>`;
+                    const embedCode = `<iframe src="${previewOrigin}/s/${share.slug}" width="100%" height="600" style="border:0" sandbox="${previewSandbox(config, "allow-scripts allow-forms allow-downloads allow-popups")}"></iframe>`;
                     return (
                       <div
                         key={share.id}

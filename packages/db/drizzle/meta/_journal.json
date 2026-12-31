@@ -78,6 +78,13 @@
       "when": 1798629152259,
       "tag": "0010_slow_black_knight",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798748041185,
+      "tag": "0011_lazy_siren",
+      "breakpoints": true
     }
   ]
 }

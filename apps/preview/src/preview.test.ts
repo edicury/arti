@@ -18,7 +18,13 @@ import {
 import { buildBridgeScript } from "./renderers/bridge-script.js";
 import { RENDERER_REGISTRY } from "./renderers/registry.js";
 import { sanitizeHtmlFragment, sanitizeSvg } from "./renderers/sanitize.js";
-import { PREVIEW_TOKEN_PURPOSE, verifyPreviewCapabilityToken } from "./token.js";
+import {
+  ASSET_TOKEN_WINDOW_SECONDS,
+  type AssetTokenClaims,
+  mintAssetToken,
+  PREVIEW_TOKEN_PURPOSE,
+  verifyPreviewCapabilityToken,
+} from "./token.js";
 
 const TEST_SECRET = "test-preview-jwt-secret-must-be-at-least-32-bytes-long";
 const TEST_WEB_ORIGIN = "http://localhost:5173";
@@ -72,6 +78,12 @@ function createMockFetcher(options: {
     },
     async fetchByShareSlug(slug) {
       return shares.get(slug) ?? null;
+    },
+    async fetchShareArtifactId(slug) {
+      return shares.get(slug)?.artifactId ?? null;
+    },
+    async fetchSite() {
+      return null;
     },
     async fetchAssetByShareSlug({ slug, path }) {
       return assets.get(`share:${slug}:${path}`) ?? null;
@@ -1305,6 +1317,16 @@ describe("apps/preview", () => {
   describe("binary image assets", () => {
     const ID = "art_img";
     const IMAGE = new Uint8Array([0x00, 0xff, 0xfe, 0x80, 0x0a]);
+    const assetToken = (
+      over: Partial<AssetTokenClaims> = {},
+      secret = baseConfig.jwtSecret,
+      now?: number,
+    ) =>
+      mintAssetToken(
+        { artifactId: ID, versionNumber: 1, workspaceId: "ws_test_01", allFiles: false, ...over },
+        secret,
+        now,
+      );
     const asset: PreviewAssetPayload = { bytes: IMAGE, mimeType: "image/avif", sha256: "f00d" };
     const fetcherFor = (payload?: PreviewArtifactPayload): PreviewFetcher =>
       createMockFetcher({
@@ -1342,38 +1364,76 @@ export default function App() { return <img src={hero} alt="" />; }`;
     ];
 
     describe("token path route", () => {
-      it("serves raw bytes with the same headers as the query-token route", async () => {
-        const app = appFor();
-        const token = await mintPreviewToken({ artifactId: ID, versionNumber: 1 });
-        const byPath = await app.request(`/p/${ID}/1/t/${token}/assets/assets/hero.avif`);
-        const byQuery = await app.request(`/p/${ID}/1/assets/assets/hero.avif?token=${token}`);
-        expect(byPath.status).toBe(200);
-        expect(new Uint8Array(await byPath.arrayBuffer())).toEqual(IMAGE);
-        expect(byPath.headers.get("content-type")).toBe("image/avif");
-        expect(byPath.headers.get("x-content-type-options")).toBe("nosniff");
-        expect(byPath.headers.get("cache-control")).toBe("private, max-age=300");
-        expect(byPath.headers.get("referrer-policy")).toBe("no-referrer");
-        expect(Object.fromEntries(byPath.headers)).toEqual(Object.fromEntries(byQuery.headers));
+      it("serves raw bytes that a browser may keep, but a shared cache may not", async () => {
+        const res = await appFor().request(
+          `/p/${ID}/1/t/${await assetToken()}/assets/assets/hero.avif`,
+        );
+        expect(res.status).toBe(200);
+        expect(new Uint8Array(await res.arrayBuffer())).toEqual(IMAGE);
+        expect(res.headers.get("content-type")).toBe("image/avif");
+        expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+        expect(res.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+        expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+      });
+
+      it("keeps one token per window and expires it one window later", async () => {
+        const windowMs = ASSET_TOKEN_WINDOW_SECONDS * 1000;
+        const start = Math.floor(Date.now() / windowMs) * windowMs;
+        const first = await assetToken({}, undefined, start);
+        expect(await assetToken({}, undefined, start + windowMs - 1)).toBe(first);
+        expect(await assetToken({}, undefined, start + windowMs)).not.toBe(first);
+        const status = async (now: number) =>
+          (
+            await appFor().request(
+              `/p/${ID}/1/t/${await assetToken({}, undefined, now)}/assets/assets/hero.avif`,
+            )
+          ).status;
+        expect(await status(start - windowMs)).toBe(200);
+        expect(await status(start - 2 * windowMs)).toBe(401);
+      });
+
+      it("never hands an asset token to the API, and never opens pages or text with one", async () => {
+        const upstream: string[] = [];
+        const css: PreviewAssetPayload = { ...asset, mimeType: "text/css" };
+        const app = createPreviewApp({
+          config: baseConfig,
+          fetcher: {
+            ...fetcherFor(page("text/html", "index.html", "x", ["assets/hero.avif"])),
+            async fetchAssetByToken(params) {
+              upstream.push(params.token);
+              return css;
+            },
+          },
+        });
+        const get = async (path: string) => (await app.request(path)).status;
+        const token = await assetToken();
+        expect(await get(`/p/${ID}/1?token=${token}`)).toBe(401);
+        expect(await get(`/p/${ID}/1/assets/a.css?token=${token}`)).toBe(401);
+        expect(await get(`/p/${ID}/1/t/${token}/assets/a.css`)).toBe(403);
+        const all = await assetToken({ allFiles: true });
+        expect(await get(`/p/${ID}/1/t/${all}/assets/a.css`)).toBe(200);
+        expect(upstream).toHaveLength(2);
+        for (const sent of upstream) {
+          await expect(verifyPreviewCapabilityToken(sent, baseConfig.jwtSecret)).resolves.toEqual({
+            artifactId: ID,
+            versionNumber: 1,
+            workspaceId: "ws_test_01",
+          });
+        }
       });
 
       it("rejects bad, expired, and mismatched tokens", async () => {
         const app = appFor();
         const get = async (path: string) => (await app.request(path)).status;
-        const expired = await mintPreviewToken({
-          artifactId: ID,
-          versionNumber: 1,
-          expiresIn: Math.floor(Date.now() / 1000) - 60,
-        });
-        const forged = await mintPreviewToken({
-          artifactId: ID,
-          versionNumber: 1,
-          secret: "another-secret-that-is-at-least-32-bytes-long",
-        });
-        const otherArtifact = await mintPreviewToken({ artifactId: "art_x", versionNumber: 1 });
-        const otherVersion = await mintPreviewToken({ artifactId: ID, versionNumber: 2 });
+        const expired = await assetToken({}, undefined, 0);
+        const pageToken = await mintPreviewToken({ artifactId: ID, versionNumber: 1 });
+        const forged = await assetToken({}, "another-secret-that-is-at-least-32-bytes-long");
+        const otherArtifact = await assetToken({ artifactId: "art_x" });
+        const otherVersion = await assetToken({ versionNumber: 2 });
 
         expect(await get(`/p/${ID}/1/t/nope/assets/assets/hero.avif`)).toBe(401);
         expect(await get(`/p/${ID}/1/t/${expired}/assets/assets/hero.avif`)).toBe(401);
+        expect(await get(`/p/${ID}/1/t/${pageToken}/assets/assets/hero.avif`)).toBe(401);
         expect(await get(`/p/${ID}/1/t/${forged}/assets/assets/hero.avif`)).toBe(401);
         expect(await get(`/p/${ID}/1/t/${otherArtifact}/assets/assets/hero.avif`)).toBe(403);
         expect(await get(`/p/${ID}/1/t/${otherVersion}/assets/assets/hero.avif`)).toBe(403);
@@ -1384,7 +1444,7 @@ export default function App() { return <img src={hero} alt="" />; }`;
 
       it("blocks path traversal", async () => {
         const app = appFor();
-        const token = await mintPreviewToken({ artifactId: ID, versionNumber: 1 });
+        const token = await assetToken();
         for (const path of ["%252e%252e/secret", "..%5csecret", "a%2f..%2f..%2fsecret"]) {
           const res = await app.request(`/p/${ID}/1/t/${token}/assets/${path}`);
           expect(res.status, path).toBe(400);
@@ -1392,7 +1452,7 @@ export default function App() { return <img src={hero} alt="" />; }`;
       });
 
       it("never logs the path token", async () => {
-        const token = await mintPreviewToken({ artifactId: ID, versionNumber: 1 });
+        const token = await assetToken();
         const url = `http://localhost/p/${ID}/1/t/${token}/assets/assets/hero.avif`;
         expect(redactPreviewTokenFromText(`GET ${url}?x=1`)).toBe(
           `GET http://localhost/p/${ID}/1/t/[REDACTED]/assets/assets/hero.avif?x=1`,
@@ -1435,7 +1495,8 @@ export default function App() { return <img src={hero} alt="" />; }`;
           };
 
           const privatePage = await load(["assets/hero.avif"], `/p/${ID}/1?token=${token}`);
-          const baseTag = `<base href="/p/${ID}/1/t/${token}/assets/" />`;
+          const baseTag = `<base href="/p/${ID}/1/t/${await assetToken()}/assets/" />`;
+          expect(privatePage.html).not.toContain(token);
           expect(privatePage.html.split("<base ").length).toBe(2);
           expect(privatePage.html).toContain(baseTag);
           expect(privatePage.html.indexOf(baseTag)).toBeLessThan(
@@ -1477,7 +1538,9 @@ export default function App() { return <img src={hero} alt="" />; }`;
           return (await appFor(payload).request(`/p/${ID}/1?token=${token}`)).text();
         };
         const withAssets = await load(["assets/hero.avif"]);
-        expect(withAssets).toContain(`<base href="/p/${ID}/1/t/${token}/assets/">`);
+        expect(withAssets).toContain(
+          `<base href="/p/${ID}/1/t/${await assetToken({ allFiles: true })}/assets/">`,
+        );
         expect(withAssets).not.toContain('a[href^="#"]');
         const without = await load([]);
         expect(without).toContain(`<base href="/p/${ID}/1/assets/">`);
@@ -1680,8 +1743,9 @@ export default function App() { return <img src={hero} alt="" />; }`;
         const script = /<script type="module"[^>]*>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
         expect(script).toContain('\\"assets/hero.avif\\"');
         expect(script).not.toContain(token);
-        // The base tag is the only place the token appears.
-        expect(html.split(token).length).toBe(2);
+        expect(html).not.toContain(token);
+        // The base tag is the only place the asset token appears.
+        expect(html.split(await assetToken({ workspaceId })).length).toBe(2);
         scripts.push(script);
       }
       expect(scripts[0]).toBe(scripts[1]);

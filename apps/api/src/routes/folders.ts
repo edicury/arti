@@ -22,6 +22,7 @@ import { mintPreviewToken } from "../auth/preview-token.js";
 import type { ApiConfig } from "../config.js";
 import { notFound } from "../errors.js";
 import { type ApiEnv, requireScope } from "../middleware/auth.js";
+import { buildPreviewUrl } from "../preview-url.js";
 import type { ArtifactService } from "../services/artifact-service.js";
 import type { FolderService } from "../services/folder-service.js";
 import type { VersionService } from "../services/version-service.js";
@@ -443,8 +444,7 @@ export function registerFolderRoutes(app: OpenAPIHono<ApiEnv>, deps: FolderRoute
       deps.config.jwtSecret,
     );
 
-    const previewOrigin = deps.config.previewOrigin.replace(/\/+$/, "");
-    const previewUrl = `${previewOrigin}/p/${artifactId}/${version.versionNumber}?token=${token}`;
+    const previewUrl = buildPreviewUrl(deps.config, artifactId, version.versionNumber, token);
 
     return c.json(
       {

@@ -4,6 +4,7 @@ import { ArtiLogoMark } from "../components/ArtiLogo";
 import { cn } from "../components/ui";
 import type { EmbedChrome, EmbedTheme } from "../features/sharing/embed-helpers";
 import { useAuth } from "../lib/auth";
+import { previewSandbox, resolvePreviewOrigin } from "../lib/preview-isolation";
 import { appendForwardedPreviewParams } from "../lib/preview-query";
 
 export interface EmbedViewerPageProps {
@@ -15,13 +16,7 @@ export interface EmbedViewerPageProps {
 export function EmbedViewerPage({ slugOrId, theme, chrome = "none" }: EmbedViewerPageProps) {
   const { config } = useAuth();
 
-  const previewOrigin = useMemo(() => {
-    const raw = config?.previewOrigin?.trim();
-    if (raw !== undefined && raw.length > 0) {
-      return raw.replace(/\/+$/, "");
-    }
-    return "http://localhost:4001";
-  }, [config?.previewOrigin]);
+  const previewOrigin = resolvePreviewOrigin(config);
 
   const iframeSrc = useMemo(() => {
     const params = new URLSearchParams();
@@ -51,7 +46,7 @@ export function EmbedViewerPage({ slugOrId, theme, chrome = "none" }: EmbedViewe
       <iframe
         title={`Embedded artifact ${slugOrId}`}
         src={iframeSrc}
-        sandbox="allow-scripts allow-forms allow-downloads allow-popups"
+        sandbox={previewSandbox(config, "allow-scripts allow-forms allow-downloads allow-popups")}
         className="min-h-0 w-full flex-1 border-0"
       />
 

@@ -4,9 +4,12 @@ import {
   artifactLineageResponseSchema,
   artifactSchema,
   publicArtifactResponseSchema,
+  publicSiteResponseSchema,
   publishArtifactRequestSchema,
   publishArtifactResponseSchema,
   updateVisibilityRequestSchema,
+  updateWorkspaceRequestSchema,
+  workspaceResponseSchema,
 } from "@arti/shared";
 import { createRoute, type OpenAPIHono, z } from "@hono/zod-openapi";
 import { type ApiEnv, requireScope } from "../../middleware/auth.js";
@@ -158,7 +161,79 @@ const resolvePublicArtifactRoute = createRoute({
   },
 });
 
+const errorResponse = (description: string) => ({
+  description,
+  content: { "application/json": { schema: apiErrorSchema } },
+});
+
+const workspaceResponse = {
+  description: "Workspace alias and the host that site addresses end in",
+  content: { "application/json": { schema: workspaceResponseSchema } },
+};
+
+const getWorkspaceRoute = createRoute({
+  method: "get",
+  path: "/v1/workspace",
+  tags: ["Sharing"],
+  summary: "Get the current workspace's alias",
+  responses: { 200: workspaceResponse },
+});
+
+const updateWorkspaceRoute = createRoute({
+  method: "put",
+  path: "/v1/workspace",
+  tags: ["Sharing"],
+  summary: "Set the workspace alias used in site addresses",
+  request: {
+    body: {
+      required: true,
+      content: { "application/json": { schema: updateWorkspaceRequestSchema } },
+    },
+  },
+  responses: {
+    200: workspaceResponse,
+    400: errorResponse("Invalid alias"),
+    409: errorResponse("Alias already taken"),
+  },
+});
+
+const getPublicSiteRoute = createRoute({
+  method: "get",
+  path: "/v1/public/sites/{label}",
+  tags: ["Sharing"],
+  summary: "Resolve a site address label to its published artifact",
+  request: { params: z.object({ label: z.string().min(1).max(63) }) },
+  responses: {
+    200: {
+      description: "Published artifact behind the address",
+      content: { "application/json": { schema: publicSiteResponseSchema } },
+    },
+    404: errorResponse("No published artifact has this address"),
+  },
+});
+
 export function registerSharingRoutes(app: OpenAPIHono<ApiEnv>, deps: SharingRouteDeps): void {
+  app.on("GET", "/v1/workspace", requireScope("artifacts:read"));
+  app.openapi(getWorkspaceRoute, async (c) =>
+    c.json(await deps.sharingService.getWorkspace(c.get("workspaceId")), 200),
+  );
+
+  app.on("PUT", "/v1/workspace", requireScope("shares:write"));
+  app.openapi(updateWorkspaceRoute, async (c) =>
+    c.json(
+      await deps.sharingService.setWorkspaceAlias(
+        c.get("workspaceId"),
+        c.get("actorId"),
+        c.req.valid("json").alias,
+      ),
+      200,
+    ),
+  );
+
+  app.openapi(getPublicSiteRoute, async (c) =>
+    c.json(await deps.sharingService.resolvePublicSite(c.req.valid("param").label), 200),
+  );
+
   app.on("POST", "/v1/artifacts/:id/publish", requireScope("shares:write"));
   app.openapi(publishArtifactRoute, async (c) => {
     const { id } = c.req.valid("param");
@@ -171,6 +246,7 @@ export function registerSharingRoutes(app: OpenAPIHono<ApiEnv>, deps: SharingRou
       visibility: body?.visibility ?? "public",
       versionRef: body?.version,
       slug: body?.slug,
+      siteName: body?.siteName,
     });
 
     return c.json(published, 200);

@@ -17,6 +17,7 @@ import {
 import type { ApiConfig } from "../config.js";
 import { forbidden, unauthorized, validationError } from "../errors.js";
 import { type ApiEnv, requireScope } from "../middleware/auth.js";
+import { buildPreviewUrl } from "../preview-url.js";
 import type { ArtifactService } from "../services/artifact-service.js";
 import type { VersionService } from "../services/version-service.js";
 
@@ -155,8 +156,7 @@ export function registerPreviewTokenRoutes(
       deps.config.jwtSecret,
     );
 
-    const previewOrigin = deps.config.previewOrigin.replace(/\/+$/, "");
-    const previewUrl = `${previewOrigin}/p/${id}/${version.versionNumber}?token=${token}`;
+    const previewUrl = buildPreviewUrl(deps.config, id, version.versionNumber, token);
 
     c.header("Cache-Control", "no-store");
     return c.json(

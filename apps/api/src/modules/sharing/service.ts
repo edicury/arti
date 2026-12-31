@@ -7,17 +7,23 @@ import {
   artifactVersions,
   auditEvents,
   shareLinks,
+  workspaces,
 } from "@arti/db";
 import {
   type Artifact,
   type ArtifactLineageResponse,
+  siteUrl as buildSiteUrl,
   createAuditEventId,
   customSlugSchema,
   type LineageForkSummary,
   type LineageParent,
   type PublicArtifactResponse,
+  type PublicSiteResponse,
   type PublishArtifactResponse,
+  parseSiteLabel,
   type Visibility,
+  type WorkspaceResponse,
+  workspaceAliasSchema,
 } from "@arti/shared";
 import { and, asc, desc, eq, inArray, isNull, ne } from "drizzle-orm";
 import type { ApiConfig } from "../../config.js";
@@ -50,6 +56,7 @@ export interface PublishArtifactParams {
   readonly visibility?: "public" | "unlisted" | undefined;
   readonly versionRef?: VersionRef | undefined;
   readonly slug?: string | undefined;
+  readonly siteName?: string | null | undefined;
 }
 
 export interface SetVisibilityParams {
@@ -143,10 +150,130 @@ export class SharingService {
     };
   }
 
+  private async assertSiteNameFree(
+    workspaceId: string,
+    artifactId: string,
+    siteName: string,
+  ): Promise<void> {
+    const taken = await this.db
+      .select({ id: artifacts.id })
+      .from(artifacts)
+      .where(
+        and(
+          eq(artifacts.workspaceId, workspaceId),
+          eq(artifacts.siteName, siteName),
+          isNull(artifacts.deletedAt),
+          ne(artifacts.id, artifactId),
+        ),
+      )
+      .limit(1);
+    if (taken[0] !== undefined) {
+      throw conflict(`Site name "${siteName}" is already used in this workspace`, {
+        siteName,
+        artifactId: taken[0].id,
+      });
+    }
+  }
+
+  /** New workspaces use their ID as slug, which is not a valid alias and so reads as "none". */
+  async getWorkspace(workspaceId: string): Promise<WorkspaceResponse> {
+    const [row] = await this.db
+      .select({ slug: workspaces.slug })
+      .from(workspaces)
+      .where(eq(workspaces.id, workspaceId))
+      .limit(1);
+    if (row === undefined) {
+      throw notFound("Workspace not found");
+    }
+    const { previewIsolation, sitesOrigin } = this.config;
+    return {
+      id: workspaceId,
+      alias: workspaceAliasSchema.safeParse(row.slug).data ?? null,
+      sitesHost: previewIsolation && sitesOrigin !== undefined ? new URL(sitesOrigin).host : null,
+    };
+  }
+
+  async setWorkspaceAlias(
+    workspaceId: string,
+    actorId: string | null,
+    alias: string,
+  ): Promise<WorkspaceResponse> {
+    try {
+      await this.db.transaction(async (tx) => {
+        await tx
+          .update(workspaces)
+          .set({ slug: alias, updatedAt: new Date() })
+          .where(eq(workspaces.id, workspaceId));
+        await tx.insert(auditEvents).values({
+          id: createAuditEventId(),
+          workspaceId,
+          actorId,
+          action: "workspace.alias_changed",
+          resourceType: "workspace",
+          resourceId: workspaceId,
+          metadata: { alias },
+          createdAt: new Date(),
+        });
+      });
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        throw conflict(`Alias "${alias}" is already taken`, { alias });
+      }
+      throw err;
+    }
+    return this.getWorkspace(workspaceId);
+  }
+
+  async resolvePublicSite(label: string): Promise<PublicSiteResponse> {
+    const parsed = parseSiteLabel(label);
+    const rows =
+      parsed === null
+        ? []
+        : await this.db
+            .select({ id: artifacts.id, slug: artifacts.slug, title: artifacts.title })
+            .from(artifacts)
+            .innerJoin(workspaces, eq(workspaces.id, artifacts.workspaceId))
+            .where(
+              and(
+                eq(workspaces.slug, parsed.alias),
+                eq(artifacts.siteName, parsed.name),
+                inArray(artifacts.visibility, ["public", "unlisted"]),
+                isNull(artifacts.deletedAt),
+              ),
+            )
+            .limit(1);
+    const row = rows[0];
+    if (row === undefined || row.slug === null) {
+      throw notFound("Site not found");
+    }
+    return { artifactId: row.id, slug: row.slug, title: row.title };
+  }
+
   async publish(params: PublishArtifactParams): Promise<PublishArtifactResponse> {
-    const { workspaceId, actorId, artifactId, visibility = "public", versionRef, slug } = params;
+    const {
+      workspaceId,
+      actorId,
+      artifactId,
+      visibility = "public",
+      versionRef,
+      slug,
+      siteName,
+    } = params;
 
     const existing = await this.getActiveArtifactRow(workspaceId, artifactId);
+
+    const { alias, sitesHost } = await this.getWorkspace(workspaceId);
+    if (typeof siteName === "string") {
+      if (sitesHost === null) {
+        throw validationError("Site addresses are not enabled on this server");
+      }
+      if (alias === null) {
+        throw validationError(
+          "Choose a workspace alias in Settings before giving an artifact a site name",
+        );
+      }
+      await this.assertSiteNameFree(workspaceId, artifactId, siteName);
+    }
 
     const resolvedVersion = await this.versionService.resolveVersion({
       workspaceId,
@@ -188,6 +315,7 @@ export class SharingService {
           .set({
             visibility,
             slug: finalSlug,
+            ...(siteName !== undefined ? { siteName } : {}),
             publishedVersionId: resolvedVersion.id,
             updatedAt: now,
           })
@@ -224,12 +352,22 @@ export class SharingService {
       });
     } catch (err) {
       if (isUniqueConstraintError(err)) {
+        if (typeof siteName === "string") {
+          await this.assertSiteNameFree(workspaceId, artifactId, siteName);
+        }
         throw conflict(`Slug "${finalSlug}" is already in use`, { slug: finalSlug });
       }
       throw err;
     }
 
     const webOrigin = this.config.webOrigin.replace(/\/+$/, "");
+    const siteUrl =
+      this.config.sitesOrigin !== undefined &&
+      sitesHost !== null &&
+      alias !== null &&
+      typeof updatedArtifact.siteName === "string"
+        ? buildSiteUrl(this.config.sitesOrigin, updatedArtifact.siteName, alias)
+        : null;
 
     return {
       artifact: updatedArtifact,
@@ -237,6 +375,7 @@ export class SharingService {
       slug: finalSlug,
       publicUrl: `${webOrigin}/s/${finalSlug}`,
       embedUrl: `${webOrigin}/embed/${finalSlug}`,
+      ...(siteUrl !== null ? { siteUrl } : {}),
     };
   }
 

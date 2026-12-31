@@ -74,6 +74,7 @@ import {
   type UpdateVisibilityRequest,
   type VersionDetailResponse,
   type VersionDiffResponse,
+  type WorkspaceResponse,
 } from "@arti/shared";
 
 export type ApiClientErrorCode = ApiErrorCode | "NETWORK_ERROR" | "UNKNOWN_ERROR";
@@ -597,6 +598,14 @@ export class ArtiApiClient {
       { skipAuth: true, skipAuthRefresh: true, responseType: "blob" },
     );
     return new Uint8Array(await blob.arrayBuffer());
+  }
+
+  async getWorkspace(): Promise<WorkspaceResponse> {
+    return this.request<WorkspaceResponse>("/v1/workspace");
+  }
+
+  async setWorkspaceAlias(alias: string): Promise<WorkspaceResponse> {
+    return this.request<WorkspaceResponse>("/v1/workspace", { method: "PUT", body: { alias } });
   }
 
   async publishArtifact(

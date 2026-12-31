@@ -167,10 +167,31 @@ curl -fsS https://preview.arti.example.com/healthz
   - `/v1/*`, `/auth/*`, `/oauth/*`, `/.well-known/*`, `/healthz`, `/readyz` → `api:4000`
   - `/mcp` → `mcp:4002` (with SSE flushing enabled)
   - `/*` → `web:80` (Studio & Share Viewer SPA)
-- `preview.arti.example.com` and `*.preview.arti.example.com`:
+- `preview.arti.example.com`:
   - `/*` → `preview:4001` (serves only isolated artifact previews and static renderer assets)
 
 `apps/inspector` (`:4003`) is kept **internal-only** on the Docker bridge network and is never exposed through Caddy.
+
+### 3.6 Per-artifact Origins and Site Addresses (optional)
+
+By default every artifact renders on `PREVIEW_ORIGIN` in an opaque sandbox: it cannot use `localStorage`, and the browser does not cache its images. With `PREVIEW_ISOLATION=true` each artifact gets its own origin, `https://<artifact ulid>.preview.arti.example.com`, and can do both. With `SITES_ORIGIN` as well, a published artifact can have a readable address, `https://<site name>-<workspace alias>.arti.example.com`.
+
+This needs wildcard certificates, and those need a DNS API. `docker-compose.wildcard.yml` supports Route 53:
+
+1. Point `*.arti.example.com` and `*.preview.arti.example.com` at the server.
+2. Create an IAM user whose policy allows `route53:ChangeResourceRecordSets` only for `TXT` records named `_acme-challenge.arti.example.com` and `_acme-challenge.preview.arti.example.com`, plus `route53:ListResourceRecordSets` on the zone and `route53:GetChange`.
+3. Add to `.env`:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.wildcard.yml
+PREVIEW_ISOLATION=true
+SITES_ORIGIN=https://arti.example.com
+ACME_AWS_ACCESS_KEY_ID=...
+ACME_AWS_SECRET_ACCESS_KEY=...
+ACME_ROUTE53_ZONE_ID=...
+```
+
+**Shared-domain risk:** with its own origin, artifact code can set cookies for the parent domain and read parent-domain cookies that are not `HttpOnly`. Arti's login cookie uses the `__Host-` prefix, which other subdomains cannot override. Check any other application on the same domain, or give previews a separate domain, before letting people you do not trust publish artifacts.
 
 ---
 
@@ -194,6 +215,8 @@ curl -fsS https://preview.arti.example.com/healthz
 | `INSPECTOR_PORT` | `4003` | Listen port for `apps/inspector`. |
 | `WEB_PORT` | `5173` | Dev server port for `apps/web`. |
 | `API_ORIGIN` | `http://localhost:4000` | Public base URL of `apps/api`. |
+| `PREVIEW_ISOLATION` | `false` | Render each artifact on its own subdomain of `PREVIEW_ORIGIN` (see 3.6). |
+| `SITES_ORIGIN` | *(unset)* | Parent origin of readable site addresses (see 3.6). |
 | `PREVIEW_ORIGIN` | `http://localhost:4001` | Public base URL of `apps/preview`. **Must differ from `WEB_ORIGIN` and `API_ORIGIN` in production.** |
 | `WEB_ORIGIN` | `http://localhost:5173` | Public base URL of `apps/web` (Studio & Share Viewer). |
 | `MCP_ORIGIN` | `http://localhost:4002` | Public base URL of `apps/mcp` (used for OAuth 2.1 `resource` metadata). |
