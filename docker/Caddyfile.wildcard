@@ -10,7 +10,11 @@ import /etc/caddy/Caddyfile
 			access_key_id {$ACME_AWS_ACCESS_KEY_ID}
 			secret_access_key {$ACME_AWS_SECRET_ACCESS_KEY}
 			hosted_zone_id {$ACME_ROUTE53_ZONE_ID}
+			# Let's Encrypt asks several name servers, so the record must have reached all of them.
+			wait_for_route53_sync true
+			route53_max_wait 3m
 		}
+		propagation_delay 30s
 	}
 
 	encode zstd gzip
